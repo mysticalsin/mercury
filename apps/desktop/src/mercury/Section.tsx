@@ -93,6 +93,28 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
     }
   }, [host, showAlerts]);
 
+  // Another editor may change the folder while a page is open. Nothing is asked while the window is hidden.
+  useEffect(() => {
+    let seen: number | undefined;
+    let asking = false;
+    const look = () => {
+      if (asking || document.visibilityState === "hidden") return;
+      asking = true;
+      client
+        .changes()
+        .then(({ revision }) => {
+          if (seen !== undefined && revision !== seen) void refresh();
+          seen = revision;
+        })
+        // The page says for itself when the vault cannot be read.
+        .catch(() => {})
+        .finally(() => (asking = false));
+    };
+    look();
+    const timer = window.setInterval(look, 1000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
+
   // Agents and connectors write to the vault too, so each page starts from fresh data.
   useEffect(() => {
     void refresh();

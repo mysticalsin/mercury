@@ -10,6 +10,7 @@ mod body;
 pub mod cloud_sync;
 pub mod crew;
 mod connect_routes;
+mod folder_routes;
 pub mod custom_mcp;
 pub mod diagnostics;
 pub mod door;
@@ -77,6 +78,8 @@ pub struct AppState {
     pub(crate) chosen_day: Arc<OnceLock<ChosenDay>>,
     /// The workspace whose Brain outside tools reach, once one is open.
     pub(crate) company: Arc<OnceLock<shared_tools::Shared>>,
+    /// When a window last asked what changed in the folder.
+    pub(crate) asked: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
 }
 
 pub(crate) type ChosenDay = Box<dyn Fn() -> Option<chrono::NaiveDate> + Send + Sync>;
@@ -94,6 +97,7 @@ impl AppState {
             voice: voice::Voice::open(voice_routes::folder()),
             note_locks: Arc::default(),
             chosen_day: Arc::default(),
+            asked: Arc::default(),
             company: Arc::default(),
         }
     }
@@ -174,7 +178,10 @@ impl AppState {
 pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
         let app = state.clone();
-        state.clock.call_once(|| drop(runtime.spawn(background::run(app))));
+        state.clock.call_once(|| {
+            drop(runtime.spawn(folder_routes::watch(app.clone())));
+            drop(runtime.spawn(background::run(app)));
+        });
     }
     let api = Router::new()
         .route("/api/health", get(api_health))
@@ -190,7 +197,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .route("/api/enterprise/push", post(api_enterprise_push))
         .route("/api/connect/status", get(api_connect_status))
         .route("/api/connect/llm", post(api_set_llm_config))
-        .merge(vault_routes::router()) .merge(note_routes::router())
+        .merge(vault_routes::router()) .merge(note_routes::router()) .merge(folder_routes::router())
         .merge(connect_routes::router())
         .merge(routes_gateway::gateway_router())
         .layer(middleware::from_fn_with_state(state.clone(), only_with_the_vault))
@@ -240,7 +247,7 @@ fn overview(vault: &WorkspaceVault) -> workspace_core::VaultOverview {
 }
 
 async fn api_overview(State(st): State<AppState>) -> Answer {
-    st.work(|v| Ok(Json(json!(overview(v))))).await
+    st.work(|v| Ok(Json(folder_routes::light(overview(v))))).await
 }
 
 #[derive(Deserialize)]
@@ -248,6 +255,9 @@ struct SwitchVaultReq {
     path: String,
     #[serde(default)]
     name: Option<String>,
+    /// Which of two folders with one identity is the copy: "this" one or the "other".
+    #[serde(default)]
+    copy: Option<String>,
 }
 
 /// Saves the choice of vault and opens it. Two switches at once would otherwise be able to remember
@@ -279,6 +289,14 @@ async fn api_switch_vault(State(st): State<AppState>, Json(req): Json<SwitchVaul
             let path = workspace_core::state::settled(&path);
             workspace_core::state::keep_apart(&path).map_err(|why| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, why))?;
             crew::launch::workspace_file(&path).map_err(|error| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, error.message))?;
+            if let Some(other) = workspace_core::state::twin_of(&path) {
+                let Some(copy) = req.copy.as_deref().filter(|copy| ["this", "other"].contains(copy)) else {
+                    let question = "These two folders carry the same identity, so one is a copy of the other. Say which one is the copy. It gets an identity of its own, and the other keeps the Brain, sign-ins and locks.";
+                    return Err(Fault::new(StatusCode::CONFLICT, question).with("twin", other.display().to_string()));
+                };
+                workspace_core::state::settle_twin(&path, copy == "this")
+                    .map_err(|why| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, format!("The identity of the copy could not be changed. {why}")))?;
+            }
             let vault = WorkspaceVault::open_or_init(&path, req.name.as_deref().unwrap_or("Mercury"))?;
             let overview = overview(&vault.on_day(Some(old.today())));
             // Locks that arrived from another computer are recorded while their vault is still open.
@@ -296,7 +314,7 @@ async fn api_switch_vault(State(st): State<AppState>, Json(req): Json<SwitchVaul
             Ok(overview)
         })
         .await?;
-    Ok(Json(json!({ "ok": true, "overview": overview })))
+    Ok(Json(json!({ "ok": true, "overview": folder_routes::light(overview) })))
 }
 
 async fn api_list_orbs(State(st): State<AppState>) -> Answer {

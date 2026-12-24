@@ -11,7 +11,9 @@ const ON_THIS_MAC = ["apple_notes", "imessage", "apple_reminders", "things3", "o
  */
 export function linked(notes: NoteItem[], link: string, folder: string): NoteItem | undefined {
   const name = link.split("#")[0].trim().toLowerCase();
-  const names = [(n: NoteItem) => [n.id], (n: NoteItem) => [n.title], (n: NoteItem) => n.aliases];
+  // Other editors name a note by its file, with as much of its path as they need.
+  const paths = (n: NoteItem) => n.path.replace(/\.md$/i, "").split("/").map((_, at, all) => all.slice(at).join("/"));
+  const names = [(n: NoteItem) => [n.id], (n: NoteItem) => [n.title], paths, (n: NoteItem) => n.aliases];
   for (const of of names) {
     const found = notes.filter((n) => of(n).some((other) => other.toLowerCase() === name));
     const order = (n: NoteItem) => `${n.folder === folder ? 0 : 1}\n${n.created}\n${n.path}`;
@@ -19,18 +21,24 @@ export function linked(notes: NoteItem[], link: string, folder: string): NoteIte
   }
 }
 
+/** What the vault found in the whole texts, for notes of which only the beginning is here. */
+export interface InText {
+  words: Set<string>;
+  checklist: Set<string>;
+}
+
 /** Whether a note belongs to a saved search. Everything that is filled in has to match. */
-export function matches(folder: SmartFolder, note: NoteItem, now = Date.now()): boolean {
+export function matches(folder: SmartFolder, note: NoteItem, now = Date.now(), inText?: InText): boolean {
   const age = now - Date.parse(note.updated);
   const words = folder.text?.trim().toLowerCase();
   return !(
     (folder.pinnedOnly && !note.pinned) ||
-    (folder.hasChecklist && !/- \[[ xX]\] /.test(note.body)) ||
+    (folder.hasChecklist && !(note.partial ? inText?.checklist.has(note.id) : /- \[[ xX]\] /.test(note.body))) ||
     (folder.sourceApp === "mac-synced" && !ON_THIS_MAC.includes(note.source_app ?? "")) ||
     (folder.tags.length > 0 && !folder.tags.some((tag) => note.tags.includes(tag))) ||
     (folder.folder && note.folder !== folder.folder && !note.folder.startsWith(`${folder.folder}/`)) ||
     // The text of a locked note is not searched.
-    (words && !note.title.toLowerCase().includes(words) && (note.locked || !note.body.toLowerCase().includes(words))) ||
+    (words && !note.title.toLowerCase().includes(words) && (note.locked || !(note.partial ? inText?.words.has(note.id) : note.body.toLowerCase().includes(words)))) ||
     (folder.withinDays != null && !(age <= folder.withinDays * DAY)) ||
     (folder.olderDays != null && !(age > folder.olderDays * DAY))
   );

@@ -179,6 +179,8 @@ fn copy_of(vault: &WorkspaceVault) -> (tempfile::TempDir, WorkspaceVault) {
         }
         fs::copy(&path, to).unwrap();
     }
+    // A copy of a folder gets an identity of its own before it is opened.
+    crate::state::settle_twin(dir.path(), true).unwrap();
     let copy = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
     (dir, copy)
 }

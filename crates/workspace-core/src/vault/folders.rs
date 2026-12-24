@@ -50,11 +50,11 @@ impl WorkspaceVault {
         // A Mac takes `work` and `Work` for one directory, so only its spelling changes.
         if same
             && let Some(dir) = places::directory(&self.root, from.trim())
-            && let Some((above, old)) = dir.rsplit_once('/')
         {
+            let (above, old) = dir.rsplit_once('/').unwrap_or(("", &dir));
             let new = safe_filename(to.rsplit('/').next().unwrap_or(&to), "Folder");
             if new != old && self.root.join(&dir).is_dir() {
-                fs::rename(self.root.join(&dir), self.root.join(format!("{above}/{new}")))?;
+                fs::rename(self.root.join(&dir), self.root.join(places::join(above, &new)))?;
             }
         }
         self.move_folder(from, |rest| format!("{to}{rest}"), true)
@@ -101,7 +101,11 @@ impl WorkspaceVault {
         if from.eq_ignore_ascii_case("Notes") {
             return invalid("The Notes folder cannot be renamed or deleted.");
         }
-        let inside = |folder: &str| folder.strip_prefix(from).filter(|rest| rest.is_empty() || rest.starts_with('/')).map(&target);
+        // Without regard to case: after a change of spelling only, the disk already says the new one.
+        let inside = |folder: &str| {
+            let (head, rest) = folder.split_at_checked(from.len())?;
+            (head.eq_ignore_ascii_case(from) && (rest.is_empty() || rest.starts_with('/'))).then(|| target(rest))
+        };
         let folders = self.extra_folders()?;
         if !self.list_folders().iter().any(|f| inside(f).is_some()) {
             return Err(missing("folder"));

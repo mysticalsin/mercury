@@ -58,12 +58,21 @@ fn short(bytes: &[u8]) -> String {
     digest(&SHA256, bytes).as_ref()[..6].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The account of `field` for this vault alone, so that two vaults never share one item.
+/// The account of `field` for this vault alone, so that two vaults never share one item. It goes by
+/// the id inside the vault: another folder that later sits at the same path has one of its own.
 pub fn vault_account(vault_root: &Path, field: &str) -> String {
+    match workspace_core::state::folder_id(vault_root) {
+        Some(id) => format!("{field}_{}", short(id.as_bytes())),
+        None => path_account(vault_root, field),
+    }
+}
+
+/// The account as versions before this one named it: by the path.
+fn path_account(vault_root: &Path, field: &str) -> String {
     format!("{field}_{}", short(workspace_core::state::settled(vault_root).to_string_lossy().as_bytes()))
 }
 
-/// The account as earlier versions named it: by the path as it happened to be written.
+/// The account as the first versions named it: by the path as it happened to be written.
 fn typed_account(vault_root: &Path, field: &str) -> String {
     format!("{field}_{}", short(vault_root.to_string_lossy().as_bytes()))
 }
@@ -75,14 +84,27 @@ pub fn vault_field(vault_root: &Path, field: &str, stored: &str) -> String {
     if unmarked && workspace_core::state::only_vault(vault_root) {
         return field.into();
     }
-    let typed = typed_account(vault_root, field);
-    if stored.strip_prefix("keychain:") == Some(typed.as_str()) { typed } else { vault_account(vault_root, field) }
+    // Also what was sealed before the folder was moved or renamed.
+    let mut paths = vec![vault_root.to_path_buf()];
+    paths.extend(workspace_core::state::formerly(vault_root));
+    let by_path = paths.iter().flat_map(|path| [typed_account(path, field), path_account(path, field)]);
+    let known = std::iter::once(vault_account(vault_root, field)).chain(by_path);
+    let mut known = known.filter(|account| stored.strip_prefix("keychain:") == Some(account.as_str()));
+    known.next().unwrap_or_else(|| vault_account(vault_root, field))
 }
 
 /// Deletes this vault's item for `field`, and the unmarked one only where it is certainly this vault's.
 pub fn delete_of_vault(vault_root: &Path, field: &str) {
     delete_secret(&vault_account(vault_root, field));
-    delete_secret(&typed_account(vault_root, field));
+    // A path where another folder sits now may be a copy that still signs in with these, and one
+    // where another vault has been may name that vault's item.
+    let away = workspace_core::state::formerly(vault_root).into_iter().filter(|path| !path.exists());
+    for path in std::iter::once(vault_root.to_path_buf()).chain(away) {
+        if !workspace_core::state::others_had(vault_root, &path) {
+            delete_secret(&path_account(&path, field));
+            delete_secret(&typed_account(&path, field));
+        }
+    }
     if workspace_core::state::only_vault(vault_root) {
         delete_secret(field);
     }
@@ -422,6 +444,37 @@ mod tests {
         assert!(!sealed.contains("sec_pat_tenant_demo"));
         let opened = open_secret(dir.path(), "enterprise_pat", &sealed).unwrap();
         assert_eq!(opened, raw_pat);
+    }
+
+    #[test]
+    fn a_sign_in_made_before_the_folder_was_moved_is_still_its_own() {
+        let disk = tempdir().unwrap();
+        let (before, after) = (disk.path().join("before"), disk.path().join("after"));
+        workspace_core::WorkspaceVault::open_or_init(&before, "Mine").unwrap();
+        // As the version before this one named it: by the path.
+        let account = path_account(&before, "oauth_x_access");
+        let stored = format!("keychain:{account}");
+        fs::rename(&before, &after).unwrap();
+        assert_ne!(vault_field(&after, "oauth_x_access", &stored), account, "not before it was opened there");
+        workspace_core::WorkspaceVault::open_or_init(&after, "Mine").unwrap();
+        assert_eq!(vault_field(&after, "oauth_x_access", &stored), account);
+    }
+
+    #[test]
+    fn a_new_folder_at_an_old_path_never_shares_an_account_with_the_one_that_left() {
+        let disk = tempdir().unwrap();
+        let (notes, work) = (disk.path().join("Notes"), disk.path().join("Work"));
+        workspace_core::WorkspaceVault::open_or_init(&notes, "Mine").unwrap();
+        let first = vault_account(&notes, "oauth_x_access");
+        let old = path_account(&notes, "oauth_x_access");
+        fs::rename(&notes, &work).unwrap();
+        workspace_core::WorkspaceVault::open_or_init(&work, "Mine").unwrap();
+        assert_eq!(vault_account(&work, "oauth_x_access"), first, "it goes with the folder");
+        workspace_core::WorkspaceVault::open_or_init(&notes, "Other").unwrap();
+        let second = vault_account(&notes, "oauth_x_access");
+        assert_ne!(second, first);
+        assert_ne!(second, old, "nor does it write over what an earlier version saved there");
+        assert!(workspace_core::state::others_had(&notes, &notes), "so disconnecting there keeps that item");
     }
 
     #[test]

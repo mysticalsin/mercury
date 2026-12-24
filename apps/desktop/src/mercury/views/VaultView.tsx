@@ -1,7 +1,7 @@
 import { Download, FolderOpen, RefreshCw, Upload } from "lucide-react";
 import { type ChangeEvent, type MouseEvent, useState } from "react";
 import { offered, onServer } from "../../place";
-import { client, type VaultOverview } from "../api/client";
+import { ApiError, client, type VaultOverview } from "../api/client";
 
 interface VaultViewProps {
   overview: VaultOverview;
@@ -14,6 +14,8 @@ const count = (n: number, thing: string) => `${n} ${thing}${n === 1 ? "" : "s"}`
 export function VaultView({ overview, onRefresh, say }: VaultViewProps) {
   const [folder, setFolder] = useState(overview.workspace_path);
   const [busy, setBusy] = useState(false);
+  // Set while two folders carry one identity, until the person says which is the copy.
+  const [twin, setTwin] = useState<{ here: string; other: string; question: string } | null>(null);
 
   const run = async (work: () => Promise<string>, fallback: string) => {
     setBusy(true);
@@ -27,9 +29,17 @@ export function VaultView({ overview, onRefresh, say }: VaultViewProps) {
       setBusy(false);
     }
   };
-  const switchFolder = () =>
+  const switchFolder = (copy?: "this" | "other") =>
     run(async () => {
-      const { overview: next } = await client.switchVault(folder.trim());
+      const here = copy && twin ? twin.here : folder.trim();
+      setTwin(null);
+      let next: VaultOverview;
+      try {
+        ({ overview: next } = await client.switchVault(here, undefined, copy));
+      } catch (ex) {
+        if (ex instanceof ApiError && ex.twin) setTwin({ here, other: ex.twin, question: ex.message });
+        throw ex;
+      }
       setFolder(next.workspace_path);
       // This folder may need the person's yes for cloud models.
       window.dispatchEvent(new Event("mercury-folder-opened"));
@@ -100,6 +110,20 @@ export function VaultView({ overview, onRefresh, say }: VaultViewProps) {
                 Use this folder
               </button>
             </form>
+            {twin ? (
+              <div role="alert" className="item-row" style={{ gap: 8, flexWrap: "wrap" }}>
+                <span style={{ flex: "1 1 100%" }}>{twin.question}</span>
+                <button type="button" className="btn sm" disabled={busy} onClick={() => void switchFolder("this")}>
+                  The copy is {twin.here}
+                </button>
+                <button type="button" className="btn sm" disabled={busy} onClick={() => void switchFolder("other")}>
+                  The copy is {twin.other}
+                </button>
+                <button type="button" className="btn sm ghost" onClick={() => setTwin(null)}>
+                  Cancel
+                </button>
+              </div>
+            ) : null}
             <div>
               <button type="button" className="btn sm" disabled={busy} onClick={() => void readAgain()}>
                 <RefreshCw size={13} /> Read the folder again

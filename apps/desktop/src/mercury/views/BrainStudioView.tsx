@@ -449,11 +449,13 @@ export function BrainStudioView({
                     style={{ background: "rgba(255, 154, 98, 0.14)", color: "#ffb083", borderColor: "rgba(255, 154, 98, 0.34)" }}
                     onClick={() => {
                       if (enterprise?.connected) {
-                        setPushModalNote({
-                          id: selectedFullNote.id,
-                          title: selectedFullNote.title,
-                          body: selectedFullNote.body,
-                        });
+                        // What is sent is the whole text, also where only its beginning is here.
+                        const whole = selectedFullNote.partial
+                          ? client.note(selectedFullNote.id).then(({ note }) => note)
+                          : Promise.resolve(selectedFullNote);
+                        void whole
+                          .then(({ id, title, body }) => setPushModalNote({ id, title, body }))
+                          .catch((ex) => say(ex instanceof Error ? ex.message : "Could not read the note"));
                       } else {
                         say("Connect Enterprise Brain first. Nothing is sent until you confirm.");
                         onNavigate("gateway");

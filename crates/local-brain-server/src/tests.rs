@@ -296,6 +296,95 @@ async fn a_vault_that_is_away_is_not_started_again() {
 }
 
 #[tokio::test]
+async fn a_note_called_matching_can_be_read() {
+    let mercury = Mercury::open().await;
+    fs::write(mercury.vault().root().join("Notes/matching.md"), "found\n").unwrap();
+    let id = mercury.get("/api/overview").await["notes"].as_array().unwrap().iter().find(|n| n["title"] == "matching").unwrap()["id"].clone();
+    assert_eq!(id, "matching");
+    assert_eq!(mercury.get("/api/notes/matching").await["note"]["title"], "matching");
+}
+
+#[tokio::test]
+async fn the_folder_is_left_alone_while_no_window_asks() {
+    let mercury = Mercury::open().await;
+    let before = mercury.vault().revision();
+    fs::write(mercury.vault().root().join("Notes/Unasked.md"), "x\n").unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(mercury.vault().revision(), before);
+    mercury.get("/api/changes").await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_ne!(mercury.vault().revision(), before);
+}
+
+#[tokio::test]
+async fn a_folder_edited_elsewhere_is_seen_and_a_new_title_says_what_it_rewrote() {
+    let mercury = Mercury::open().await;
+    let revision = mercury.get("/api/changes").await["revision"].as_u64().unwrap();
+    let root = mercury.vault().root().to_path_buf();
+    fs::create_dir_all(root.join("Projects")).unwrap();
+    fs::write(root.join("Projects/Outside.md"), "See [[Harbour]].\n- [ ] a tamarillo\n").unwrap();
+    let asked = std::time::Instant::now();
+    while mercury.get("/api/changes").await["revision"] == revision {
+        assert!(asked.elapsed().as_secs_f64() < 2.0, "not seen");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let found = mercury.get("/api/matching-notes?words=tamarillo&checklist=true").await;
+    assert_eq!(found["ids"].as_array().unwrap().len(), 1, "{found}");
+
+    let note = mercury.note("Harbour", "x").await;
+    let saved = mercury.post("/api/notes", json!({ "id": note["id"], "title": "Port" })).await;
+    assert_eq!(saved["renamed"]["links"], 1, "{saved}");
+    assert!(fs::read_to_string(root.join("Projects/Outside.md")).unwrap().contains("[[Port]]"));
+}
+
+#[tokio::test]
+async fn a_copy_of_the_folder_is_opened_only_after_the_person_says_which_it_is() {
+    let mercury = Mercury::open().await;
+    let copy = mercury.dir.path().join("copy");
+    fs::create_dir_all(copy.join(".noura")).unwrap();
+    fs::copy(mercury.dir.path().join("vault/.noura/workspace.yaml"), copy.join(".noura/workspace.yaml")).unwrap();
+    let (status, question) = mercury.ask(Method::POST, "/api/vault/switch", json!({ "path": copy })).await;
+    assert_eq!(status, 409, "{question}");
+    assert!(question["twin"].as_str().unwrap().ends_with("vault"), "{question}");
+    assert!(question["detail"].as_str().unwrap().contains("copy"), "{question}");
+    let opened = mercury.post("/api/vault/switch", json!({ "path": copy, "copy": "this" })).await;
+    assert!(opened["overview"]["workspace_path"].as_str().unwrap().ends_with("copy"), "{opened}");
+}
+
+#[tokio::test]
+async fn a_folder_of_notes_is_left_as_it_was_by_the_running_server() {
+    let mercury = Mercury::open().await;
+    let root = mercury.dir.path().join("obsidian");
+    let files = [(".obsidian/app.json", "{}"), ("Home.md", "[[Plan]]\n"), ("Projects/Plan.md", "- [ ] sail\n")];
+    for (rel, text) in files {
+        fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+        fs::write(root.join(rel), text).unwrap();
+    }
+    mercury.post("/api/vault/switch", json!({ "path": root })).await;
+    for path in ["/api/overview", "/api/insights", "/api/alerts", "/api/hindsight/graph", "/api/agent/threads", "/api/search?q=sail"] {
+        mercury.get(path).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let mut found = Vec::new();
+    let mut open = vec![root.clone()];
+    while let Some(folder) = open.pop() {
+        for path in fs::read_dir(folder).unwrap().flatten().map(|entry| entry.path()) {
+            let rel = path.strip_prefix(&root).unwrap().to_string_lossy().into_owned();
+            if rel.starts_with(".noura") {
+                continue;
+            }
+            if path.is_dir() {
+                open.push(path);
+            } else {
+                assert_eq!(files.iter().find(|f| f.0 == rel).map(|f| f.1.to_string()), Some(fs::read_to_string(&path).unwrap()), "{rel}");
+                found.push(rel);
+            }
+        }
+    }
+    assert_eq!(found.len(), files.len(), "{found:?}");
+}
+
+#[tokio::test]
 async fn a_conversation_does_not_keep_the_text_of_a_locked_note() {
     let mercury = Mercury::open().await;
     let asked = mercury.post("/api/agent/ask", json!({ "prompt": "Remember that the harbour gate opens with zephyr-9988" })).await;

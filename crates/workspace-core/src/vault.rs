@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -24,8 +25,8 @@ use crate::{SavedView, places, scrub_secrets, seed, state};
 use folders::folder_name;
 use parsing::{parse_orb, parse_run, parse_skill, parse_task};
 pub(crate) use parsing::parse_note;
+pub use notes::Renamed;
 
-const FOLDERS: &[&str] = &["Notes", "Memory", "Tasks", "Meetings", "Skills", "Orbs"];
 /// Changes made outside Mercury appear in search after at most this long.
 const STALE: Duration = Duration::from_secs(2);
 pub(crate) const LOCKED_BODY: &str = "[Locked Note]";
@@ -41,6 +42,7 @@ enum Item {
     Orb(Arc<OrbItem>),
     Run(Arc<OrbRunItem>),
     Text(Arc<str>),
+    Canvas(Arc<canvas::CanvasItem>),
 }
 
 #[derive(Default)]
@@ -48,6 +50,8 @@ pub(crate) struct Files {
     items: BTreeMap<String, (Stamp, Item)>,
     pub(crate) problems: Vec<Problem>,
     loaded: bool,
+    /// Counts the times the files were found to differ from what was read before.
+    revision: u64,
 }
 
 macro_rules! all {
@@ -61,7 +65,9 @@ macro_rules! all {
 
 // After the macro, which they use.
 mod actions;
+mod canvas;
 mod folders;
+mod header;
 mod notes;
 mod parsing;
 
@@ -69,6 +75,8 @@ struct Shared {
     dir: PathBuf,
     index: Index,
     files: Mutex<Files>,
+    /// The revision of the files the index was last made from.
+    indexed: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -215,14 +223,17 @@ impl WorkspaceVault {
         fs::create_dir_all(&root)?;
         seed::prepare_vault(&root, name)?;
         static OPEN: OnceLock<Mutex<HashMap<PathBuf, Arc<Shared>>>> = OnceLock::new();
-        let dir = state::prepare(&root)?;
+        let dir = state::prepare(&root).map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => FormatError::Conflict(error.to_string()),
+            _ => error.into(),
+        })?;
         let mut open = OPEN.get_or_init(Default::default).lock().expect("vault list");
         let shared = match open.get(&dir) {
             // The folder may have been removed and made again since.
             Some(shared) if shared.index.file().exists() => shared.clone(),
             _ => {
                 let index = Index::open(&dir).map_err(|e| FormatError::Validation(format!("The search index could not be opened: {e}")))?;
-                let shared = Arc::new(Shared { dir: dir.clone(), index, files: Mutex::default() });
+                let shared = Arc::new(Shared { dir: dir.clone(), index, files: Mutex::default(), indexed: AtomicU64::new(0) });
                 open.insert(dir, shared.clone());
                 shared
             }
@@ -291,13 +302,17 @@ impl WorkspaceVault {
     pub(crate) fn files(&self) -> MutexGuard<'_, Files> {
         let mut files = self.shared.files.lock().expect("vault files");
         let mut reader = Reader::default();
-        let mut listing = list(&self.root, FOLDERS, &[".md"], &mut reader);
+        let mut listing = list(&self.root, &[""], &[".md", ".canvas"], &mut reader);
+        let ignored = canvas::ignored(&self.root, &mut reader);
+        listing.files.retain(|(rel, _)| canvas::read_here(rel, &ignored));
         // A signed-out cloud folder looks empty. That is not a vault whose notes were deleted.
         if !self.root.join(".noura/workspace.yaml").exists() && listing.files.is_empty() {
             listing.problems.push(Problem { path: String::new(), reason: "The vault folder is empty or not available right now.".into() });
         }
         let seen: HashSet<&str> = listing.files.iter().map(|f| f.0.as_str()).collect();
+        let held = files.items.len();
         files.items.retain(|rel, _| seen.contains(rel.as_str()) || !listing.deleted(rel));
+        let mut changed = files.items.len() != held;
         for (rel, stamp) in &listing.files {
             if files.items.get(rel).is_some_and(|(old, _)| old == stamp) {
                 continue;
@@ -306,16 +321,36 @@ impl WorkspaceVault {
                 Ok(raw) => {
                     if let Some(item) = self.parse(rel, &raw) {
                         files.items.insert(rel.clone(), (*stamp, item));
+                        changed = true;
                     }
                 }
-                Err(ReadError::Gone) => drop(files.items.remove(rel)),
+                Err(ReadError::Gone) => changed |= files.items.remove(rel).is_some(),
                 Err(ReadError::Skipped(reason)) => listing.problems.push(Problem { path: rel.clone(), reason }),
             }
         }
         files.problems = listing.problems;
         files.loaded = true;
-        files.settle_ids();
+        if changed {
+            files.settle_ids();
+            files.revision += 1;
+        }
         files
+    }
+
+    /// The number `look` last arrived at, without looking again.
+    pub fn revision(&self) -> u64 {
+        self.shared.files.lock().expect("vault files").revision
+    }
+
+    /// Looks at the names, times and sizes of the files, reads what another program changed and
+    /// brings search up to date. The number is another one whenever something was found.
+    pub fn look(&self) -> u64 {
+        let revision = self.files().revision;
+        if self.shared.indexed.swap(revision, Ordering::AcqRel) != revision && self.shared.index.alone(|| self.sync_index()).is_none() {
+            // A sync is running already. It may have begun before the change.
+            self.shared.indexed.store(0, Ordering::Release);
+        }
+        revision
     }
 
     /// Files that were skipped the last time the vault was read.
@@ -370,9 +405,12 @@ impl WorkspaceVault {
             (created.unwrap_or_else(|| changed.clone()), changed)
         };
         let parts: Vec<&str> = rel.split('/').collect();
-        let stem = parts.last()?.strip_suffix(".md").or_else(|| parts.last()?.strip_suffix(".MD"))?;
-        Some(match (parts[0], parts.len()) {
-            ("Notes" | "Memory", _) => Item::Note(Arc::new(parse_note(rel, stem, raw, times))),
+        let (stem, ending) = parts.last()?.rsplit_once('.')?;
+        if ending.eq_ignore_ascii_case("canvas") {
+            return canvas::parse(rel, stem, raw).map(|canvas| Item::Canvas(Arc::new(canvas)));
+        }
+        let top = if parts.len() > 1 { places::own(parts[0]).unwrap_or(parts[0]) } else { "" };
+        Some(match (top, parts.len()) {
             ("Tasks", _) => Item::Task(Arc::new(parse_task(rel, stem, raw, times))),
             ("Meetings", _) => {
                 let (created, changed) = times();
@@ -384,7 +422,8 @@ impl WorkspaceVault {
             ("Orbs", 3) if stem == parts[1] => Item::Orb(Arc::new(parse_orb(rel, stem, raw, times))),
             ("Orbs", 3) if stem == "Memory" || stem == "Heartbeat" => Item::Text(raw.into()),
             ("Orbs", n) if n > 3 && parts[2] == "Runs" => Item::Run(Arc::new(parse_run(rel, stem, raw, times))),
-            _ => return None,
+            (top, _) if places::own(top).is_some() => return None,
+            _ => Item::Note(Arc::new(parse_note(rel, stem, raw, times))),
         })
     }
 
@@ -577,6 +616,9 @@ impl WorkspaceVault {
             let files = self.shared.files.lock().expect("vault files");
             if let Some(titles) = self.hidden_titles(&files) {
                 for hit in &mut found.results {
+                    if hit.kind == "canvas" {
+                        [&mut hit.title, &mut hit.snippet, &mut hit.path].into_iter().for_each(|text| titles.hide(text));
+                    }
                     if let Some((_, Item::Task(task))) = files.items.get(&hit.path) && titles.are_in(task) {
                         let mut task = (**task).clone();
                         titles.hide_in(&mut task);
@@ -756,8 +798,10 @@ impl WorkspaceVault {
         self.unchanged(&note.path)?;
         match self.read_file(&note.path, "note") {
             Ok(found) if version_of(&found) == note.version => {
+                let mut content = content;
                 if !note.locked {
                     self.keep_version(&found, &stored)?;
+                    content = header::keep(&found, content, &stored);
                 }
                 self.put_through(&note.path, &content, temp)?
             }
@@ -1269,6 +1313,7 @@ fn doc_of(item: &Item) -> Option<Doc> {
             body: o.instructions.clone(),
             version: o.version.clone(),
         },
+        Item::Canvas(c) => Doc { kind: "canvas", id: c.id.clone(), path: c.path.clone(), title: c.title.clone(), tags: Vec::new(), body: c.text.clone(), version: c.version.clone() },
         Item::Run(_) | Item::Text(_) => return None,
     })
 }
@@ -1548,7 +1593,8 @@ pub(crate) mod tests {
         let target = write(&vault, "Harbour", "x");
         let source = write(&vault, "Log", "See [[Harbour|the port]]. Later harbour again.");
         let save = |id: &str, title: &str| vault.save_note(NoteEdit { id: Some(id.into()), title: Some(title.into()), ..Default::default() }).unwrap();
-        assert_eq!(save(&target.id, "Port plan").aliases, ["Harbour"]);
+        assert!(save(&target.id, "Port plan").aliases.is_empty(), "the link itself is written anew");
+        assert!(vault.note(&source.id).unwrap().body.contains("See [[Port plan|the port]]."));
         assert!(save(&source.id, "Diary").aliases.is_empty(), "nothing linked to the old title");
         assert_eq!(vault.note_mentions(&target.id).unwrap().backlinks[0].note_id, source.id);
 
