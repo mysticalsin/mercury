@@ -16,6 +16,7 @@ mod events;
 mod exports;
 mod files;
 mod folders;
+mod full_backup;
 mod hover;
 mod http;
 mod identity;

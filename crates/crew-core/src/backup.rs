@@ -553,6 +553,8 @@ pub fn restore_planned(path: &Path, known: &Known) -> Option<Result<()>> {
 pub fn forget(path: &Path) -> Result<()> {
     let failed = |why: io::Error| Error::new(500, format!("Old backups could not be removed: {why}"));
     cancel(path)?;
+    // Daily backups go on only if somebody switches them on again.
+    crate::keep::forget(path)?;
     // What a recovery that was cut off had copied.
     remove(path, ".restoring").map_err(failed)?;
     match fs::remove_dir_all(folder(path)) {

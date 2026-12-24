@@ -17,7 +17,7 @@ use crate::{Action, Config, Ctx, Entry, Error, Module, Result, brain, recall, re
 const KEPT: i64 = 30 * 24 * 60 * 60 * 1000;
 
 pub static MODULE: Module = Module {
-    name: "keeping",
+    name: "brain_keeping",
     migrations: &[(
         "brain_keeping",
         "CREATE TABLE forgotten_contacts (workspace TEXT NOT NULL REFERENCES workspaces ON DELETE CASCADE, \

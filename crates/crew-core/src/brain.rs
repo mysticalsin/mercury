@@ -14,7 +14,7 @@ use crate::entry::clip;
 use crate::extract::{Details, TEXT_LIMIT};
 use crate::fields::{Edit, Id, Line, List, Text, Version, parse};
 use crate::library::{Audience, Share, check_audience};
-use crate::{Action, Ctx, Entry, Error, Module, Result, allow, folders, keeping, now, recall, require, sites, stale, valid};
+use crate::{Action, Ctx, Entry, Error, Module, Result, allow, folders, brain_keeping, now, recall, require, sites, stale, valid};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 pub enum SourceType {
@@ -99,7 +99,7 @@ pub fn add(ctx: &Ctx, input: Add, job: Option<&Entry>) -> Result<Entry> {
     }
     if input.area == "People" {
         let by_hand = job.is_none() && input.kind == SourceType::Memory;
-        let gone = keeping::forgotten(ctx, &audience.scope, &title, &text, by_hand)?;
+        let gone = brain_keeping::forgotten(ctx, &audience.scope, &title, &text, by_hand)?;
         valid(!gone, "This contact was forgotten. Only you can add them again, by hand.")?;
     }
     let source = json!({"title": title, "type": input.kind.name(), "url": input.url, "original": text,
@@ -238,7 +238,7 @@ pub fn import(
         if text.is_empty() || known.texts.contains(&folded) || !new.insert(folded) {
             continue;
         }
-        if area == "People" && keeping::forgotten(ctx, &audience.scope, &heading(text), text, false)? {
+        if area == "People" && brain_keeping::forgotten(ctx, &audience.scope, &heading(text), text, false)? {
             continue;
         }
         let input = Add {
@@ -378,8 +378,8 @@ fn remove(ctx: &Ctx, p: Edit) -> Result<()> {
     let source = managed(ctx, &p.id, "source", Some(p.version.0))?;
     for item in ctx.all("knowledge")? {
         if item.text("source") == source.id {
-            keeping::keep(ctx, &item, &source)?;
-            keeping::forget(ctx, &item)?;
+            brain_keeping::keep(ctx, &item, &source)?;
+            brain_keeping::forget(ctx, &item)?;
             ctx.delete(&item)?;
         }
     }
@@ -389,8 +389,8 @@ fn remove(ctx: &Ctx, p: Edit) -> Result<()> {
 fn delete(ctx: &Ctx, p: Edit) -> Result<()> {
     let item = managed(ctx, &p.id, "knowledge", Some(p.version.0))?;
     let source = managed(ctx, item.text("source"), "source", None)?;
-    keeping::keep(ctx, &item, &source)?;
-    keeping::forget(ctx, &item)?;
+    brain_keeping::keep(ctx, &item, &source)?;
+    brain_keeping::forget(ctx, &item)?;
     ctx.delete(&item)?;
     if ctx.all("knowledge")?.iter().any(|other| other.text("source") == source.id) {
         return Ok(());

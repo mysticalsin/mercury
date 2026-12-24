@@ -13,7 +13,7 @@ export function exportSetting(){
   const label=item?.state==='ready'?'Download':active(item)?'View progress':
     item?.state==='failed'?'Retry':'Request export'
   const hint=item?.state==='ready'?`Your private ZIP is ready. Download by ${when(item.expires)}.`:
-    active(item)?'Preparing your local archive…':'Your chats, notes, pages and uploaded files in one ZIP. Available for seven days.'
+    active(item)?'Preparing your local archive…':`Your chats, pages and uploaded files in one ZIP${onServer()?', for seven days':', or everything with your notes into a folder'}.`
   return setting('Export everything',hint,button(label,'export-data','','btn'))
 }
 function show(){
@@ -29,9 +29,10 @@ function show(){
   const submit=ready?button('Download ZIP','export-download',item.id,'primary'):
     pending?'':button(item.state==='failed'?'Retry export':'Request export','export-request',item.id||'','primary')
   dialog('Export everything',`
-    <p>Get the current records you own in your ${onServer()?'':'local '}workspaces. Your ZIP includes JSON, Markdown and original files.</p>
+    <p>Get the current records you own in your ${onServer()?'':'local '}workspaces. This ZIP includes JSON, Markdown and original files, and no notes, tasks or meetings.</p>
     <p class="dialog-hint">This archive can contain private information. It is stored ${onServer()?'on the server':'locally'} without encryption for seven days. Keep downloaded copies private. No email will be sent.</p>
     <div class="stack" role="status">${message}${left}</div>
+    ${onServer()?'':`<div class="line"><small>With notes, tasks and meetings, for one person on this computer</small>${button('Save everything to a folder','everything-export','','btn')}</div>`}
     <div class="line"><small>Only this workspace, without files</small>${button('Download JSON','export-current','','quiet')}</div>
     <footer class="flex wrap">
       ${pending||ready?button(ready?'Remove export':'Cancel export','export-remove',item.id,'quiet danger'):''}

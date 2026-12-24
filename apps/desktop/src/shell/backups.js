@@ -2,10 +2,11 @@
 import {api} from './api.js'
 import {button,clock,confirmAction,date,dialog,h,on,toast} from './ui.js'
 import {open,setting} from './settings-ui.js'
+import {fullBackupSetting} from './full-backup.js'
 
 const when=stamp=>date(stamp)+' · '+clock(stamp)
-const why={daily:'Daily',upgrade:'Before an update',restore:'Before a restore'}
-export const backupSetting=()=>setting('Backups','Copies of your workspace kept on this computer, to go back to if something goes wrong.',open('Show backups','backups'))
+const why={daily:'Daily',upgrade:'Before an update',restore:'Before a restore',brought:'Brought back'}
+export const backupSetting=()=>setting('Backups','Copies of your workspace kept on this computer, to go back to if something goes wrong.',open('Show backups','backups'))+fullBackupSetting()
 
 let listed=[]
 function part(d){

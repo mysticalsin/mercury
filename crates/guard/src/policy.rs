@@ -86,6 +86,23 @@ fn refused(message: impl Into<String>, ask: Option<&str>) -> Refused {
     refused
 }
 
+/// The request the person made, to take along to a thread that blocks. Without it a yes given with
+/// the request is not seen there, and a question asked there never reaches the person.
+pub struct Carried(Option<Arc<Hand>>);
+
+pub fn carry() -> Carried {
+    Carried(HAND.try_with(Arc::clone).ok())
+}
+
+impl Carried {
+    pub fn during<T>(self, work: impl FnOnce() -> T) -> T {
+        match self.0 {
+            Some(hand) => HAND.sync_scope(hand, work),
+            None => work(),
+        }
+    }
+}
+
 /// Passes when the person said yes to exactly `address` for this request, and asks them otherwise.
 pub fn confirmed(address: &str, question: &str) -> Result<(), Refused> {
     let yes = HAND
