@@ -163,7 +163,7 @@ function runDefaults(){
       setting('Show steps','Open each answer’s steps by default.',toggle('steps','Show steps'))+
       setting('Open links in','The agent’s reader beside the chat, or your browser.',choicesPref('links','Open links in',['Mercury','Your browser'])))+
     block('Schedules',setting('In your calendar','Download a read-only copy of the next 60 days.',
-      `<a class="quiet" href="/api/${path()}/schedules.ics" download>Export .ics</a>`,'','Clock3')+calendarLinkSetting())
+      `<a class="quiet" href="/api/${path()}/schedules.ics" download>Export .ics</a>`,'','Clock3')+(offered('calendar')?calendarLinkSetting():''))
 }
 function browserSettings(){
   return [...agents(),...all('room')].map(item=>{

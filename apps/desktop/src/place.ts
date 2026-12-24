@@ -28,7 +28,8 @@ export const DESK = {
   assistants: "Connecting Claude Desktop and other programs on the computer",
   macApps: "Copying from apps on the computer",
   localModels: "Model programs on the computer and the plans they sign in to",
-  folderBackups: "Backups kept as files on the computer",
+  folderBackups: "Backups kept as files on the computer, and everything saved into a folder",
+  calendar: "The private address that calendar apps on the computer read",
   openAtLogin: "Opening at login, staying awake, permissions, logs and updates of the computer",
 } as const;
 
