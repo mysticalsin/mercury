@@ -643,6 +643,14 @@ impl WorkspaceVault {
             (files.docs(), files.problems.clone())
         };
         let listing = crate::files::Listing { files: Vec::new(), problems: skipped };
+        let mut docs = docs;
+        let notes = self.load_notes();
+        let attached: HashMap<&str, &NoteItem> = notes.iter().filter(|n| !n.locked && !n.attachments.is_empty()).map(|n| (n.path.as_str(), n)).collect();
+        for doc in &mut docs {
+            if let Some(note) = attached.get(doc.path.as_str()) {
+                self.with_attached(doc, note, true);
+            }
+        }
         self.shared.index.sync(&docs, |path| !listing.deleted(path)).map_err(|e| FormatError::Validation(format!("The search index could not be updated: {e}")))
     }
 
@@ -657,9 +665,93 @@ impl WorkspaceVault {
         if !index.is_ready() {
             return Ok(());
         }
-        match item.and_then(doc_of) {
+        let doc = item.and_then(|item| {
+            let mut doc = doc_of(item)?;
+            if let Item::Note(note) = item {
+                self.with_attached(&mut doc, note, false);
+            }
+            Some(doc)
+        });
+        match doc {
             Some(doc) => index.put(&doc),
             None => index.remove(rel),
+        }
+    }
+
+    /// Adds the words of a note's attachments to what search knows about it. Each state of a file is
+    /// read once: what was read is kept beside the index, where a program without a reader finds it
+    /// too. With `lazy` nothing is read when the index already has this state of the note.
+    fn with_attached(&self, doc: &mut Doc, note: &NoteItem, lazy: bool) {
+        let index = &self.shared.index;
+        let paths: Vec<&str> = note.attachments.iter().map(|a| a.path.as_str()).collect();
+        let _ = index.prune_attached(&doc.path, &paths);
+        if note.attachments.is_empty() {
+            return;
+        }
+        let files: Vec<_> = note
+            .attachments
+            .iter()
+            .map(|file| {
+                let ending = file.name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+                let stamp = format!("{:?}", Stamp::at(&self.root.join(&file.path)));
+                let kept = index.attached(&file.path, &stamp);
+                let known = kept.is_some() || crate::words::can_read(&ending);
+                (file, ending, stamp, kept, known)
+            })
+            .collect();
+        // The state says which files have been read, so a reader that arrives later changes it.
+        let version = |known: &[bool]| {
+            let state: String = files.iter().zip(known).map(|((file, _, stamp, ..), known)| format!("{}:{stamp}:{known};", file.path)).collect();
+            format!("{}+{}", doc.version, version_of(state.as_bytes()))
+        };
+        let mut known: Vec<bool> = files.iter().map(|f| f.4).collect();
+        if lazy {
+            let predicted = version(&known);
+            if index.version_of(&doc.path).as_deref() == Some(&predicted) {
+                // The index keeps what it has.
+                doc.version = predicted;
+                return;
+            }
+        }
+        let mut body = String::new();
+        for ((file, ending, stamp, kept, _), known) in files.iter().zip(&mut known) {
+            let words = match kept {
+                Some((words, seen_with)) => {
+                    if *seen_with != doc.path {
+                        let _ = index.keep_attached(&file.path, stamp, &doc.path, words);
+                    }
+                    words.clone()
+                }
+                None => {
+                    let Ok(data) = self.read_unlinked(&file.path) else {
+                        *known = false;
+                        continue;
+                    };
+                    let words = crate::words::of(&data, ending);
+                    if words.is_none() && !crate::words::can_read(ending) {
+                        continue;
+                    }
+                    let words = words.map(|words| crate::defense::scrub_secrets(&words).redacted_text).unwrap_or_default();
+                    *known |= index.keep_attached(&file.path, stamp, &doc.path, &words).is_ok();
+                    words
+                }
+            };
+            if !words.is_empty() {
+                body += &format!("\n\n{}\n{words}", crate::defense::scrub_secrets(&file.name).redacted_text);
+            }
+        }
+        doc.version = version(&known);
+        doc.body += &body;
+    }
+
+    /// Makes one note findable now, so that a person can be told that it is.
+    pub fn searchable(&self, id: &str) -> Result<()> {
+        let note = self.note(id)?;
+        if self.shared.index.is_ready() {
+            let path = note.path.clone();
+            self.index_file(&path, Some(&Item::Note(Arc::new(note)))).map_err(|e| FormatError::Validation(format!("The search index could not be updated: {e}")))
+        } else {
+            self.sync_index().map(drop)
         }
     }
 

@@ -16,6 +16,7 @@ pub mod diagnostics;
 pub mod door;
 pub mod enterprise;
 mod hand;
+mod import_routes;
 pub mod llm;
 pub mod oauth;
 #[cfg(test)]
@@ -130,6 +131,14 @@ impl AppState {
         self.note_locks.get().map_or(Ok(()), |tell| tell())
     }
 
+    /// What reads a page here: the running workspace's own rules when there is one.
+    pub(crate) fn web_config(&self, vault: &WorkspaceVault) -> Arc<crew_core::Config> {
+        match self.company.get() {
+            Some(shared_tools::Shared::App(store, _)) => store.config.clone(),
+            _ => Arc::new(crew_core::Config { vault: Some(self.settings_root(vault)), ..Default::default() }),
+        }
+    }
+
     pub(crate) fn current_vault(&self) -> WorkspaceVault {
         self.vault.read().expect("vault lock").clone()
     }
@@ -232,6 +241,7 @@ pub(crate) fn api_router(state: AppState) -> Router {
         .merge(vault_routes::router()) .merge(note_routes::router()) .merge(folder_routes::router())
         .merge(connect_routes::router())
         .merge(routes_gateway::gateway_router())
+        .merge(import_routes::router())
         .layer(middleware::from_fn_with_state(state.clone(), only_with_the_vault))
         // Speech needs no vault, so it stays outside the check above.
         .merge(

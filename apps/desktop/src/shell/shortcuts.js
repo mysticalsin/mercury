@@ -10,10 +10,13 @@ const defaultKey='Alt+Space'
 const defaultAsk='Meta+Shift+Space'
 /** Opens the quick-ask window of the Mac app, or nothing when it is switched off. */
 export const askKey=p=>p.askShortcut===false?null:p.askKey||defaultAsk
-const defaults={notchKey:defaultKey,askKey:defaultAsk}
-const names={notchKey:'Open the notch',askKey:'Ask Mercury'}
+const defaultCapture='Control+Alt+C'
+/** Opens quick capture in the Mac app, or nothing when it is switched off. */
+export const captureKey=p=>p.captureShortcut===false?null:p.captureKey||defaultCapture
+const defaults={notchKey:defaultKey,askKey:defaultAsk,captureKey:defaultCapture}
+const names={notchKey:'Open the notch',askKey:'Ask Mercury',captureKey:'Quick capture'}
 // The first keeps the plain name it has in a browser, where it is the only one.
-const changeKey=key=>button('Change','key-change',key,'quiet',`data-focus="change-${key}"`+(key==='askKey'?' aria-label="Change the Ask Mercury shortcut"':''))
+const changeKey=key=>button('Change','key-change',key,'quiet',`data-focus="change-${key}"`+(key==='askKey'?' aria-label="Change the Ask Mercury shortcut"':key==='captureKey'?' aria-label="Change the quick capture shortcut"':''))
 const notWorking=key=>s.taken?.includes(key)?' <small class="danger">Not working: macOS or another app uses it.</small>':''
 function keyName(event){
   const key=event.code==='Space'?'Space':/^[a-z0-9]$/i.test(event.key)?event.key.toUpperCase():
@@ -35,7 +38,7 @@ export function shortcutSettings(){
         <kbd>${h(key)}</kbd>${notWorking(p.notchKey)}${changeKey('notchKey')}
         ${p.notchKey!==defaultKey?open('Use default','key-default','notchKey'):''}
         ${toggle('notchShortcut','Notch shortcut')}</div>`):'')+
-    (outside?askKeySetting(p):offered('talk')?
+    (outside?askKeySetting(p)+captureKeySetting(p):offered('talk')?
       setting('Talk to Mercury','Global shortcuts and voice control require the Mac app.',open('Mercury','go','settings/mercury',true)):''))
 }
 /** One key, shown with the shortcuts and with the settings for talking. */
@@ -44,6 +47,11 @@ export const askKeySetting=p=>setting('Ask Mercury','Opens a small window over t
     <kbd>${h(describeKey(p.askKey||defaultAsk))}</kbd>${notWorking(askKey(p))}${changeKey('askKey')}
     ${p.askKey&&p.askKey!==defaultAsk?open('Use default','key-default','askKey'):''}
     ${button('<i></i>','setting','personal|askShortcut|'+(p.askShortcut===false),'switch',`role="switch" data-focus="switch-askShortcut" aria-label="Ask Mercury shortcut" aria-checked="${p.askShortcut!==false}"`)}</div>`)
+const captureKeySetting=p=>setting('Quick capture','Opens a small window to keep words, a link, a picture or a file.',
+  `<div class="flex key-settings">
+    <kbd>${h(describeKey(p.captureKey||defaultCapture))}</kbd>${notWorking(captureKey(p))}${changeKey('captureKey')}
+    ${p.captureKey&&p.captureKey!==defaultCapture?open('Use default','key-default','captureKey'):''}
+    ${button('<i></i>','setting','personal|captureShortcut|'+(p.captureShortcut===false),'switch',`role="switch" data-focus="switch-captureShortcut" aria-label="Quick capture shortcut" aria-checked="${p.captureShortcut!==false}"`)}</div>`)
 on('key-default',name=>change('personal',{[name]:defaults[name]}))
 on('key-change',name=>{
   const previous=s.ws.personal[name]
@@ -75,7 +83,8 @@ on('shortcuts',()=>{
   const keys=[
     ['Search or ask Mercury','⌘ K'],['Hire an agent','⌘ N'],['Mercury','⌘ 1'],['Specialists in sidebar order','⌘ 2 – 9'],
     ['Hide or show sidebar','⌘ \\'],['Settings','⌘ ,'],['Shortcuts','⌘ /'],
-    ...(outside?[['Ask Mercury from any app',askKey(p)?describeKey(askKey(p)):'Off',askKey(p)]]:[]),
+    ...(outside?[['Ask Mercury from any app',askKey(p)?describeKey(askKey(p)):'Off',askKey(p)],
+      ['Quick capture from any app',captureKey(p)?describeKey(captureKey(p)):'Off',captureKey(p)]]:[]),
     ...(offered('notch')?[['Notch',p.notchShortcut&&p.notch?describeKey(p.notchKey):'Off',p.notchShortcut&&p.notch?p.notchKey:'']]:[]),
     ['Send',p.send==='Enter'?'Enter':'⌘ Enter'],['New line','⇧ Enter'],['Confirm a focused proposal','⌘ Enter'],
     ['Decline a focused request','Esc'],['Conversation menu','⇧ F10'],['Close','Esc']

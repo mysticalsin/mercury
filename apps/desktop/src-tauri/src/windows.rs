@@ -468,7 +468,7 @@ pub fn arrange(app: &AppHandle) -> tauri::Result<()> {
     let (edge, notch, ask, dock_display, notch_display, every) = {
         let shell = shell(app);
         let desk = shell.desk();
-        let ask = desk.ask_key.is_some();
+        let ask = desk.ask_key.is_some() || desk.capture_key.is_some();
         let notch = desk.notch || crate::talk::talking();
         (desk.dock, notch, ask, desk.dock_display.clone(), desk.notch_display.clone(), desk.notch_every)
     };
@@ -517,15 +517,30 @@ pub fn toggle_ask(app: &AppHandle, key: bool) -> tauri::Result<()> {
     if window.is_visible()? {
         return window.hide();
     }
+    show_ask(app, &window, Signal::Asked { key })
+}
+
+/// The quick-ask window as a place to keep something. It never closes one that is open.
+pub fn capture(app: &AppHandle, text: String) -> tauri::Result<()> {
+    let window = overlay(app, ASK)?;
+    if window.is_visible()? {
+        window.set_focus()?;
+        signal(app, ASK, Signal::Capture { text });
+        return Ok(());
+    }
+    show_ask(app, &window, Signal::Capture { text })
+}
+
+fn show_ask(app: &AppHandle, window: &WebviewWindow, then: Signal) -> tauri::Result<()> {
     let pointed = app.cursor_position().ok().and_then(|pointer| under(pointer, main_scale(app), screens(app)));
     let screen = pointed.or_else(|| beside_main(app));
     if let Some(screen) = screen {
-        place(app, &window, floating(ASK, Edge::Right, &screen))?;
+        place(app, window, floating(ASK, Edge::Right, &screen))?;
     }
     shell(app).asked.fetch_add(1, Ordering::Relaxed);
     shell(app).keep_ask.store(false, Ordering::Relaxed);
-    reveal(app, &window, true)?;
-    signal(app, ASK, Signal::Asked { key });
+    reveal(app, window, true)?;
+    signal(app, ASK, then);
     Ok(())
 }
 

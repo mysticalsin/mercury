@@ -36,6 +36,8 @@
 .notch-left {justify-content:space-between}
 .help-text {max-height:min(60vh,520px);overflow:auto;display:flex;flex-direction:column;gap:10px}
 .ask-capture {padding:0 14px 10px}
+.capture textarea, .capture input {margin:0 14px 8px;width:calc(100% - 28px)}
+.capture-said {margin:0 14px 10px}
 
 /* The system material behind the window shows faintly through the bars and lists. The tint stays dense enough
    for every text colour to keep 4.5 to 1, and the open chat stays solid. */

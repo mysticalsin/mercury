@@ -8,8 +8,9 @@ import {api,upload} from './api.js'
 import {composer,focusComposer,messages} from './conversation.js'
 import {forever,noticeTarget,paused} from './notifications.js'
 import {tomorrowAtNine} from './time.js'
-import {askKey,describeKey} from './shortcuts.js'
+import {askKey,captureKey,describeKey} from './shortcuts.js'
 import {talk} from './talk.js'
+import {capturePanel,startCapture} from './capture.js'
 import {access,clicked} from './native-notices.js'
 import {reading,discoveryStatus} from './discovery.js'
 import {codingReading,codingStatus} from './coding-chats.js'
@@ -20,7 +21,7 @@ const title=item=>item.kind==='roomTask'||item.kind==='todo'?item.title:item.kin
   item.kind==='workflowProposal'?item.spec.name:item.agentName+' · '+(item.question||item.prompt)
 export function desk() {
   const p=s.ws?.personal
-  if(!p)return {dock:null,notch:false,notchKey:null,askKey:null,askBeforeQuitting:true,badge:0,waiting:[],working:[],paused:false,
+  if(!p)return {dock:null,notch:false,notchKey:null,askKey:null,captureKey:null,askBeforeQuitting:true,badge:0,waiting:[],working:[],paused:false,
     notchShown:false,glass:false,icon:'',dockDisplay:'',notchDisplay:'',notchEvery:false}
   const hidden=p.discreet||s.presenting?.mirrored
   const list=items=>items.map(item=>({id:item.id,title:hidden?'Details are hidden':title(item).replace(/\s+/g,' ').slice(0,120)}))
@@ -29,7 +30,7 @@ export function desk() {
   const floating=p.notch&&p.notchPlace!=='Window'
   return {
     dock:p.dock&&p.dockPlace!=='Window'?p.edge:null,notch:floating,
-    notchKey:floating&&p.notchShortcut?p.notchKey:null,askKey:askKey(p),
+    notchKey:floating&&p.notchShortcut?p.notchKey:null,askKey:askKey(p),captureKey:captureKey(p),
     askBeforeQuitting:p.quitWarning,badge:p.count&&!p.discreet?needs.length:0,
     waiting:list(needs),working:[...list(runs().filter(j=>mine(j)&&['queued','running'].includes(j.status))),
       ...reading()?[{id:'findagents',title:discoveryStatus()}]:[],
@@ -179,7 +180,9 @@ const windows={
   },
   ask:{
     pointer:point,
+    capture:({text})=>startCapture(text),
     asked({key}) {
+      s.capture=false
       s.asked=Date.now()
       if(!s.ws)return
       draw()
@@ -205,6 +208,7 @@ async function measure() {
 }
 
 export function ask() {
+  if(s.capture)return capturePanel()
   const agent=lead(),thread=mainThread(agent.id)
   if(!thread)return ''
   const recent=all('job').some(j=>j.thread===thread.id&&j.created>=(s.asked||0))

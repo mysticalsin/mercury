@@ -216,7 +216,11 @@ export function MindHomeView({
       setCaptureTitle("");
       setLinkUrl("");
       setLinkNote("");
-      say(`Saved link "${res.note.title}" in Links`);
+      // The link is kept already. Saying yes to the question, which the request asks, reads its page too.
+      const page = res.page?.ask
+        ? await client.capturePage(res.note.id).catch((error: Error) => ({ read: false, why: error.message }))
+        : res.page;
+      say(`Saved link "${res.note.title}" in ${res.note.folder}.${page && !page.read ? ` ${page.why}` : ""}`);
       onRefresh();
     } catch (ex) {
       say(ex instanceof Error ? ex.message : "Could not save link");

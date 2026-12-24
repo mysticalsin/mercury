@@ -29,6 +29,10 @@ fn talk_or_ask(app: &AppHandle) -> tauri::Result<()> {
     windows::toggle_ask(app, true)
 }
 
+fn capture(app: &AppHandle) -> tauri::Result<()> {
+    windows::capture(app, String::new())
+}
+
 /// The interface writes `Meta` for the Command key.
 fn parse(keys: &str) -> Option<Shortcut> {
     keys.split('+').map(|key| if key == "Meta" { "Super" } else { key }).collect::<Vec<_>>().join("+").parse().ok()
@@ -39,7 +43,8 @@ pub fn apply(app: &AppHandle, desk: &Desk) -> Vec<String> {
     crate::report("shortcuts", global.unregister_all());
     let notch = desk.notch_key.as_ref().filter(|_| desk.notch);
     let mut refused = vec![];
-    let wanted: [(_, Act); 2] = [(notch, windows::toggle_notch), (desk.ask_key.as_ref(), talk_or_ask)];
+    let wanted: [(_, Act); 3] =
+        [(notch, windows::toggle_notch), (desk.ask_key.as_ref(), talk_or_ask), (desk.capture_key.as_ref(), capture)];
     for (keys, act) in wanted {
         let Some(keys) = keys else { continue };
         let taken = parse(keys).is_none_or(|shortcut| {

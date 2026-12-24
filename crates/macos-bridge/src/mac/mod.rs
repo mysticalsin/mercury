@@ -5,6 +5,7 @@ mod notices;
 mod power;
 mod quit;
 mod speech;
+mod vision;
 mod windows;
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -21,6 +22,7 @@ pub use notices::{notify, on_notice, withdraw};
 pub use power::{Awake, on_battery, stay_at_work};
 pub use quit::on_quit;
 pub use speech::{Recognizing, Synthesizer, speech_allow, speech_languages, speech_ready, voices};
+pub use vision::{read_pages, read_words};
 pub use windows::{displays, float, frontmost, show};
 
 /// Long enough for a person to read a system prompt.

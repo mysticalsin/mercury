@@ -14,10 +14,13 @@ pub mod gateway;
 pub mod genui;
 pub mod graph;
 pub mod hindsight;
+pub mod ics;
+pub mod imports;
 pub mod insights;
 pub mod links;
 mod lock;
 pub mod meetings;
+pub mod mime;
 mod names;
 mod places;
 pub mod privacy;
@@ -29,6 +32,7 @@ mod tidy;
 mod trash;
 mod vault;
 mod versions;
+pub mod words;
 
 use serde::{Deserialize, Serialize};
 
@@ -39,7 +43,7 @@ pub use alerts::{
 };
 pub use connectors::{
     ConnectorDescriptor, ConnectorError, ConnectorUpdateInput, KeptCopy, SyncConnectorReport, Text as SourceText,
-    account_copy, account_items, disconnect_connector, list_connectors, remove_account_items, save_account_items,
+    account_copy, account_items, disconnect_connector, hold_sync, note_held_sync, note_sync, SyncHold, watched, list_connectors, remove_account_items, save_account_items,
     source_copies, source_copy_counts, sync_connector, trash_source_copies, update_connector,
 };
 pub use archive::{Export, ZipImportReport};

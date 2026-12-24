@@ -227,6 +227,12 @@ pub const RULES: &[Rule] = &[
     done("/api/import/noura"),
     // Questions, automations and what Mercury noticed in those notes.
     done("/api/capture/link"),
+    done("/api/capture/page"),
+    done("/api/capture"),
+    shown("/api/import"),
+    done("/api/import/preview"),
+    done("/api/import/run"),
+    done("/api/import/undo"),
     done("/api/firewall/preview"),
     shown("/api/hindsight/graph"),
     done("/api/hindsight/reflect"),

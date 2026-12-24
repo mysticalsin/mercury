@@ -115,3 +115,10 @@ impl Synthesizer {
     }
     pub fn stop(&self) {}
 }
+
+pub fn read_words(_: &[u8]) -> Result<String> {
+    Err(Error::Unsupported)
+}
+pub fn read_pages(_: &[u8]) -> Result<String> {
+    Err(Error::Unsupported)
+}

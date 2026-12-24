@@ -15,6 +15,7 @@ use crate::oauth::{OAuthProvider, list_oauth_providers};
 
 const TICK: Duration = Duration::from_secs(20);
 const APPS_EVERY: i64 = 15;
+const FEEDS_EVERY: i64 = 60;
 /// The longest wait between two tries of something that keeps failing, in minutes.
 const LONGEST_WAIT: i64 = 24 * 60;
 
@@ -78,7 +79,7 @@ pub(crate) async fn tick(app: &AppState, from: DateTime<Local>, to: DateTime<Loc
             let connectors = if guard::policy::on_server() { Vec::new() } else { list_connectors(v) };
             for connector in connectors {
                 let id = key(v.root(), &connector.id);
-                if connector.enabled && !connector.paused && is_due(connector.last_synced_at.as_deref(), APPS_EVERY, now) && !waits(&id, APPS_EVERY, now) {
+                if connector.id != "feeds" && connector.enabled && !connector.paused && is_due(connector.last_synced_at.as_deref(), APPS_EVERY, now) && !waits(&id, APPS_EVERY, now) {
                     // The reason is kept with the connector and shown there.
                     let worked = sync_connector(v, &connector.id, None).is_ok();
                     tried(id, worked, now);
@@ -88,6 +89,16 @@ pub(crate) async fn tick(app: &AppState, from: DateTime<Local>, to: DateTime<Loc
         })
         .await;
     let vault = app.current_vault();
+    // Feeds are read over the web, and nobody is there to be asked.
+    if !guard::policy::on_server()
+        && let Some(feeds) = list_connectors(&vault).into_iter().find(|c| c.id == "feeds")
+    {
+        let id = key(vault.root(), &feeds.id);
+        if feeds.enabled && !feeds.paused && is_due(feeds.last_synced_at.as_deref(), FEEDS_EVERY, now) && !waits(&id, FEEDS_EVERY, now) {
+            let worked = crew_core::feeds::sync(app.web_config(&vault), vault.clone(), false).await.is_ok();
+            tried(id, worked, now);
+        }
+    }
     for mut account in list_oauth_providers(vault.root(), &app.public_url, &app.pending_oauth) {
         // A first copy stuck for a day is tried again now, whatever it had to wait.
         if account.connected

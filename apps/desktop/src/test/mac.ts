@@ -52,6 +52,7 @@ function answer(path: string): unknown {
     return { discoveryRules: [], agents: [], teams: [], skills: [], apps: [], areas: {}, kinds: [], faces: [] };
   if (path === "session") return session;
   if (path === "alerts") return answers.alerts;
+  if (path === "import") return answers.import;
   if (path === "diagnostics") return answers.diagnostics;
   if (path === "w/studio") return structuredClone(workspace);
   if (path === "w/studio/revision")
@@ -120,7 +121,7 @@ export async function open(view: "main" | "dock" | "notch" | "ask") {
     if (init?.method === "POST") {
       // An upload is a form, not text.
       actions.push({ path, body: init.body instanceof FormData ? {} : JSON.parse(String(init.body)) });
-      return Response.json({ previous: {}, saved: {} });
+      return Response.json(answers[path] ?? { previous: {}, saved: {} });
     }
     const body = answer(path);
     return body ? Response.json(body) : Response.json({ detail: "Not here." }, { status: 404 });
