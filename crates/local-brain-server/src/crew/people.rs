@@ -393,7 +393,13 @@ async fn storage_usage(State(state): State<CrewState>, Path(wid): Path<String>) 
 async fn export_workspace(State(state): State<CrewState>, Path(wid): Path<String>) -> Reply {
     let export = |ctx: &Ctx| {
         let mine = ctx.everything()?.into_iter().filter(|item| item.owner == ctx.actor);
-        let records: Vec<_> = mine.map(|item| public(item.view())).collect();
+        let records: Vec<_> = mine
+            .map(|item| {
+                let mut record = public(item.view());
+                outside::hide_key(&mut record);
+                record
+            })
+            .collect();
         Ok(Json(json!({"workspace": ctx.name, "personal": settings::personal(ctx)?, "records": records})))
     };
     state.view(wid, export).await
@@ -402,28 +408,35 @@ async fn export_workspace(State(state): State<CrewState>, Path(wid): Path<String
 /// What the server at an address says about itself, read after the person said yes to asking it.
 async fn look_outside(State(state): State<CrewState>, Path(wid): Path<String>, Body(p): Body<Card>) -> Reply {
     state.view(wid, |_| Ok(())).await?;
-    note_look(&state, &p)?;
-    let about = outside::look(&state.store.config, &p).await?;
+    let about = read_card(&state, &p).await?;
     Ok(Json(json!({
         "name": about.name, "description": about.description, "endpoint": about.endpoint, "wants": about.wants,
     })))
 }
 
-/// The record of a description about to be read, written before the request goes.
-fn note_look(state: &CrewState, p: &Card) -> std::result::Result<(), Refusal> {
-    if p.allow {
-        let url = json!(&*p.url);
-        let act = Act { kind: "web read", destination: &p.url, arguments: Some(&url), ..Act::default() };
-        let act = Act { decision: "allowed by you", outcome: "started", ..act };
-        state.store.write(|db| actions::append(db, &state.actor, &act))?;
+/// Reads what a server says about itself. The record gets one row when the request leaves and one
+/// for how the read ended, and none when a check stopped it here.
+async fn read_card(state: &CrewState, p: &Card) -> std::result::Result<outside::About, Refusal> {
+    let url = json!(&*p.url);
+    let act = Act { kind: "web read", destination: &p.url, arguments: Some(&url), ..Act::default() };
+    let decision = if p.allow { "allowed by you" } else { "allowed when Mercury started" };
+    let note = |outcome| state.store.write(|db| actions::append(db, &state.actor, &Act { decision, outcome, ..act }));
+    let mut left = false;
+    let about = outside::look(&state.store.config, p, || {
+        note("started")?;
+        left = true;
+        Ok(())
+    })
+    .await;
+    if left && let Err(error) = note(if about.is_ok() { "done" } else { "failed" }) {
+        tracing::warn!("how a description was read was not recorded: {error}");
     }
-    Ok(())
+    Ok(about?)
 }
 
 async fn add_outside(State(state): State<CrewState>, Path(wid): Path<String>, Body(p): Body<Card>) -> Reply {
     let folder = state.view(wid.clone(), |ctx| Ok(data_folder(ctx))).await?;
-    note_look(&state, &p)?;
-    let mut card = outside::load_card(&state.store.config, &p).await?;
+    let mut card = outside::entry(read_card(&state, &p).await?, &p)?;
     let mut sealed = None;
     if card.get("method").is_some() {
         let (field, key) = outside::seal(&folder, &p.key, card["endpoint"].as_str().unwrap_or(""))?;
@@ -441,10 +454,7 @@ async fn add_outside(State(state): State<CrewState>, Path(wid): Path<String>, Bo
         let act = Act { decision: "allowed by you", outcome: "may be sent messages", ..act };
         actions::append(ctx.db, &ctx.actor, &act)?;
         let mut view = ctx.create("outside", card, "private")?.view();
-        if let Some(view) = view.as_object_mut() {
-            view.shift_remove("key");
-            view.shift_remove("keyField");
-        }
+        outside::hide_key(&mut view);
         Ok(Json(view))
     };
     let added = state.edit(wid, connect).await;

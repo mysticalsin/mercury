@@ -87,10 +87,15 @@ function mayTalk({url,operator,signIn,key}){
 }
 // The second: what the other side says about itself, in its own words.
 function add(about,card){
+  // A way to sign in that its card does not name would fail with every message.
+  const asked=Object.keys(methods).filter(name=>about.wants.includes(methods[name]))
+  const wrong=asked.length?!about.wants.includes(card.method):about.wants.length&&!card.method
+  const how=asked.length?'It asks for '+asked.map(name=>'a'+name.slice(1)).join(' or ')+'. Cancel, then choose that under How it signs you in.':
+    'It asks for a key. Cancel, then choose how to sign in.'
   dialog('Add '+about.name+'?',`<p class="dialog-hint">${h(about.description||'It gives no description of itself.')}</p>
     <small>That is what it says about itself. Messages you write for it go to ${h(about.endpoint)}.</small>
-    ${about.wants.length&&!card.method?'<p>It asks for a key. Cancel, then choose how to sign in.</p>':''}
-    ${footer('Add agent','Cancel',about.wants.length&&!card.method?'disabled':'')}`,{
+    ${wrong?'<p>'+h(how)+'</p>':''}
+    ${footer('Add agent','Cancel',wrong?'disabled':'')}`,{
     submit:async()=>{
       await api(path()+'/outside',card)
       await refresh()

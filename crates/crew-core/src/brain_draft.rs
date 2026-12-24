@@ -115,6 +115,8 @@ fn start(ctx: &Ctx, data: Value) -> Result<Value> {
 fn prepare(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     let mut scope = validate_job(ctx, job)?;
     scope.room = None;
+    // Its reference pages can be private, and the draft may only say what its sources say.
+    scope.agent.set("references", json!([]));
     let area = job.get("brainDraft")["area"].as_str().unwrap_or("").to_string();
     let found = sources(ctx, &scope.agent, &area)?;
     valid(!found.is_empty() && job.text("model") != LOCAL, NOTHING)?;
@@ -145,10 +147,13 @@ fn reply(ctx: &Ctx, job: &mut Entry, reply: &str) -> Result<()> {
     let citations = job.items("citations").to_vec();
     let numbers = cited(text, citations.len());
     valid(!numbers.is_empty(), NO_SOURCE)?;
-    let (mut named, mut shared) = (String::new(), ctx.admin);
+    let mut named = String::new();
     for n in numbers {
-        let cite = &citations[n - 1];
-        named = format!("{named}\n[{n}] {}", cite["title"].as_str().unwrap_or(""));
+        named = format!("{named}\n[{n}] {}", citations[n - 1]["title"].as_str().unwrap_or(""));
+    }
+    // The model was given all of them, so one private one is enough, cited or not.
+    let mut shared = ctx.admin;
+    for cite in &citations {
         shared &= ctx.get(cite["id"].as_str().unwrap_or(""), "knowledge")?.scope == "workspace";
     }
     let wanted = job.get("brainDraft").clone();

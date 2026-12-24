@@ -12,7 +12,7 @@ use crate::error::{Error, Result, allow, require, stale, valid};
 use crate::fields::{Edit, Line, List, Text, parse};
 use crate::module::{Action, Module};
 use crate::store::{Config, Ctx, exists, now, uid};
-use crate::{agents, folders, handover, imports, jobs, room_tasks, sites, updates};
+use crate::{agents, folders, handover, imports, jobs, outside, room_tasks, sites, updates};
 
 static ADDRESS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[^\s@]{1,80}@[^\s@.]{1,80}(?:\.[^\s@.]{1,50})+$").expect("address"));
@@ -383,6 +383,7 @@ fn delete(ctx: &Ctx, p: Delete) -> Result<()> {
     if ctx.revision != p.revision {
         return stale();
     }
+    outside::forget_all(ctx.db, "workspace", &ctx.wid)?;
     ctx.db.execute("DELETE FROM workspaces WHERE id=?", [&ctx.wid])?;
     Ok(())
 }

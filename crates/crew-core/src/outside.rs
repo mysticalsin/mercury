@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use guard::secrets;
 use reqwest::header::{HeaderName, HeaderValue};
+use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -147,11 +148,11 @@ fn signing(card: &Value) -> Result<(Vec<&'static str>, String)> {
     Ok((if locked { wants } else { vec![] }, header))
 }
 
-/// Read the Agent Card at `p.url`. No key goes with this request.
-pub async fn look(config: &Config, p: &Card) -> Result<About> {
+/// Read the Agent Card at `p.url`. No key goes with this request. `leaving` is the one of `request`.
+pub async fn look(config: &Config, p: &Card, leaving: impl FnOnce() -> Result<()>) -> Result<About> {
     let yes = if p.allow { origin(&p.url)? } else { String::new() };
     let access = Access { yes, sign_in: None };
-    let card = request(config, &p.url, None, &access, || Ok(())).await?;
+    let card = request(config, &p.url, None, &access, leaving).await?;
     let (wants, header) = signing(&card)?;
     let endpoint = card["url"].as_str().ok_or_else(|| Error::new(422, "Missing agent endpoint."))?;
     let same = check(config, endpoint, &access.yes)? == check(config, &p.url, &access.yes)?;
@@ -186,10 +187,31 @@ pub fn sign_in(method: &str, header: &str, key: &str) -> Result<Option<(HeaderNa
     Ok(Some((name, value)))
 }
 
-/// The data of an `outside` entry, without its key.
+/// A way to sign in that the card does not name would fail with every message.
+fn asked_for(wants: &[&str], method: &str) -> Result<()> {
+    let mut named = vec![];
+    for (way, words) in [("apiKey", "an API key"), ("bearer", "a bearer token")] {
+        if wants.contains(&way) {
+            named.push((way, words));
+        }
+    }
+    if named.is_empty() || named.iter().any(|(way, _)| *way == method) {
+        return Ok(());
+    }
+    let words = named.iter().map(|(_, words)| *words).collect::<Vec<_>>().join(" or ");
+    let why = format!("This agent asks for {words}. Choose that under How it signs you in.");
+    Err(Error::new(422, why))
+}
+
+/// Read the card and make the data of an `outside` entry, without its key.
 pub async fn load_card(config: &Config, p: &Card) -> Result<Value> {
-    let about = look(config, p).await?;
+    entry(look(config, p, || Ok(())).await?, p)
+}
+
+/// The data of an `outside` entry for what a server said about itself.
+pub fn entry(about: About, p: &Card) -> Result<Value> {
     valid(about.wants.is_empty() || !p.method.is_empty(), ASKS_KEY)?;
+    asked_for(&about.wants, &p.method)?;
     let mut saved = json!({
         "name": about.name, "url": &*p.url, "operator": &*p.operator, "endpoint": about.endpoint,
         "description": about.description,
@@ -224,6 +246,24 @@ pub fn forget(field: &str, sealed: &str) {
     #[cfg(test)]
     FORGOTTEN.with_borrow_mut(|all| all.push(field.into()));
     secrets::delete_sealed(field, sealed);
+}
+
+/// Forgets every key kept for the agents whose `column` is `value`, before their records are
+/// deleted. Afterwards nothing would name the keys, and they would stay for good.
+pub(crate) fn forget_all(db: &Connection, column: &str, value: &str) -> Result<()> {
+    let sql = format!(
+        "SELECT COALESCE(json_extract(data,'$.keyField'),''),COALESCE(json_extract(data,'$.key'),'') \
+         FROM entries WHERE kind='outside' AND {column}=?"
+    );
+    let mut rows = db.prepare(&sql)?;
+    let kept = rows.query_map([value], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in kept {
+        let (field, sealed) = row?;
+        if !field.is_empty() {
+            forget(&field, &sealed);
+        }
+    }
+    Ok(())
 }
 
 /// What the person allowed for the agent stored as `agent`, with its key opened for its own server.
@@ -279,15 +319,19 @@ fn disconnect(ctx: &Ctx, p: Edit) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// The sealed key never reaches a window.
+/// The sealed key never reaches a window or a download.
+pub fn hide_key(item: &mut Value) {
+    if item["kind"] == "outside"
+        && let Some(item) = item.as_object_mut()
+    {
+        item.shift_remove("key");
+        item.shift_remove("keyField");
+    }
+}
+
 #[allow(clippy::ptr_arg)] // The type is the hook's.
 fn present(_: &Ctx, items: &mut Vec<Value>) -> Result<()> {
-    for item in items.iter_mut().filter(|item| item["kind"] == "outside") {
-        if let Some(item) = item.as_object_mut() {
-            item.shift_remove("key");
-            item.shift_remove("keyField");
-        }
-    }
+    items.iter_mut().for_each(hide_key);
     Ok(())
 }
 
@@ -315,7 +359,7 @@ mod tests {
         let wid = store.write(|db| workspaces::create_workspace(db, &store.config, OWNER, name)).unwrap();
         for (actor, field) in [OWNER, OTHER].into_iter().zip(keys) {
             let data = json!({"name": "Echo", "keyField": field, "key": format!("sealed-{field}")});
-            let add = |db: &rusqlite::Connection| {
+            let add = |db: &Connection| {
                 Ctx::new(db, &wid, actor, &store.config)?.create("outside", data, "private").map(drop)
             };
             let member = "INSERT OR IGNORE INTO members(workspace,address,role) VALUES(?,?,'member')";
