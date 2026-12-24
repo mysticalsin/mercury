@@ -77,6 +77,19 @@ Shared rooms and shared agents never exceed "Ask me first". An approval runs exa
 file changes and app sends wait 5 seconds with Undo. Text from websites, messages, files and tools is
 checked for instructions before a model sees it. That check can miss things, so read what you approve.
 
+## Sending a mail card
+
+A mail an agent writes with `write_email` sends nothing by itself. It is sent only by the person's press on its card,
+from their own Gmail or Outlook connection, with the recipients, subject and text shown there. No tool, schedule or
+agent can press it. An agent can still call a connected mail app's own tools, which ask with their own card.
+
+A card keeps the notes its words were read from, and so does a new version or a retry of it. While one is locked the
+card's words are hidden and it cannot be retried, restored or sent. Its request line never holds the subject.
+
+Before anything leaves, a row goes into the record with the service and the account, never the text. Each card
+carries one message id of its own. If the answer is lost, or Mercury restarts while sending, it looks for that id in
+Sent and never sends again by itself. The text of a mail is not written to a log.
+
 ## Proof of identity
 
 The Mac app asks for Touch ID or the Mac's password, if the last proof is older than ten minutes, before: deleting

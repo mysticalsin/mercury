@@ -276,6 +276,7 @@ fn remind(ctx: &Ctx, data: Value) -> Result<Value> {
         cc: vec![],
         subject: format!("Invoice {} · payment reminder", &*p.invoice),
         text: wording(&row),
+        ..Message::default()
     };
     let mut job = mail::begin(ctx, source.text("thread"), &draft, "")?;
     link(ctx, &mut job, request, source.get("fileVersions").clone())?;

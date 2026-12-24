@@ -151,7 +151,7 @@ fn duplicate_subjects_do_not_overwrite_and_headers_refuse_line_breaks() {
         json!({"to": ["A <a@example.invalid>"]}),
         json!({"subject": "Welcome\nBcc: x@example.invalid"}),
         json!({"text": "  "}),
-        json!({"bcc": ["x@example.invalid"]}),
+        json!({"bcc": ["first@example.invalid"]}),
     ] {
         let data = with(with(note(), json!({"thread": c.main.id})), bad);
         denied(&c, 422, "mail.prepare", data);
@@ -181,14 +181,14 @@ fn drafts_stay_in_personal_chats_and_decisions_recheck_access() {
     assert!(c.items("artifact").is_empty());
 }
 
-/// Mercury writes a draft file. It has no way to deliver one.
+/// Saving a draft contacts nobody. Sending is `mail_send`, and only after a press.
 #[test]
-fn nothing_is_ever_sent() {
+fn saving_a_draft_sends_nothing() {
     let c = Crew::new();
     let done = save(&c, &draft(&c, json!({})));
     assert_eq!(done.text("result"), "Saved locally in Drafts. Not sent.");
     assert!(c.script.requests.lock().unwrap().is_empty());
-    for op in ["mail.send", "mail.deliver", "draft.send", "email.send"] {
+    for op in ["mail.deliver", "draft.send", "email.send"] {
         assert_eq!(denied(&c, 422, op, json!({})), "Unknown operation.");
     }
     let code = include_str!("../../src/mail.rs");

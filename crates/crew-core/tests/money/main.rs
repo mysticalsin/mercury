@@ -5,6 +5,7 @@ mod jobs_base;
 
 mod invoices;
 mod mail;
+mod mail_send;
 mod page_edits;
 mod revenue;
 mod statements;

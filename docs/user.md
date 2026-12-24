@@ -60,6 +60,27 @@ they change anything.
 **Needs you.** The first entry says what to do. Less urgent ones are folded under Later. Failed runs from the last three days, schedules that stopped themselves and stuck work are listed too. A schedule you paused is not listed. Each entry's menu can put it off, pin it, open where it came from or, where it makes sense, mark it done, dismiss it or hand it to an agent with a note. You can undo. A request can also be refused from the menu, after you confirm; that cannot be undone.
 
 **Calendar.** In Settings you can create a private address for a calendar app on this Mac. It gives the names and times of the next 60 days. Only apps on this Mac can read it, while Mercury is open. You can reset it or turn it off.
+## Mail an agent writes
+
+Ask an agent to write an email and it waits on a card: the account it goes from, To, Copy, Blind copy, Subject and
+the text, as they will arrive. "Edit" changes any of them, and the agent sees your words the next time you ask it for
+a change. A newer version from the agent closes the older card as replaced.
+
+- **Send** goes from your own connected Gmail or Outlook account, only when you press it. No schedule and no agent
+  sends a card, and there is no "send all".
+- **Save as draft there** puts it into that account's drafts, with a link.
+- **Without an account** you can copy it or save it as a file.
+- **A connection that can only send** says so. Reconnect it to save drafts there and to look in Sent.
+
+The card then says what happened. "Sent" comes with a link where the service gives one. "Not sent" says why and
+offers "Try again". "Not certain whether it was sent" means the answer was lost: press "Check again", or look in Sent
+yourself, then choose "It was sent" or "Send again". "Close without knowing" puts the card away and claims neither. A
+card is never sent a second time by pressing twice or by restarting Mercury.
+
+Locking a note also hides the cards written from it: they cannot be retried, restored or sent while it is locked.
+
+A reply stays in its thread when it goes from the account the mail was read in. From another account it goes as a new
+mail.
 
 ## Talking to Mercury
 

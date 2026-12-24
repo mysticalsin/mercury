@@ -187,6 +187,7 @@ fn stop(ctx: &Ctx, data: Value) -> Result<Value> {
     // A stop seen during a phase change must still apply to the same job.
     // Terminal jobs are immutable. Retry always has another identity.
     crate::allow(p.version <= job.version)?;
+    crate::mail_send::held(&job)?;
     let mut text = "Stopped by you.".to_string();
     if job.has("claim") {
         for hook in hooks(&job).iter().filter(|h| !h.stopped.is_empty()) {
@@ -500,6 +501,7 @@ fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
     }
     crate::allow(job.owner == ctx.actor)?;
     valid(job.text("status") == "waiting", "This request is no longer waiting.")?;
+    crate::mail_send::held(&job)?;
     schedule_review::check_deadline(&job)?;
     valid(job.text("wait") != "browser", "Use the browser controls or Stop.")?;
     if p.choice == "deny" {
