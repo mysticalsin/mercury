@@ -1,7 +1,11 @@
 //! Assistants outside Mercury: who has access, how they are set up, and the server they use.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Extension, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
@@ -9,7 +13,7 @@ use axum::{Json, Router};
 use crew_core::actions::{self, Act};
 use mcp_server::clients::{self, Access, Client, Reach, Rights, Seat};
 use mcp_server::connect::{connect_other, install_client_config, remove_client_config};
-use mcp_server::{Company, handle_http_with, tools};
+use mcp_server::{Company, handle_http_while, tools};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use workspace_core::WorkspaceVault;
@@ -195,6 +199,9 @@ struct New {
     program: String,
 }
 
+/// The programs the window can show the steps for.
+const PROGRAMS: [&str; 6] = ["claude-code", "claude-desktop", "cursor", "codex", "windsurf", "vscode"];
+
 /// The answer holds the token. It cannot be asked for again.
 async fn create(State(app): App, Json(new): Json<New>) -> Reply {
     let (binary, url, company) = (app.binary_path.clone(), app.public_url.clone(), app.company.clone());
@@ -202,8 +209,10 @@ async fn create(State(app): App, Json(new): Json<New>) -> Reply {
         .work(move |v| {
             let brain = reach(company.get(), &new.brain)?;
             let rights = Rights { access: new.access, notes: new.notes, brain, rooms: seats(company.get(), &new.rooms, &[])? };
-            let program = if new.program.is_empty() { "other" } else { &new.program };
-            recorded(v, "setting", &new.name, &format!("key added. {}", described(&rights)))?;
+            // Any other word is kept as "other": it goes into the person's list of keys.
+            let program = PROGRAMS.iter().find(|known| **known == new.program).copied().unwrap_or("other");
+            clients::may_issue(v, &new.name, &rights)?;
+            recorded(v, "setting", new.name.trim(), &format!("key added. {}", described(&rights)))?;
             let mut made = connect_other(v, program, &new.name, rights, &binary, &url)?;
             // A server runs nothing on a tool's own computer, and its folders are nobody's to know.
             if guard::policy::on_server() {
@@ -241,6 +250,7 @@ async fn change(State(app): App, Path(id): Path<String>, Json(to): Json<Change>)
             None => now.rooms,
         };
         let rights = Rights { access: to.access.unwrap_or(now.access), notes: to.notes.unwrap_or(now.notes), brain, rooms };
+        clients::may_set(&rights)?;
         recorded(v, "setting", &now.name, &format!("key changed. {}", described(&rights)))?;
         Ok(Json(json!({ "ok": true, "client": clients::set_rights(v, &id, rights)? })))
     })
@@ -261,14 +271,56 @@ async fn tool_list() -> Answer {
     Ok(Json(json!({ "tools": tools::definitions(Access::Full) })))
 }
 
-async fn mcp(State(app): App, headers: HeaderMap, body: Bytes) -> Result<Response, Fault> {
+/// Says whether the key a request came with still stands. A server gives one, because signing a
+/// person out or switching them off ends their keys.
+#[derive(Clone)]
+pub(crate) struct Stands(pub Arc<dyn Fn() -> bool + Send + Sync>);
+
+/// How often a key is looked at while its request is worked on.
+const LOOKS: Duration = Duration::from_secs(1);
+
+/// Raised when the request is over, answered or not: a caller that goes away drops it.
+#[derive(Default)]
+struct Over(Arc<AtomicBool>);
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+async fn stands_now(stands: &Stands) -> bool {
+    let stands = stands.clone();
+    tokio::task::spawn_blocking(move || (stands.0)()).await.unwrap_or(false)
+}
+
+fn ended() -> Response {
+    let why = "This key has ended. Make one in Mercury.";
+    (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], why).into_response()
+}
+
+async fn mcp(State(app): App, stands: Option<Extension<Stands>>, headers: HeaderMap, body: Bytes) -> Result<Response, Fault> {
     let company = app.company.clone();
-    let reply = app
-        .work(move |v| {
-            let company = company.get().map(|c| c as &dyn Company);
-            Ok(handle_http_with(v, company, |name| headers.get(name)?.to_str().ok().map(str::to_string), &body))
-        })
-        .await?;
+    let stands = stands.map_or_else(|| Stands(Arc::new(|| true)), |Extension(stands)| stands);
+    let over = Over::default();
+    let (stop, still) = (over.0.clone(), stands.clone());
+    let work = app.work(move |v| {
+        let company = company.get().map(|c| c as &dyn Company);
+        let header = |name: &str| headers.get(name)?.to_str().ok().map(str::to_string);
+        let go = || !stop.load(Ordering::Relaxed) && (still.0)();
+        Ok(handle_http_while(v, company, header, &body, &go))
+    });
+    tokio::pin!(work);
+    let reply = loop {
+        tokio::select! {
+            done = &mut work => break done?,
+            () = tokio::time::sleep(LOOKS) => if !stands_now(&stands).await { return Ok(ended()) },
+        }
+    };
+    // Nothing is handed to a key that ended while the answer was made.
+    if !stands_now(&stands).await {
+        return Ok(ended());
+    }
     let status = StatusCode::from_u16(reply.status).expect("a valid status");
     let wait = reply.body.as_ref().and_then(|body| body["error"]["data"]["retryAfterSeconds"].as_u64());
     let mut response = match reply.body {

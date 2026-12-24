@@ -50,6 +50,12 @@ async fn changes(State(app): State<AppState>) -> Answer {
 pub(crate) fn light(overview: VaultOverview) -> Value {
     let large = overview.notes.len() > MOST_WHOLE || overview.notes.iter().map(|n| n.body.len()).sum::<usize>() > MOST_TEXT;
     let mut value = json!(overview);
+    // A server says nothing about its own folders or its machine. The window only needs a name for
+    // the notes that stays the same.
+    if guard::policy::on_server() {
+        value["workspace_path"] = value["manifest"]["id"].clone();
+        value["device_name"] = "".into();
+    }
     let notes = value["notes"].as_array_mut().filter(|_| large).into_iter().flatten();
     for note in notes {
         let beginning: String = note["body"].as_str().unwrap_or_default().chars().take(BEGINNING).collect();

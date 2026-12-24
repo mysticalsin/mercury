@@ -53,6 +53,10 @@ fn refused(message: impl Into<String>) -> Refusal {
 
 /// Asks the person where On-device only calls for it, naming the address.
 fn allowed(registry: &Registry, address: &str) -> std::result::Result<(), Refusal> {
+    // The company's own model, named at the start of a server.
+    if url::Url::parse(address).is_ok_and(|url| ::guard::policy::named_inside(&url)) {
+        return Ok(());
+    }
     let checked = ::guard::policy::outbound(Some(registry.root()), address, true);
     checked.map_err(|why| Refusal(Error::new(403, why.message)))
 }

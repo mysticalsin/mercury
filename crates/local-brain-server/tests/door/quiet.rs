@@ -59,7 +59,7 @@ async fn a_private_change_wakes_no_colleague() {
 #[tokio::test]
 async fn switching_a_person_off_ends_their_connected_apps_and_nobody_elses() {
     let vendor = Vendor::start(Era::Modern).await;
-    guard::policy::allow_inside(&vendor.base).unwrap();
+    guard::policy::stand_in_for_test(&vendor.base);
     let folder = tempfile::tempdir().unwrap();
     let mut settings = Settings::new(folder.path(), || false);
     settings.catalog = vendor.catalog();

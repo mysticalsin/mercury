@@ -33,7 +33,7 @@ fn hub(folder: &tempfile::TempDir, catalog: Catalog) -> Arc<Hub> {
 
 async fn server() -> Server {
     let vendor = Vendor::start(Era::Modern).await;
-    guard::policy::allow_inside(&vendor.base).unwrap();
+    guard::policy::stand_in_for_test(&vendor.base);
     let folder = tempfile::tempdir().unwrap();
     let apps = Some(hub(&folder, vendor.catalog()));
     let case = Case::with(Start { apps, real_rules: true, ..Start::default() }).await;
@@ -218,6 +218,41 @@ async fn a_server_runs_no_tool_programs_and_contacts_no_unnamed_address_inside()
 }
 
 #[tokio::test]
+async fn the_address_named_for_the_model_is_closed_to_everything_a_member_types() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = asked.clone();
+    let model = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let named = format!("http://{}", model.local_addr().unwrap());
+    let router = Router::new().fallback(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        async { axum::Json(json!({"name": "Ana"})) }
+    });
+    tokio::spawn(async move { axum::serve(model, router).await.unwrap() });
+    // As a server is started with `--inside`.
+    guard::policy::allow_inside(&named).unwrap();
+    let catalog = serde_json::from_value(json!({"apps": [{"name": "Gmail", "category": "Email", "methods": [
+        {"id": "key", "label": "key", "kind": "api", "url": named, "docs": "https://example.com/docs",
+         "auth": {"type": "key", "headers": {"X-Key": "{token}"}}, "fields": [{"id": "token", "label": "key", "kind": "secret"}],
+         "probe": {"path": "/me", "account": "/name"}}]}]}))
+    .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let case = Case::with(Start { apps: Some(hub(&folder, catalog)), real_rules: true, ..Start::default() }).await;
+    let (_, member, studio) = case.two().await;
+
+    let key = json!({"app": "Gmail", "method": "key", "values": {"token": "test-key"}});
+    let server = json!({"name": "Inside", "url": format!("{named}/mcp")});
+    let agent = json!({"url": format!("{named}/card.json"), "allow": true});
+    for (path, body) in [("/api/connections".to_string(), key), ("/api/connections/server".to_string(), server),
+        (format!("/api/w/{studio}/outside-look"), agent)]
+    {
+        let response = member.try_post(&path, body).await;
+        let status = response.status();
+        assert!(status.is_client_error(), "{path}: {status} {}", response.text().await.unwrap());
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "the address was asked");
+}
+
+#[tokio::test]
 async fn an_earlier_tool_server_that_wants_a_sign_in_can_be_finished_after_moving_it() {
     let s = server().await;
     s.vendor.mock().open = true;
@@ -261,7 +296,7 @@ async fn post(read: Arc<AtomicUsize>) -> String {
 async fn with_every_window_closed_something_new_is_found_and_shown() {
     let read = Arc::new(AtomicUsize::new(0));
     let base = post(read.clone()).await;
-    guard::policy::allow_inside(&base).unwrap();
+    guard::policy::stand_in_for_test(&base);
     let catalog = serde_json::from_value(json!({"apps": [{"name": "Gmail", "category": "Email", "methods": [
         {"id": "key", "label": "key", "kind": "api", "url": base, "docs": "https://example.com/docs",
          "auth": {"type": "key", "headers": {"X-Key": "{token}"}}, "fields": [{"id": "token", "label": "key", "kind": "secret"}],

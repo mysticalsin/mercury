@@ -41,7 +41,7 @@ impl Wire {
         let there = case.base.strip_prefix("http://").unwrap().to_string();
         let wire = Wire { address: format!("http://{here}"), asked: Default::default(), cut: Default::default(), down: Default::default(), held: Default::default() };
         // The door of this program is a server, which calls inside only what it was told to.
-        guard::policy::allow_inside(&wire.address).unwrap();
+        guard::policy::stand_in_for_test(&wire.address);
         let kept = wire.clone();
         tokio::spawn(async move {
             while let Ok((mac, _)) = listener.accept().await {

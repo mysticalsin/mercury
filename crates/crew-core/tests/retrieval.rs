@@ -367,3 +367,13 @@ fn a_greeting_or_a_new_sentence_is_no_name_a_source_has_to_know() {
         assert_eq!(titles(&find(&c, OWNER, question)).first(), Some(&"Acme contract"), "{question}");
     }
 }
+
+#[test]
+fn a_question_of_very_many_words_is_looked_for_by_its_first_two_hundred() {
+    let text: String = (0..200).map(|n| format!("harbour{n} ")).collect();
+    let source = Source { store: "note".into(), id: "n".into(), version: json!(1), title: "Harbour".into(), labels: String::new(),
+        text: text.clone(), path: String::new(), date: 0, readers: "yours".into(), origin: Origin::Yours, vectors: None };
+    let more: String = (0..2_000).map(|n| format!("other{n} ")).collect();
+    let hits = retrieval::rank(&[source], None, &format!("{text}{more}"), Weights::default(), false, 5);
+    assert_eq!(titles(&hits), ["Harbour"], "what follows the first two hundred words is not looked for");
+}

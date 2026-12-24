@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use guard::net::{client_builder, is_blocked_ssrf_ip, refused_answer, validate_outbound_url_ssrf};
+use guard::net::{client_builder, is_blocked_ssrf_ip, refused_answer, refused_model_answer, validate_model_url, validate_outbound_url_ssrf};
 use guard::policy::{self, Policy, Refused};
 use workspace_core::privacy::{PrivacySettings, save_privacy_settings};
 
@@ -80,26 +80,30 @@ async fn a_server_calls_no_address_inside_its_network() {
     }
 }
 
-/// The company's own model stands beside the server. Whoever starts the server names it.
+/// The company's own model stands beside the server. Whoever starts the server names it, for the
+/// path to that model and for nothing else.
 #[tokio::test]
-async fn an_address_named_at_the_start_is_called_and_nothing_beside_it() {
+async fn an_address_named_at_the_start_is_for_the_model_and_nothing_else() {
     let vault = server();
     policy::set_for_test(vault.path(), Policy { on_device_only: true, ..Policy::default() });
     policy::allow_inside("http://10.0.0.5:11434").unwrap();
     policy::allow_inside("http://model.internal:8000/v1").unwrap();
     for named in ["http://10.0.0.5:11434/api/chat", "http://model.internal:8000/v1/models"] {
-        assert!(validate_outbound_url_ssrf(named, true).await.is_ok(), "{named}");
-        assert!(policy::outbound(Some(vault.path()), named, false).is_ok(), "{named}");
-        // Where no local service is expected, such as a web page somebody types, it stays closed.
-        assert!(validate_outbound_url_ssrf(named, false).await.is_err(), "{named}");
+        assert!(validate_model_url(named).await.is_ok(), "{named}");
+        assert!(policy::named_inside(&url::Url::parse(named).unwrap()), "{named}");
+        // What a person types for a connection, an app, a page or an agent goes these ways.
+        for loopback in [true, false] {
+            assert!(validate_outbound_url_ssrf(named, loopback).await.is_err(), "{named}");
+        }
+        assert!(policy::outbound(Some(vault.path()), named, true).is_err(), "{named}");
     }
     for beside in ["http://10.0.0.5:22", "https://10.0.0.5:11434", "http://10.0.0.6:11434", "http://model.internal"] {
-        assert!(validate_outbound_url_ssrf(beside, true).await.is_err(), "{beside}");
-        assert!(policy::outbound(Some(vault.path()), beside, true).is_err(), "{beside}");
+        assert!(validate_model_url(beside).await.is_err(), "{beside}");
     }
+    assert!(!refused_model_answer("model.internal", "10.0.0.9".parse().unwrap()));
+    assert!(refused_answer("model.internal", "10.0.0.9".parse().unwrap()));
     // The name is known, but what it leads to is where a cloud hands out keys.
-    assert!(!refused_answer("model.internal", "10.0.0.9".parse().unwrap()));
-    assert!(refused_answer("model.internal", "169.254.169.254".parse().unwrap()));
+    assert!(refused_model_answer("model.internal", "169.254.169.254".parse().unwrap()));
     let keys = ["http://169.254.169.254", "http://[fd00:ec2::254]", "http://100.100.100.200", "http://[::ffff:a9fe:a9fe]"];
     for wrong in keys.into_iter().chain(["10.0.0.5:11434", "ftp://10.0.0.5", "model"]) {
         assert!(policy::allow_inside(wrong).is_err(), "{wrong}");

@@ -2,7 +2,7 @@
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{FromRequest, Path, Request, State};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use crew_core::extract::{Purpose, inspect};
@@ -35,9 +35,10 @@ pub(super) struct Sent {
     file: Option<File>,
 }
 
-pub(super) async fn sent(State(state): State<CrewState>, Path(wid): Path<String>, Body(p): Body<Sent>) -> Reply {
-    // Only a member may make this computer read a file.
+pub(super) async fn sent(State(state): State<CrewState>, Path(wid): Path<String>, request: Request) -> Reply {
+    // Only a member may make this computer read a file, so this is asked before the file is.
     state.view(wid.clone(), |_| Ok(())).await?;
+    let Body(p) = Body::<Sent>::from_request(request, &state).await?;
     let file = state
         .run(move |_| {
             let Some(file) = p.file else { return Ok((None, p.from, p.title, p.text, p.share)) };

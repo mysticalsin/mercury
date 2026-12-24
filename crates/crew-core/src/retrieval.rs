@@ -25,6 +25,9 @@ pub const UNSOURCED: &str = "(not from your sources)";
 const NEAR: f32 = 0.35;
 /// How much of the question's weight a passage must hold, when it holds less than half of its words.
 const ENOUGH: f64 = 0.45;
+/// The most different words of a question that are looked for. Each one is matched against every
+/// passage.
+const MOST_WORDS: usize = 200;
 /// Notes the index is asked for before they are ranked.
 const CANDIDATES: usize = 40;
 
@@ -191,6 +194,7 @@ fn words_of(query: &str, common_too: bool) -> Vec<Term> {
     let common: HashSet<&str> = COMMON.split_whitespace().collect();
     let no_name: HashSet<&str> = NO_NAME.split_whitespace().collect();
     let mut out: Vec<Term> = Vec::new();
+    let mut had = HashSet::new();
     let mut before = String::new();
     for word in split(query) {
         let raw = fold(word);
@@ -203,12 +207,37 @@ fn words_of(query: &str, common_too: bool) -> Vec<Term> {
         let capital = word.chars().next().is_some_and(|c| c.is_uppercase() || c.is_ascii_digit());
         let name = capital && !opens && !greeted && !no_name.contains(raw.as_str());
         before.clone_from(&raw);
-        if raw.chars().count() < 2 || !common_too && common.contains(raw.as_str()) || out.iter().any(|term| term.raw == raw) {
+        if raw.chars().count() < 2 || !common_too && common.contains(raw.as_str()) || !had.insert(raw.clone()) {
             continue;
         }
         out.push(Term { stem: stem(&raw), raw, name });
     }
+    if out.len() > MOST_WORDS {
+        shorten(query, &had, &mut out);
+    }
     out
+}
+
+/// Keeps [`MOST_WORDS`] of them, in their order: the last different words of the text, where a
+/// question typed under a pasted text stands, and then its first ones.
+fn shorten(query: &str, had: &HashSet<String>, words: &mut Vec<Term>) {
+    let mut end = HashSet::new();
+    for word in query.rsplit(|c: char| !c.is_alphanumeric()) {
+        if end.len() == MOST_WORDS / 2 {
+            break;
+        }
+        let raw = fold(word);
+        if had.contains(&raw) {
+            end.insert(raw);
+        }
+    }
+    let mut room = MOST_WORDS - end.len();
+    words.retain(|term| {
+        end.contains(&term.raw) || room > 0 && {
+            room -= 1;
+            true
+        }
+    });
 }
 
 /// One letter added, left out, changed or swapped with the next.

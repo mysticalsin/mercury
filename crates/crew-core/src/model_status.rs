@@ -78,7 +78,7 @@ fn names(reply: &Value) -> Option<HashSet<String>> {
 }
 
 async fn installed(base: &str) -> Result<HashSet<String>, &'static str> {
-    let reachable = guard::net::validate_outbound_url_ssrf(base, true).await;
+    let reachable = guard::net::validate_model_url(base).await;
     let base = reachable.map_err(|_| "disconnected")?;
     let client = reqwest::Client::builder()
         .no_proxy()

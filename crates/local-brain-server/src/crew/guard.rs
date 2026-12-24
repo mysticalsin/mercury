@@ -113,13 +113,19 @@ fn admit(state: &CrewState, request: &Request, entering: bool) -> std::result::R
     Ok(())
 }
 
+/// The addresses a whole file is sent to. Any other address that ends in the same word is not one.
+fn takes_a_file(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    matches!(parts[..], ["", "api", "moves", "upload"] | ["", "api", "w", _, "upload"] | ["", "api", "w", _, "sent", "upload"])
+}
+
 /// The declared size of a write to the workspace.
 fn fits(request: &Request) -> std::result::Result<(), Refusal> {
     if matches!(*request.method(), Method::GET | Method::HEAD) {
         return Ok(());
     }
     let headers = request.headers();
-    let limit = if request.uri().path().ends_with("/upload") { UPLOAD_LIMIT } else { REQUEST_LIMIT };
+    let limit = if takes_a_file(request.uri().path()) { UPLOAD_LIMIT } else { REQUEST_LIMIT };
     let size = text(headers, "content-length").filter(|size| size.bytes().all(|b| b.is_ascii_digit()));
     let fits = size.and_then(|size| size.parse::<u64>().ok()).is_some_and(|size| size <= limit);
     let sized = fits && !headers.contains_key(header::TRANSFER_ENCODING);

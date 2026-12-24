@@ -1,5 +1,9 @@
 //! Notes, tasks, meetings, folders, the trash and search over HTTP.
 
+use std::io::{Read, Seek};
+use std::time::Duration;
+
+use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -9,8 +13,10 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use crew_core::actions::{self, Act};
 use crew_core::retrieval;
+use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
 use workspace_core::{CreateMeetingInput, FormatError, MeetingEdit, NoteEdit, SmartFolder, TaskEdit, TidyMove, delete_smart_folder, load_smart_folders, save_smart_folder};
 
 use crate::agent::{hide_locked, hide_now_locked};
@@ -495,6 +501,59 @@ async fn export_vault(State(app): App) -> Reply {
     Ok(file(&export.filename, export.mime, false, export.content))
 }
 
-async fn import_vault(State(app): App, body: axum::body::Bytes) -> Answer {
-    app.work(move |v| Ok(Json(json!({ "ok": true, "report": v.import_zip(&body)? })))).await
+/// An archive is held in memory whole while it is unpacked, so one is unpacked at a time.
+static IMPORT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+/// How long an archive that is being sent may bring nothing, and how long it may take in all.
+const QUIET: Duration = Duration::from_secs(60);
+const ARRIVES: Duration = Duration::from_secs(600);
+
+fn short() -> Fault {
+    Fault::new(StatusCode::PAYLOAD_TOO_LARGE, "The archive did not arrive whole, or is too large. Try again.")
+}
+
+/// Writes what is sent to `file`, so that nobody waits for somebody who sends slowly or stops.
+async fn receive(body: Body, mut file: tokio::fs::File) -> Result<tokio::fs::File, Fault> {
+    let unkept = |_| Fault::new(StatusCode::INSUFFICIENT_STORAGE, "The archive could not be kept. Check the free space.");
+    let mut parts = body.into_data_stream();
+    let mut size = 0;
+    while let Some(part) = tokio::time::timeout(QUIET, parts.next()).await.map_err(|_| short())? {
+        let part = part.map_err(|_| short())?;
+        size += part.len();
+        if size > ARCHIVE_BODY {
+            return Err(short());
+        }
+        file.write_all(&part).await.map_err(unkept)?;
+    }
+    file.flush().await.map_err(unkept)?;
+    Ok(file)
+}
+
+/// A file without a name, so that it is gone however the import ends.
+fn unnamed(folder: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let path = folder.join(format!("arriving-{}", uuid::Uuid::new_v4().simple()));
+    let file = std::fs::File::options().read(true).write(true).create_new(true).open(&path)?;
+    std::fs::remove_file(&path)?;
+    Ok(file)
+}
+
+async fn import_vault(State(app): App, request: axum::extract::Request) -> Answer {
+    // One at a time for each person, so that nobody fills the disk with archives on their way.
+    let mine = app.arriving.clone().try_lock_owned().map_err(|_| {
+        Fault::new(StatusCode::CONFLICT, "Your other import is still running. Try again when it is done.")
+    })?;
+    let failed = || Fault::new(StatusCode::INTERNAL_SERVER_ERROR, "The archive could not be kept. Try again.");
+    let file = app.work(move |v| unnamed(v.state_dir()).map_err(|_| failed())).await?;
+    let arrived = tokio::time::timeout(ARRIVES, receive(request.into_body(), tokio::fs::File::from_std(file)));
+    let mut file = arrived.await.map_err(|_| short())??.into_std().await;
+    let busy = || Fault::new(StatusCode::SERVICE_UNAVAILABLE, "Another import is running. Try again when it is done.");
+    let turn = tokio::time::timeout(Duration::from_secs(120), IMPORT.acquire()).await;
+    let turn = turn.map_err(|_| busy())?.map_err(|_| busy())?;
+    app.work(move |v| {
+        // Both turns are held until the work is over, also when the caller has gone.
+        let _held = (mine, turn);
+        let mut body = Vec::new();
+        file.rewind().and_then(|()| file.read_to_end(&mut body)).map_err(|_| failed())?;
+        Ok(Json(json!({ "ok": true, "report": v.import_zip(&body)? })))
+    })
+    .await
 }

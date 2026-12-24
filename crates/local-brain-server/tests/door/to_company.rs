@@ -49,7 +49,7 @@ async fn connected() -> (Case, Browser, String, Mac) {
     let companies = Companies::at(folders.path().join("companies"));
     std::fs::create_dir_all(folders.path().join("companies")).unwrap();
     // The Mac and the server are one program in this test, so the server's own address is named.
-    guard::policy::allow_inside(&case.public).unwrap();
+    guard::policy::stand_in_for_test(&case.public);
     let (company, _) = companies.connect(vault.root(), &case.public, &code, "My Mac").await.unwrap();
     let mac = Mac { _folders: folders, app, vault, store, workspace, companies, company: company.id };
     (case, owner, there, mac)

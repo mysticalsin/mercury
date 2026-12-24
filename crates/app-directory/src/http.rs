@@ -216,10 +216,9 @@ pub(crate) async fn read(response: Response, limit: usize) -> Result<Vec<u8>> {
     Ok(body)
 }
 
-/// This computer, or a service that whoever runs this server named.
+/// This computer.
 pub fn is_loopback(url: &Url) -> bool {
     match url.host() {
-        _ if guard::policy::named_inside(url) => true,
         Some(Host::Domain(name)) => name == "localhost",
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
         Some(Host::Ipv6(ip)) => ip.is_loopback(),
@@ -233,7 +232,7 @@ pub async fn check(url: &Url, local: bool) -> Result<()> {
         return refuse("An address may not contain a user name or password.");
     }
     if is_loopback(url) {
-        let allowed = !guard::policy::on_server() || guard::policy::named_inside(url);
+        let allowed = !guard::policy::on_server() || guard::policy::stands_in(url);
         return if local && allowed && matches!(url.scheme(), "http" | "https") {
             Ok(())
         } else {

@@ -43,7 +43,12 @@ pub fn hands_out_keys(ip: IpAddr) -> bool {
 
 /// Whether a client may not connect to what `host` was looked up as.
 pub fn refused_answer(host: &str, ip: IpAddr) -> bool {
-    is_blocked_ssrf_ip(ip, host == "localhost") && (hands_out_keys(ip) || !crate::policy::host_named_inside(host))
+    is_blocked_ssrf_ip(ip, host == "localhost")
+}
+
+/// The same for the client of a model, which may also reach what the start of a server named.
+pub fn refused_model_answer(host: &str, ip: IpAddr) -> bool {
+    refused_answer(host, ip) && (hands_out_keys(ip) || !crate::policy::host_named_inside(host))
 }
 
 /// The IPv4 address a mapped, compatible, NAT64 or 6to4 address leads to.
@@ -75,15 +80,16 @@ fn is_blocked_ipv4(v4: Ipv4Addr, allow_loopback: bool) -> bool {
 
 /// Checks each address again at the moment of connecting, so a name cannot pass the URL check and
 /// then resolve somewhere private.
-struct GuardedDns;
+struct GuardedDns(fn(&str, IpAddr) -> bool);
 
 impl Resolve for GuardedDns {
     fn resolve(&self, name: Name) -> Resolving {
+        let refused = self.0;
         Box::pin(async move {
             let host = name.as_str();
             let lookup = tokio::time::timeout(LOOKUP_LIMIT, tokio::net::lookup_host((host, 0)));
             let found: Vec<SocketAddr> = lookup.await??.collect();
-            if found.iter().any(|addr| refused_answer(host, addr.ip())) {
+            if found.iter().any(|addr| refused(host, addr.ip())) {
                 return Err(format!("SSRF guard blocked host '{host}'").into());
             }
             Ok(Box::new(found.into_iter()) as Addrs)
@@ -93,9 +99,18 @@ impl Resolve for GuardedDns {
 
 /// Starting point for every outbound client: no redirects and guarded name resolution.
 pub fn client_builder() -> reqwest::ClientBuilder {
+    guarded(refused_answer)
+}
+
+/// The same for the client of a model.
+pub fn model_client_builder() -> reqwest::ClientBuilder {
+    guarded(refused_model_answer)
+}
+
+fn guarded(refused: fn(&str, IpAddr) -> bool) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(Arc::new(GuardedDns))
+        .dns_resolver(Arc::new(GuardedDns(refused)))
 }
 
 const LOOKUP_LIMIT: Duration = Duration::from_secs(8);
@@ -114,8 +129,8 @@ pub async fn validate_outbound_url_ssrf(raw_url: &str, allow_http_loopback: bool
         return Err("Malformed URL authority (userinfo '@' is forbidden).".into());
     }
     let host = url.host().ok_or("Malformed URL authority (no host).")?;
-    // Where a local service may be asked, one that whoever runs this server named may be too.
-    if allow_http_loopback && crate::policy::named_inside(&url) {
+    // Only a test puts one of its own servers where a public one would stand.
+    if allow_http_loopback && crate::policy::stands_in(&url) {
         return Ok(trimmed.to_string());
     }
     let is_literal_loopback = match host {
@@ -136,6 +151,19 @@ pub async fn validate_outbound_url_ssrf(raw_url: &str, allow_http_loopback: bool
     let allowed = is_literal_loopback && allow_http_loopback;
     check_name(name, allowed, tokio::net::lookup_host((name, 0)), LOOKUP_LIMIT).await?;
     Ok(trimmed.to_string())
+}
+
+/// [`validate_outbound_url_ssrf`] for the address of a model: a local one, or one that whoever
+/// runs this server named.
+pub async fn validate_model_url(raw_url: &str) -> Result<String, String> {
+    let trimmed = raw_url.trim().trim_end_matches('/');
+    let named = url::Url::parse(trimmed).is_ok_and(|url| {
+        url.username().is_empty() && url.password().is_none() && crate::policy::named_inside(&url)
+    });
+    if named {
+        return Ok(trimmed.to_string());
+    }
+    validate_outbound_url_ssrf(raw_url, true).await
 }
 
 /// Refuses a name that resolves to a blocked address, or whose lookup does not end. A name that
@@ -223,10 +251,10 @@ mod tests {
             // Machines differ in which of these names exist. Any that resolves privately must be refused.
             let Ok(found) = tokio::net::lookup_host((name, 0)).await else { continue };
             if found.into_iter().any(|addr| is_blocked_ssrf_ip(addr.ip(), false)) {
-                assert!(GuardedDns.resolve(name.parse().unwrap()).await.is_err(), "{name}");
+                assert!(GuardedDns(refused_answer).resolve(name.parse().unwrap()).await.is_err(), "{name}");
             }
         }
-        assert!(GuardedDns.resolve("localhost".parse().unwrap()).await.is_ok());
+        assert!(GuardedDns(refused_answer).resolve("localhost".parse().unwrap()).await.is_ok());
     }
 
     #[test]

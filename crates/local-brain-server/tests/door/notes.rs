@@ -240,3 +240,26 @@ async fn an_automation_fires_at_the_time_of_the_zone_its_person_chose() {
     let runs = member.get("/api/orbs").await["runs"].clone();
     assert!(runs.as_array().is_some_and(|runs| !runs.is_empty()), "{runs}");
 }
+
+#[tokio::test]
+async fn no_answer_tells_a_member_where_the_server_keeps_its_files() {
+    let case = Case::with(Start { real_rules: true, ..Start::default() }).await;
+    let (_, member, _) = case.two().await;
+    member.post("/api/notes", json!({"title": "Garden", "body": "The magnolia goes by the gate."})).await;
+    let folders = [case.data(), case.data().canonicalize().unwrap()].map(|folder| folder.display().to_string());
+    let mut told = Vec::new();
+    for rule in local_brain_server::door::rules::RULES.iter().filter(|rule| !rule.path.contains('{')) {
+        // Some addresses are open streams. What matters is what arrives at once.
+        let answer = async { member.try_get(rule.path).await.text().await.unwrap_or_default() };
+        let answer = tokio::time::timeout(Duration::from_secs(3), answer).await.unwrap_or_default();
+        if folders.iter().any(|folder| answer.contains(folder.as_str())) {
+            told.push(rule.path);
+        }
+    }
+    assert!(told.is_empty(), "{told:?}");
+    // The window still gets a name for the notes, the same one every time.
+    let first = member.get("/api/overview").await;
+    let name = first["workspace_path"].as_str().unwrap();
+    assert!(!name.is_empty() && !name.contains('/') && first["device_name"] == "", "{name}");
+    assert_eq!(member.get("/api/overview").await["workspace_path"], name);
+}

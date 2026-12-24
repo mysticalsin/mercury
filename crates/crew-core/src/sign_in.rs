@@ -417,6 +417,25 @@ impl Accounts {
         })
     }
 
+    /// Refuses a request from `source` while wrong keys of AI tools from there make it wait. The
+    /// waits are those of wrong passwords, counted apart, so that a tool with an old key does not
+    /// keep anybody from signing in.
+    pub fn key_turn(&self, source: &str, now: i64) -> Result<()> {
+        let (_, until) = self.store.read(|db| failures(db, &subject("key", source)))?;
+        let seconds = (until - now + 999) / 1000;
+        require(now >= until, 429, &format!("Too many unknown keys came from this address. Try again in {seconds} s."))
+    }
+
+    /// Counts a key from `source` that is nobody's.
+    pub fn wrong_key(&self, source: &str, now: i64) -> Result<()> {
+        let subject = subject("key", source);
+        self.quietly(|db| {
+            db.execute("DELETE FROM sign_in_waits WHERE at<=?", [now - DAY])?;
+            let (failed, _) = failures(db, &subject)?;
+            count(db, &subject, &[], failed.saturating_add(1), FREE_PER_SOURCE, now)
+        })
+    }
+
     /// Signs in with a password. An unknown address, a wrong password and a person who is switched off
     /// get the same answer after the same work. `source` is where the request came from, when the
     /// caller can trust what it was told. Give it whenever it is known: without it, anybody who knows

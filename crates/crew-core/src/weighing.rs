@@ -236,7 +236,7 @@ fn ask(ctx: &Ctx, p: Ask) -> Result<Value> {
         run.set("permission", "Read only").set("planCheck", true).set("handedBy", "A decision");
         run.set("opinionOn", job.id.as_str()).set("opinionCall", call(&job)).set("given", given.as_str());
         if job.owner == ctx.actor {
-            history::carry(&mut run, &job);
+            history::carry(ctx, &mut run, &job)?;
         }
         ctx.save(&mut run)?;
     }

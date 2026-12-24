@@ -331,10 +331,10 @@ async fn a_room_key_sees_its_room_from_the_day_it_was_let_in_and_nothing_else() 
     let wrote = mac.call(&token, "room_write", json!({"room": launch, "text": "Friday works."})).await;
     assert_eq!(wrote["structuredContent"]["ok"], true, "{wrote}");
     let posts = mac.store.view(&mac.wid, OWNER, |ctx| ctx.all("roomPost")).unwrap();
-    assert_eq!((posts.len(), posts[0].text("name"), posts[0].text("text"), posts[0].text("thread")), (1, "Codex", "Friday works.", chat.as_str()));
+    assert_eq!((posts.len(), posts[0].text("name"), posts[0].text("text"), posts[0].text("thread")), (1, "Olive, with Codex", "Friday works.", chat.as_str()));
     assert_eq!(mac.store.view(&mac.wid, OWNER, |ctx| ctx.all("job")).unwrap().len(), 3, "it starts no run");
     let read = mac.call(&token, "room_read", json!({"room": launch})).await.to_string();
-    assert!(read.contains("Codex (outside Mercury)") && read.contains("Friday works."), "{read}");
+    assert!(read.contains("Olive, with Codex (outside Mercury)") && read.contains("Friday works."), "{read}");
 
     // Read only reads and does not write. The room it already had keeps its day.
     let path = format!("/api/connect/clients/{id}");

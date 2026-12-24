@@ -60,7 +60,7 @@ fn put(root: &Path, rel: &str, text: &str) {
 async fn two_macs_and_the_server_hold_the_same_folder() {
     let case = Case::with(Start { real_rules: true, ..Start::default() }).await;
     // The server runs in this process, so its floor is on for the Macs of this test too.
-    guard::policy::allow_inside(&case.base).unwrap();
+    guard::policy::stand_in_for_test(&case.base);
     let owner = case.owner().await;
     let (first, second) = (Mac::connect(&case, &owner).await, Mac::connect(&case, &owner).await);
 
@@ -109,7 +109,7 @@ async fn two_macs_and_the_server_hold_the_same_folder() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_page_names_the_servers_folders_and_a_yes_covers_only_what_was_shown() {
     let case = Case::with(Start { real_rules: true, ..Start::default() }).await;
-    guard::policy::allow_inside(&case.base).unwrap();
+    guard::policy::stand_in_for_test(&case.base);
     let owner = case.owner().await;
     let mac = Mac::connect(&case, &owner).await;
     owner.post("/api/step/folder", json!({"folder": "Shared"})).await;
@@ -150,7 +150,7 @@ async fn the_page_names_the_servers_folders_and_a_yes_covers_only_what_was_shown
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lock_leaves_the_open_note_in_no_trash_of_the_server_or_another_mac() {
     let case = Case::with(Start { real_rules: true, ..Start::default() }).await;
-    guard::policy::allow_inside(&case.base).unwrap();
+    guard::policy::stand_in_for_test(&case.base);
     let owner = case.owner().await;
     let (first, second) = (Mac::connect(&case, &owner).await, Mac::connect(&case, &owner).await);
     first.put("Work/Harbour.md", "mulberry\n");

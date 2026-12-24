@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,9 @@ use uuid::Uuid;
 use workspace_core::embed::sha256_hex;
 use workspace_core::privacy::load_privacy_settings;
 use workspace_core::{WorkspaceVault, write_private};
+
+/// Counts the keys made while the program runs.
+static MADE: AtomicU64 = AtomicU64::new(0);
 
 /// How many tools a vault can have connected at once.
 pub const MAX_KEYS: usize = 10;
@@ -136,10 +140,7 @@ pub fn issue(vault: &WorkspaceVault, kind: &str, name: &str, access: Access) -> 
 
 /// [`issue`] with a chosen coverage. `replaces` is a key of the same program that goes away next.
 pub fn issue_with(vault: &WorkspaceVault, kind: &str, name: &str, rights: Rights, replaces: Option<&str>) -> Result<(Client, String), String> {
-    let name = name.trim();
-    if name.is_empty() || name.chars().count() > 60 {
-        return Err("Give the assistant a name of up to 60 characters.".into());
-    }
+    let name = named(name)?;
     rights.checked()?;
     let token = format!("mcy_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let id = format!("client_{}", &Uuid::new_v4().simple().to_string()[..12]);
@@ -147,13 +148,70 @@ pub fn issue_with(vault: &WorkspaceVault, kind: &str, name: &str, rights: Rights
     let client = Client { id, kind: kind.into(), name: name.into(), access, notes, brain, rooms, reads: BTreeMap::new(), created: now(), last_used: None, token_hash: sha256_hex(token.as_bytes()) };
     let stored = client.clone();
     change(vault, |all| {
-        if all.iter().filter(|c| Some(c.id.as_str()) != replaces).count() >= MAX_KEYS {
-            return Err(format!("{MAX_KEYS} tools are connected, which is the most. Remove one first."));
-        }
+        room(all, replaces)?;
         all.push(stored);
         Ok(())
     })?;
+    MADE.fetch_add(1, Ordering::SeqCst);
     Ok((Client { token_hash: String::new(), ..client }, token))
+}
+
+/// A name as it is kept: on one line, because it stands before what its key writes.
+fn named(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    let fits = !name.is_empty() && name.chars().count() <= 60 && !name.chars().any(char::is_control);
+    fits.then_some(name).ok_or_else(|| "Give the assistant a name of up to 60 characters, on one line.".into())
+}
+
+fn room(all: &[Client], replaces: Option<&str>) -> Result<(), String> {
+    if all.iter().filter(|c| Some(c.id.as_str()) != replaces).count() >= MAX_KEYS {
+        return Err(format!("{MAX_KEYS} tools are connected, which is the most. Remove one first."));
+    }
+    Ok(())
+}
+
+/// Why [`issue_with`] would refuse this name, these rights or one more key. Asked before anything
+/// about a new key is written down.
+pub fn may_issue(vault: &WorkspaceVault, name: &str, rights: &Rights) -> Result<(), String> {
+    named(name)?;
+    rights.checked()?;
+    room(&read(vault)?, None)
+}
+
+/// Why [`set_rights`] would refuse these rights.
+pub fn may_set(rights: &Rights) -> Result<(), String> {
+    rights.checked()
+}
+
+/// Takes the company Brain and the rooms of one workspace away from every key, for good: its person
+/// is no longer in it.
+pub fn leave(vault: &WorkspaceVault, workspace: &str) -> Result<(), String> {
+    let there = |c: &Client| c.brain.as_ref().is_some_and(|b| b.workspace == workspace) || c.rooms.iter().any(|s| s.workspace == workspace);
+    if !read(vault)?.iter().any(there) {
+        return Ok(());
+    }
+    change(vault, |all| {
+        for client in all {
+            client.brain.take_if(|brain| brain.workspace == workspace);
+            client.rooms.retain(|seat| seat.workspace != workspace);
+        }
+        Ok(())
+    })
+}
+
+/// Changes whenever a key is made, so that an index of keys knows when to be read again.
+pub fn made() -> u64 {
+    MADE.load(Ordering::SeqCst)
+}
+
+/// What is kept of a token.
+pub fn hashed(token: &str) -> String {
+    sha256_hex(token.trim().as_bytes())
+}
+
+/// The hash of every key of these notes.
+pub fn hashes(vault: &WorkspaceVault) -> Result<Vec<String>, String> {
+    Ok(read(vault)?.into_iter().map(|c| c.token_hash).collect())
 }
 
 fn altered(vault: &WorkspaceVault, id: &str, work: impl FnOnce(&mut Client)) -> Result<Client, String> {
@@ -198,7 +256,7 @@ pub fn revoke(vault: &WorkspaceVault, id: &str) -> Result<bool, String> {
 
 /// The client this token belongs to, as a person set it up.
 pub fn find(vault: &WorkspaceVault, token: &str) -> Option<Client> {
-    let hash = sha256_hex(token.trim().as_bytes());
+    let hash = hashed(token);
     read(vault).ok()?.into_iter().find(|c| c.token_hash == hash)
 }
 
