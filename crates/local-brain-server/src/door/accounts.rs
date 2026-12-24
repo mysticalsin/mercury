@@ -32,6 +32,7 @@ pub(super) fn routes() -> Router<Arc<Inner>> {
         .route("/api/door/confirm", post(confirm))
         .route("/api/door/password", post(password))
         .route("/api/door/devices", get(devices))
+        .route("/api/door/wrong", get(wrong))
         .route("/api/door/devices/{id}/end", post(end_device))
         .route("/api/door/devices/{id}/stop-copies", post(stop_copies))
         .route("/api/door/device-code", post(device_code))
@@ -63,14 +64,18 @@ async fn anyone<T: DeserializeOwned>(request: Request) -> std::result::Result<(T
     Ok((body(request).await?, headers, peer))
 }
 
-/// A request of somebody who is signed in, with their token.
+/// A request of somebody who is signed in, with their token. Who they are is asked again when the
+/// body is here: somebody who was signed out while it arrived changes nothing any more.
 pub(super) async fn member<T: DeserializeOwned>(
     door: &Arc<Inner>,
     request: Request,
 ) -> std::result::Result<(Session, String, T, HeaderMap, Option<SocketAddr>), Response> {
     let (headers, peer) = (request.headers().clone(), peer(&request));
-    let (session, token, _) = door.visitor(request.method(), &headers).await?;
-    Ok((session, token, body(request).await?, headers, peer))
+    let method = request.method().clone();
+    door.visitor(&method, &headers).await?;
+    let value = body(request).await?;
+    let (session, token, _) = door.visitor(&method, &headers).await?;
+    Ok((session, token, value, headers, peer))
 }
 
 /// The same, for a step that needs a sign-in of the last ten minutes.
@@ -236,9 +241,8 @@ struct Password {
 }
 
 async fn confirm(State(door): Door, request: Request) -> Answer {
-    let (_, token, p, headers, peer) = member::<Password>(&door, request).await?;
-    let source = door.source(&headers, peer);
-    let proven = door.run(move |door| door.accounts.confirm(&token, &p.password, source.as_deref(), door.now()));
+    let (_, token, p, ..) = member::<Password>(&door, request).await?;
+    let proven = door.run(move |door| door.accounts.confirm(&token, &p.password, door.now()));
     proven.await.map_err(said)?;
     Ok(done(json!({})))
 }
@@ -270,6 +274,13 @@ async fn end_device(State(door): Door, Path(id): Path<String>, request: Request)
     ended.await.map_err(said)?;
     door.sweep().await;
     Ok(done(json!({})))
+}
+
+/// The wrong passwords that were typed for this account.
+async fn wrong(State(door): Door, headers: HeaderMap) -> Answer {
+    let (session, ..) = door.visitor(&Method::GET, &headers).await?;
+    let listed = door.run(move |door| door.accounts.wrong_passwords(&session.person.account, door.now()));
+    listed.await.map(|wrong| Json(wrong).into_response()).map_err(said)
 }
 
 /// Takes back that a device fetches the backups by itself. `here` is the device that asks.

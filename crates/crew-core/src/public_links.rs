@@ -309,8 +309,8 @@ fn hidden(ctx: &Ctx, page: &Entry) -> Result<bool> {
             return Ok(true);
         }
         // A run that read another page may repeat what that page's runs had read.
-        for file in job.get("evidence").as_object().into_iter().flat_map(|read| read.keys()) {
-            if let Some(file) = ctx.load(file)? {
+        for file in crate::readers::given(&job) {
+            if let Some(file) = ctx.load(&file)? {
                 runs.extend(writers(&file));
             }
         }

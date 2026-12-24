@@ -130,7 +130,7 @@ fn holds(value: &Value, term: &Term) -> bool {
 fn free(item: &Entry) -> &'static [&'static str] {
     match item.kind.as_str() {
         "knowledge" | "source" => &["title", "text", "description", "original"],
-        "job" if !ACTIVE.contains(&item.text("status")) => &["prompt", "answer", "result", "output", "steps"],
+        "job" if !ACTIVE.contains(&item.text("status")) => &["prompt", "typed", "answer", "result", "output", "steps"],
         "thread" => &["title", "name"],
         "todo" => &["title", "text"],
         "roomTask" => &["title", "text", "result"],

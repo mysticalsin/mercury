@@ -181,7 +181,8 @@ fn a_room_with_new_agents_and_its_timed_job_is_one_card_and_all_or_nothing() {
     assert_eq!(room.items("agents").len(), 2);
     assert_eq!(room.text("lead"), named(&c, "agent", "Lee").unwrap().id);
     assert_eq!(c.items("schedule")[0].text("room"), room.id);
-    assert!(c.items("job").iter().any(|j| j.text("room") == room.id && j.text("prompt") == "Plan the launch."));
+    let brief = c.items("job").into_iter().find(|j| j.text("room") == room.id && j.text("prompt") == "Plan the launch.");
+    assert_eq!(brief.unwrap().get("typed"), "", "the person said yes to the brief and did not type it");
 }
 
 #[test]

@@ -371,8 +371,7 @@ fn weigh(ctx: &Ctx, job: &Entry, agent: &str, step: Step, input: &Value) -> Risk
             let url = input["url"].as_str().unwrap_or("").trim();
             let carries = private_material(job) || read_elsewhere(job, &host(url).unwrap_or_default());
             // Only an address a person typed is theirs: a task a model wrote may carry anything in one.
-            let written = ["beside", "handedBy", "planJob"].iter().any(|key| job.has(key));
-            if carries && (written || !job.text("prompt").contains(url)) { Risk::High } else { Risk::Read }
+            if carries && !jobs::typed(job).contains(url) { Risk::High } else { Risk::Read }
         }
         Step::Type | Step::Choose => {
             let site = page.and_then(|page| host(&page.url)).unwrap_or_default();

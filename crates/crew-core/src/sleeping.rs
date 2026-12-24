@@ -92,7 +92,7 @@ fn plan(ctx: &Ctx, job: &Entry, input: &Value) -> Result<(Value, String)> {
         "page" => {
             web::checked_origin(ctx.config, target)?;
             // Reading an address sends it, so it must be one the person wrote, never one made up here.
-            let written = job.text("prompt").split_whitespace().any(|word| {
+            let written = jobs::typed(job).split_whitespace().any(|word| {
                 word.trim_matches(|c: char| "\"'()<>[],;".contains(c)).trim_end_matches(['.', '!', '?', ':']) == target
             });
             valid(written, "Only a page whose address the person wrote in the request can be watched.")?;
@@ -162,13 +162,18 @@ fn wake_now(ctx: &Ctx, data: Value) -> Result<Value> {
 
 /// The person's first message in the chat since the run went to sleep.
 fn reply(ctx: &Ctx, job: &Entry) -> Result<Option<String>> {
+    // What a model wrote is left out here, as `jobs::typed` leaves it out, so that however many such
+    // runs the chat gathers, the person's own message is the one that is found.
     let found = ctx.select(
-        "workspace=? AND kind='job' AND owner=? AND created>? AND json_extract(data,'$.thread')=? \
+        "workspace=? AND kind='job' AND owner=? AND created>? AND json_extract(data,'$.thread')=? AND id<>? \
          AND COALESCE(json_extract(data,'$.schedule'),'')='' AND json_extract(data,'$.parentJob') IS NULL \
+         AND (json_extract(data,'$.typed')<>'' OR json_extract(data,'$.typed') IS NULL \
+         AND json_extract(data,'$.planJob') IS NULL AND json_extract(data,'$.boardRun') IS NULL \
+         AND json_extract(data,'$.handedBy') IS NULL AND json_extract(data,'$.beside') IS NULL) \
          ORDER BY created LIMIT 1",
-        params![ctx.wid, ctx.actor, job.get("sleep")["since"].as_i64(), job.text("thread")],
+        params![ctx.wid, ctx.actor, job.get("sleep")["since"].as_i64(), job.text("thread"), job.id],
     )?;
-    Ok(found.first().filter(|other| other.id != job.id).map(|other| other.text("prompt").to_string()))
+    Ok(found.first().map(|other| jobs::typed(other).to_string()))
 }
 
 /// Why this sleeper should wake now.

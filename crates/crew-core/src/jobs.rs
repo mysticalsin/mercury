@@ -235,6 +235,17 @@ pub struct Submit {
     pub aside: bool,
 }
 
+/// What the person typed themselves in the message this run came from, or nothing. Words that a model
+/// or a program wrote are never taken as theirs: an address, a time or a wish to run something.
+pub(crate) fn typed(job: &Entry) -> &str {
+    const WRITTEN: [&str; 5] = ["parentJob", "planJob", "boardRun", "handedBy", "beside"];
+    match job.data.get("typed") {
+        Some(own) => own.as_str().unwrap_or(""),
+        None if WRITTEN.iter().any(|key| job.has(key)) => "",
+        None => job.text("prompt"),
+    }
+}
+
 /// Everyone and everything a job may currently use.
 #[derive(Clone, Debug)]
 pub struct Scope {
@@ -312,6 +323,9 @@ pub fn attachments(ctx: &Ctx, job: &Entry, agent: &Entry) -> Result<Vec<Entry>> 
         valid(!file.has("agent") || file.text("agent") == agent.id, "Choose a file available to the recipient.")?;
         let limit = if file.text("type") == "Images" { 5 } else { 10 } * 1_000_000;
         valid(file.int("size") <= limit, "Chat files are limited to 10 MB or 5 MB for images.")?;
+        // A lock on a note goes with what was written from it.
+        let kept = crate::readers::kept_back(ctx, &file)?;
+        valid(!kept, "A note behind that file is locked or closed, so agents cannot read it.")?;
         if let Some(seen) = job.data.get("fileVersions") {
             valid(
                 seen[&key].as_i64() == Some(file.version),
@@ -383,6 +397,11 @@ pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
         data: Map::new(),
     };
     job.update(fields);
+    // A task of a schedule that a model or a file wrote is not the person's typing either.
+    let written = planned.as_ref().is_some_and(|item| item.has("written"));
+    if options.aside || !options.child_of.is_empty() || written {
+        job.set("typed", "");
+    }
     // The run stays with the vault that was open when it was sent, and with its privacy setting.
     if let Some(vault) = ctx.config.run_vault(&ctx.actor) {
         job.set("vault", vault_id(vault.root()));
@@ -474,6 +493,11 @@ fn retry(ctx: &Ctx, data: Value) -> Result<Value> {
     };
     let from = Submit { retry: p.id, schedule: job.text("schedule").into(), ..Submit::default() };
     let mut attempt = submit(ctx, send, from)?;
+    // The same words, so whose they are and what had been read stay with them.
+    if let Some(own) = job.data.get("typed") {
+        attempt.set("typed", own.clone());
+    }
+    history::marks(&mut attempt, &job);
     approval::carry(&job, &mut attempt);
     ctx.save(&mut attempt)?;
     if let Some(item) = &mut schedule {
@@ -679,6 +703,10 @@ fn redirect(ctx: &Ctx, data: Value) -> Result<Value> {
         Send { thread: job.text("thread").into(), prompt, delegate: job.text("agent").into(), ..Send::default() };
     let mut follow = submit(ctx, send, Submit::default())?;
     follow.set("revises", job.id.as_str());
+    // Another plan is made from the earlier request too, which a model may have written.
+    if follow.text("prompt") != text && typed(&job) != job.text("prompt") {
+        follow.set("typed", format!("{}\n{text}", typed(&job)));
+    }
     if job.has("pageTarget") {
         follow.set("pageTarget", job.get("pageTarget").clone());
     }

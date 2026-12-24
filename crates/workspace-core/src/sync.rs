@@ -61,7 +61,8 @@ fn by_words(had: Option<&str>, mine: Option<&str>, theirs: Option<&str>) -> Step
 }
 
 /// A step that would delete this many of a folder's files waits for a yes: more than twenty, and
-/// more than a quarter of what the folder held.
+/// more than a quarter of what the folder held. What was deleted here without a question in the
+/// last day counts with it, so that a server cannot empty a folder a few files at a time.
 pub fn too_many(deleted: usize, held: usize) -> bool {
     deleted > 20 && deleted * 4 > held
 }
@@ -157,6 +158,9 @@ pub trait Side {
     fn locked_as(&mut self, _path: &str, _note: &str) -> Result<Option<String>, Cut> {
         Ok(None)
     }
+    /// Takes out of the other side's list the attachments that belong, on this side, to a note
+    /// outside `folder`.
+    fn leave_others_files(&mut self, _listing: &mut Listing, _folder: &str) {}
     /// Removes for good a file whose words are now in the locked note `locked`, which has to be
     /// here: a trash would keep them in the open. `note` is the id the open note had.
     fn close(&mut self, path: &str, expected: &str, _note: &str, _locked: &str) -> Result<Done, Cut> {
@@ -171,6 +175,14 @@ pub trait Memory {
     fn record(&mut self, key: &str, had: Option<Had>) -> Result<(), Cut>;
     /// Keeps a file on this Mac from now on. It has to be stored before this returns.
     fn keep(&mut self, key: &str) -> Result<(), Cut>;
+    /// How many files were deleted on this Mac without a question in the last day.
+    fn gone_lately(&mut self) -> Result<usize, Cut> {
+        Ok(0)
+    }
+    /// One more was deleted here.
+    fn gone(&mut self, _path: &str) -> Result<(), Cut> {
+        Ok(())
+    }
     /// Stores what was recorded so far, before it returns.
     fn save(&mut self) -> Result<(), Cut>;
 }
@@ -182,11 +194,15 @@ pub struct Deletions {
     pub here: BTreeSet<String>,
     /// Would be deleted on the server.
     pub there: BTreeSet<String>,
+    /// Open files of this Mac that a lock made elsewhere would remove for good. Only a yes for
+    /// exactly these does it: the other side's word alone never takes open text away.
+    #[serde(default)]
+    pub locked: BTreeSet<String>,
 }
 
 impl Deletions {
     pub fn is_empty(&self) -> bool {
-        self.here.is_empty() && self.there.is_empty()
+        self.here.is_empty() && self.there.is_empty() && self.locked.is_empty()
     }
 }
 
@@ -212,6 +228,8 @@ pub struct Plan {
     pub stopped: Option<String>,
     /// Files that are kept although a deletion seemed to be theirs.
     pub anew: Vec<String>,
+    /// Deletions on this Mac that go without a question, by path. A rename is none of them.
+    pub unasked: BTreeSet<String>,
 }
 
 impl Plan {
@@ -230,8 +248,8 @@ fn left_out(kept: &BTreeSet<String>, key: &str, of: Option<&str>, unknown: &[&BT
 }
 
 /// What a round would do. `kept` are the keys that stay on this Mac, `yes` the deletions a person
-/// agreed to.
-pub fn plan(base: &Base, here: &Listing, there: &Listing, kept: &BTreeSet<String>, yes: &Deletions) -> Plan {
+/// agreed to, `lately` how many files were deleted here without a question in the last day.
+pub fn plan(base: &Base, here: &Listing, there: &Listing, kept: &BTreeSet<String>, yes: &Deletions, lately: usize) -> Plan {
     let mut plan = Plan::default();
     if !(base.is_empty() || here.there && there.there) {
         plan.stopped = Some(if here.there { GONE_THERE } else { GONE_HERE }.into());
@@ -261,7 +279,7 @@ pub fn plan(base: &Base, here: &Listing, there: &Listing, kept: &BTreeSet<String
     }
     stay(&mut plan, base, here, there);
     plan.anew = both_ways(&mut plan);
-    hold(&mut plan, base.len(), yes);
+    hold(&mut plan, base.len(), yes, lately);
     plan
 }
 
@@ -320,7 +338,7 @@ fn both_ways(plan: &mut Plan) -> Vec<String> {
 
 /// Takes the deletions out of the plan when there are too many of them. A file that only moved or
 /// was renamed, so that the same bytes arrive under another name, is not a deletion.
-fn hold(plan: &mut Plan, held: usize, yes: &Deletions) {
+fn hold(plan: &mut Plan, held: usize, yes: &Deletions, lately: usize) {
     for (deletes, arrives, here) in [(Step::TrashHere, Step::Take, true), (Step::TrashThere, Step::Send, false)] {
         let mut arriving: HashMap<&str, usize> = HashMap::new();
         for change in plan.changes.iter().filter(|c| c.step == arrives && c.had.is_none()) {
@@ -335,13 +353,17 @@ fn hold(plan: &mut Plan, held: usize, yes: &Deletions) {
             let Some(had) = &change.had else { continue };
             match arriving.get_mut(had.version.as_str()) {
                 Some(left) if *left > 0 => *left -= 1,
-                _ if agreed.contains(&had.path) => {}
+                _ if agreed.contains(&had.path) || here && yes.locked.contains(&had.path) => {}
                 _ => {
                     deleted.insert(had.path.clone());
                 }
             }
         }
-        if !too_many(deleted.len(), held) {
+        let before = if here { lately } else { 0 };
+        if !too_many(deleted.len() + before, held + before) {
+            if here {
+                plan.unasked = deleted;
+            }
             continue;
         }
         plan.changes.retain(|c| c.step != deletes || !c.had.as_ref().is_some_and(|had| deleted.contains(&had.path)));
@@ -384,6 +406,34 @@ impl Report {
     }
 }
 
+const OUTSIDE: &str = "The server named this file although it is not in the chosen folder, so it is left alone.";
+
+/// What the other side lists for the chosen folder, under the keys this Mac gives the names. It is
+/// another computer's word: only a file in that folder, or one attached to a note in it, counts,
+/// and never one of Mercury's own folders or a hidden file.
+fn within(far: Listing, folder: &str) -> Listing {
+    let (top, attached) = (key(folder), key("Attachments"));
+    let unknown = far.unknown.into_iter().map(|(at, why)| (key(&at), why)).collect();
+    let mut listing = Listing { there: far.there, unknown, ..Listing::default() };
+    // Where the own files of each listed note of the folder are.
+    let notes = far.files.values().filter(|e| e.of.is_none() && under(&key(&e.path), &top));
+    let own: BTreeMap<String, String> = notes.filter_map(|e| Some((key(&e.path), folder::own_files(e.note.as_deref()?)))).collect();
+    for mut entry in far.files.into_values() {
+        let at = key(&entry.path);
+        entry.of = entry.of.map(|of| key(&of));
+        let belongs = match &entry.of {
+            Some(of) => under(&at, &attached) && own.get(of).is_some_and(|dir| at.starts_with(dir.as_str())),
+            None => under(&at, &top),
+        };
+        if belongs && folder::carried(&entry.path) {
+            listing.files.insert(at, entry);
+        } else {
+            listing.unknown.insert(at, OUTSIDE.into());
+        }
+    }
+    listing
+}
+
 /// One round between this Mac and the server. `before` sees the plan before anything is done, and
 /// can stop it.
 pub fn run(
@@ -394,7 +444,8 @@ pub fn run(
     before: &mut dyn FnMut(&Plan) -> Result<(), Cut>,
 ) -> Result<Report, Cut> {
     let base = memory.base()?;
-    let (mut mine, mut theirs) = (here.list(asked.folder)?, there.list(asked.folder)?);
+    let (mut mine, mut theirs) = (here.list(asked.folder)?, within(there.list(asked.folder)?, asked.folder));
+    here.leave_others_files(&mut theirs, asked.folder);
     // A folder that is new on a side is made there. One that was there before and is gone is not.
     if base.is_empty() {
         if !mine.there {
@@ -406,7 +457,7 @@ pub fn run(
             theirs.there = true;
         }
     }
-    let mut plan = plan(&base, &mine, &theirs, asked.kept, asked.yes);
+    let mut plan = plan(&base, &mine, &theirs, asked.kept, asked.yes, memory.gone_lately()?);
     let closing = closings(here, there, &mut plan)?;
     before(&plan)?;
     // What a locked note needs arrives before the note; nothing is deleted before the rest arrived.
@@ -431,7 +482,7 @@ pub fn run(
     let trashes = plan.changes.iter().filter(|c| matches!(c.step, Step::TrashHere | Step::TrashThere));
     let doomed: BTreeSet<String> =
         trashes.map(|c| c.key.clone()).chain(plan.waiting.here.iter().chain(&plan.waiting.there).map(|path| key(path))).collect();
-    let listed = Listed { theirs: &theirs, doomed };
+    let listed = Listed { theirs: &theirs, doomed, unasked: &plan.unasked };
     for change in &plan.changes {
         apply(here, there, memory, asked, &listed, &closing, change, &mut report)?;
     }
@@ -480,6 +531,7 @@ fn closings(here: &mut dyn Side, there: &mut dyn Side, plan: &mut Plan) -> Resul
 struct Listed<'a> {
     theirs: &'a Listing,
     doomed: BTreeSet<String>,
+    unasked: &'a BTreeSet<String>,
 }
 
 /// The content of a file, when it still is what the listing said.
@@ -497,6 +549,17 @@ fn done(done: Done, path: &str, report: &mut Report) -> Option<String> {
         }
     }
     None
+}
+
+/// Whether taking `content` would put a locked note over the open one here, and so remove its words
+/// on the other side's word. That waits for a yes, which the report asks for. What the content says
+/// counts, not what the list said of it.
+fn waits(asked: &Asked, mine: &Entry, theirs: &Entry, content: &[u8], report: &mut Report) -> bool {
+    let waits = !mine.locked && folder::says_locked(&theirs.path, content) && !asked.yes.locked.contains(&mine.path);
+    if waits {
+        report.waiting.locked.insert(mine.path.clone());
+    }
+    waits
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -535,6 +598,9 @@ fn apply(
                 report.again += 1;
                 return Ok(());
             };
+            if mine.as_ref().is_some_and(|mine| waits(asked, mine, theirs, &content, report)) {
+                return Ok(());
+            }
             let to = mine.as_ref().map_or(&theirs.path, |m| &m.path);
             if let Some(stamp) = done(here.write(to, &content, mine.as_ref().map(|m| m.version.as_str()))?, to, report) {
                 report.taken += 1;
@@ -542,8 +608,17 @@ fn apply(
             }
         }
         (Step::TrashHere, Some(mine), _) => {
+            // What a lock takes is gone for good, and the files of a note that waits wait with it.
+            let with_note = of.is_some_and(|of| report.waiting.locked.iter().any(|held| places::key(held) == *of));
+            if (closed.is_some() || with_note) && !asked.yes.locked.contains(&mine.path) {
+                report.waiting.locked.insert(mine.path.clone());
+                return Ok(());
+            }
             if done(remove(here, mine)?, &mine.path, report).is_some() {
                 report.trashed_here += 1;
+                if change.had.as_ref().is_some_and(|had| listed.unasked.contains(&had.path)) {
+                    memory.gone(&mine.path)?;
+                }
                 memory.record(key, None)?;
             }
         }
@@ -593,6 +668,9 @@ fn both(
         report.again += 1;
         return Ok(());
     };
+    if waits(asked, mine, theirs, &content, report) {
+        return Ok(());
+    }
     // A locked note's title and text never leave in the open: the copy of one side of it stays here.
     let stays = mine.locked || theirs.locked;
     for n in 1..100 {

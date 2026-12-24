@@ -153,11 +153,45 @@ fn helpers_work_apart_read_only_and_only_four() {
     assert_eq!(helper.messages.len(), 1, "a helper starts with its own part only");
     let tools = offered(helper);
     assert!(tools.contains(&"search_brain".into()) && !tools.contains(&"start_helpers".into()), "{tools:?}");
+    assert!(!tools.contains(&"start_threads".into()), "a helper starts no work of its own: {tools:?}");
     assert!(!tools.contains(&"propose_plan".into()), "a helper changes nothing: {tools:?}");
     let back = format!("{:?}", requests[3].messages);
     assert!(back.contains("Helper 1") && back.contains("second report"), "{back}");
     let refused = format!("{:?}", requests[4].messages);
     assert!(refused.contains("at most four helpers"), "{refused}");
+}
+
+#[test]
+fn what_the_lead_read_goes_with_what_it_hands_over() {
+    let s = Studio::new();
+    let fields = json!({"name": "Brief.md", "text": "Somebody else's words.", "type": "Pages", "size": 22, "room": "",
+        "agent": "", "uploaded": false, "maker": "", "job": ""});
+    let add = |ctx: &crew_core::Ctx| ctx.create("artifact", fields, "workspace");
+    let page = s.c.store.edit(&s.c.wid, OWNER, add).unwrap();
+    s.script(vec![
+        uses("read_file", json!({"id": page.id})),
+        uses("hand_over", json!({"member": "Nora", "task": "Answer the brief"})),
+        Reply::Text(""),
+        Reply::Text("Here it is."),
+    ]);
+    let asked = s.settle(&s.send("Read the brief and pass it on"));
+    assert!(asked.has("readOutside"), "{}", asked.text("result"));
+    let next = s.runs(&s.nora).pop().expect("handed over");
+    assert!(next.has("readOutside"));
+    assert_eq!(next.get("evidence")[&page.id], page.version);
+}
+
+#[test]
+fn what_somebody_else_wrote_counts_as_words_from_outside() {
+    let s = Studio::new();
+    s.script(vec![Reply::Text("Hello Ben."), Reply::Text("Hello.")]);
+    let theirs = json!({"thread": s.thread.id, "prompt": "What is on?"});
+    let id = s.c.act_as(OTHER, "job.send", theirs).unwrap()["id"].clone();
+    let theirs = s.c.items_of_everyone("job").into_iter().find(|job| job.id == id.as_str().unwrap()).unwrap();
+    s.c.act_as(OWNER, "job.respond", rev(&theirs, json!({"choice": "approve"}))).unwrap();
+    assert_eq!(s.settle(&theirs).text("status"), "completed");
+    let mine = s.settle(&s.send("Thanks"));
+    assert!(mine.has("readOutside"), "{}", mine.text("result"));
 }
 
 const PLAN: &str = "1. Nora: Draft the note | done when: it names the date\n\

@@ -13,7 +13,8 @@ const every=list=>names(list)+(list.length>10?`<details><summary>Show all ${list
 
 function status(folder) {
   if(folder.problem)return folder.problem
-  if(folder.waiting.here.length||folder.waiting.there.length)return 'Waiting for your answer'
+  const {here,there,locked=[]}=folder.waiting
+  if(here.length||there.length||locked.length)return 'Waiting for your answer'
   if(folder.since)return 'In step since '+when(folder.since)
   if(folder.last)return 'Not in step yet. Last tried '+when(folder.last)
   return 'Not tried yet'
@@ -22,12 +23,15 @@ function status(folder) {
 /** The deletions that wait, for one side. */
 const waits=(folder,list,where)=>list.length?
   `<p role="alert">${list.length} files would be deleted ${h(where)}: ${every(list)}</p>`:''
+/** Open files that a lock made on another computer would take. */
+const lockedElsewhere=list=>list.length?
+  `<p role="alert">Locked on another computer and still open on this Mac, where agents can read them until you answer: ${every(list)}. Delete them removes the open copies for good. Keep them leaves them on this Mac and sends nothing of them.</p>`:''
 
 function chosen(folder) {
-  const {here,there}=folder.waiting
+  const {here,there,locked=[]}=folder.waiting
   const skipped=Object.entries(folder.skipped)
   return setting(folder.folder,status(folder),button('Stop','step-stop',folder.folder,'quiet',`aria-label="Stop keeping ${h(folder.folder)} in step"`))+
-    (here.length||there.length?`<div class="setting-row"><div class="fill">${waits(folder,here,'on this Mac')}${waits(folder,there,'on '+page.name)}</div>
+    (here.length||there.length||locked.length?`<div class="setting-row"><div class="fill">${waits(folder,here,'on this Mac')}${waits(folder,there,'on '+page.name)}${lockedElsewhere(locked)}</div>
       <div class="flex">${button('Delete them','step-delete',folder.folder,'btn')}${button('Keep them','step-bring',folder.folder,'quiet')}</div></div>`:'')+
     (folder.copies.length?`<p class="dialog-hint">Both sides had changed, so your copy is saved beside the other: ${names(folder.copies)}</p>`:'')+
     (folder.stays.length?`<p class="dialog-hint">Held on this Mac, because a note was locked elsewhere and these may hold its words in the open:</p>`:'')+
@@ -79,8 +83,10 @@ const shownFor=folder=>page.folders.find(f=>f.folder===folder).waiting
 on('step-delete',folder=>{
   const waiting=shownFor(folder)
   const sides=[[waiting.here,'on this Mac'],[waiting.there,'on '+page.name]].filter(([list])=>list.length)
-  confirmAction('Delete these files?',
-    `This deletes ${sides.map(([list,where])=>`${list.length} files ${where}`).join(' and ')}. They are moved to the trash and can be brought back from there.`,
+  const locked=waiting.locked||[]
+  const moved=sides.length?`This deletes ${sides.map(([list,where])=>`${list.length} files ${where}`).join(' and ')}. They are moved to the trash and can be brought back from there.`:''
+  const gone=locked.length?`The open copy of what was locked elsewhere (${locked.length}) is removed from this Mac for good. Only the locked note stays, and it opens with its passphrase.`:''
+  confirmAction('Delete these files?',[moved,gone].filter(Boolean).join(' '),
     'Delete them',()=>send('/answer',{folder,delete:true,waiting}),true)
 })
 on('step-bring',folder=>send('/answer',{folder,delete:false,waiting:shownFor(folder)}))

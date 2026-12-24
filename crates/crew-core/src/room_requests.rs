@@ -6,7 +6,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::fields::printable;
-use crate::jobs::{LOCAL, Respond, Send, Submit, finish, step, submit, waiting};
+use crate::jobs::{self, LOCAL, Respond, Send, Submit, finish, step, submit, waiting};
 use crate::module::{Hook, Phase};
 use crate::room_changes::{change, removal};
 use crate::{Command, Ctx, Entry, Module, Next, Result, Store, agents, require, rooms, stale, valid};
@@ -216,7 +216,11 @@ fn apply(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     let result = if operation == "create" {
         step(job, "Created the private room", "Rooms");
         let send = Send { thread: agents::main(ctx, &room)?.id, prompt: plan.brief, ..Send::default() };
-        let first = submit(ctx, send, Submit::default())?;
+        let mut first = submit(ctx, send, Submit::default())?;
+        if !jobs::typed(job).contains(first.text("prompt")) {
+            first.set("typed", "");
+            ctx.save(&mut first)?;
+        }
         job.set("briefJob", first.id);
         step(job, "Posted the reviewed brief as the requester", "Rooms");
         format!("Created {} and queued its first request.", room.text("name"))

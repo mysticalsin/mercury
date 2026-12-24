@@ -162,12 +162,44 @@ async fn a_lock_leaves_the_open_note_in_no_trash_of_the_server_or_another_mac() 
     first.vault.lock_note(&note.id, "a long passphrase").unwrap();
     first.step().await;
     second.step().await;
+    // The other Mac is asked before its open copy goes.
+    assert_eq!(second.text("Work/Harbour.md"), "mulberry\n");
+    let shown = second.companies.in_step(&second.vault, &second.id).unwrap().folders["Work"].waiting.clone();
+    assert_eq!(Vec::from_iter(&shown.locked), ["Work/Harbour.md"]);
+    second.companies.answer(&second.vault, &second.id, "Work", true, &shown).await.unwrap();
+    second.step().await;
     let account = owner.get("/api/session").await["user"]["instance"].as_str().unwrap().to_string();
     let server = WorkspaceVault::open_or_init(case.data().join("people").join(account).join("notes"), "Mine").unwrap();
     for vault in [&server, &second.vault] {
         assert!(!vault.root().join("Work/Harbour.md").exists());
         assert!(vault.list_trash().is_empty(), "{:?}", vault.list_trash());
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_note_the_person_keeps_after_a_lock_stays_on_its_mac_and_is_not_sent() {
+    let case = Case::with(Start { real_rules: true, ..Start::default() }).await;
+    guard::policy::allow_inside(&case.base).unwrap();
+    let owner = case.owner().await;
+    let (first, second) = (Mac::connect(&case, &owner).await, Mac::connect(&case, &owner).await);
+    first.put("Work/Harbour.md", "mulberry\n");
+    for mac in [&first, &second] {
+        mac.choose("Work");
+        mac.step().await;
+    }
+    let note = first.vault.load_notes().into_iter().find(|n| n.path == "Work/Harbour.md").unwrap();
+    first.vault.lock_note(&note.id, "a long passphrase").unwrap();
+    first.step().await;
+    second.step().await;
+    let shown = second.companies.in_step(&second.vault, &second.id).unwrap().folders["Work"].waiting.clone();
+    second.companies.answer(&second.vault, &second.id, "Work", false, &shown).await.unwrap();
+    second.step().await;
+    second.step().await;
+    let linked = second.companies.in_step(&second.vault, &second.id).unwrap();
+    assert!(linked.folders["Work"].waiting.is_empty(), "{linked:?}");
+    assert_eq!(second.text("Work/Harbour.md"), "mulberry\n");
+    let account = owner.get("/api/session").await["user"]["instance"].as_str().unwrap().to_string();
+    assert!(!case.data().join("people").join(account).join("notes/Work/Harbour.md").exists(), "the open words went back");
 }
 
 #[tokio::test]
@@ -192,4 +224,38 @@ async fn the_routes_take_only_what_is_kept_in_step_and_only_from_somebody_signed
     assert_eq!(done(put("&expected=0000000000000000").body("two").send().await.unwrap()).await, json!("Changed"));
     let read = owner.try_get("/api/step/file?path=Projects/a.md").await.text().await.unwrap();
     assert_eq!(read, "one", "{OWNER}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_drops_a_folder_a_few_files_at_a_time_is_asked_about() {
+    let case = Case::with(Start { real_rules: true, ..Start::default() }).await;
+    guard::policy::allow_inside(&case.base).unwrap();
+    let owner = case.owner().await;
+    let mac = Mac::connect(&case, &owner).await;
+    for n in 100..200 {
+        mac.put(&format!("Projects/{n}.md"), &format!("note {n}\n"));
+    }
+    mac.choose("Projects");
+    mac.step().await;
+    let account = owner.get("/api/session").await["user"]["instance"].as_str().unwrap().to_string();
+    let server = case.data().join("people").join(account).join("notes");
+    let drop_there = |range: std::ops::Range<u32>| range.for_each(|n| fs::remove_file(server.join(format!("Projects/{n}.md"))).unwrap());
+    let here = |mac: &Mac| fs::read_dir(mac.vault.root().join("Projects")).unwrap().count();
+    let waiting = |mac: &Mac| mac.companies.in_step(&mac.vault, &mac.id).unwrap().folders["Projects"].waiting.clone();
+
+    // A quarter goes as any deletion does; the next few would empty the folder bit by bit.
+    drop_there(100..125);
+    mac.step().await;
+    assert_eq!((here(&mac), waiting(&mac).here.len()), (75, 0));
+    drop_there(125..145);
+    mac.step().await;
+    assert_eq!((here(&mac), waiting(&mac).here.len()), (75, 20));
+
+    // A yes covers them, and a single deletion after it is not asked about.
+    mac.companies.answer(&mac.vault, &mac.id, "Projects", true, &waiting(&mac)).await.unwrap();
+    mac.step().await;
+    assert_eq!(here(&mac), 55);
+    drop_there(145..146);
+    mac.step().await;
+    assert_eq!((here(&mac), waiting(&mac).here.len()), (54, 0));
 }

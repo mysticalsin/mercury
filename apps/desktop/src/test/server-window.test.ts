@@ -47,6 +47,7 @@ function answer(path: string): unknown {
   if (path === "w/studio/storage")
     return { count: 1, measured: Date.now(), revision: workspace.revision, total: 10, free: 10, sizes: {} };
   if (path === "door/devices") return devices;
+  if (path === "door/wrong") return [];
   if (path === "door/people") return people;
   if (path === "limits") return used;
   if (path === "connections") return { connections: [], pending: [], onDeviceOnly: false };
@@ -181,6 +182,31 @@ it("lists the devices, ends one, and changes the password after asking for the o
   fireEvent.submit(ask.querySelector("form")!);
   await waitFor(() => expect(posted("door/password")).toHaveLength(2));
   expect(posted("door/confirm")).toEqual([{ password: "wrong" }, { password: "the old password" }]);
+});
+
+it("says after a new password that keys for AI tools keep working, and leads to where they end", async () => {
+  await go("settings/devices");
+  press("Change password");
+  let box = await shown();
+  expect(modal()).toHaveTextContent("Keys for AI tools keep working.");
+  fireEvent.input(box.getByLabelText("New password"), { target: { value: "a long new password" } });
+  fireEvent.submit(q("#dialog form"));
+  const done = await screen.findByRole("dialog", { name: "Password changed" });
+  expect(done).toHaveTextContent("Keys for AI tools keep working: if somebody else may have had your password, end them as well.");
+  press("Manage AI tools", done);
+  await waitFor(() => expect(window.location.hash).toBe("#mind/connections/mcp"));
+});
+
+it("shows the hours with wrong passwords to the person and to the owner", async () => {
+  const hour = 1_700_000_000_000;
+  answers["door/wrong"] = [{ hour, times: 4 }, { hour: hour - 3_600_000, times: 1 }];
+  await go("settings/devices");
+  await waitFor(() => expect(sectionText()).toContain("4 wrong passwords on "));
+  expect(sectionText()).toContain("1 wrong password on ");
+  answers["door/people"] = [people[0], { ...people[1], wrong: [{ hour, times: 7 }, { hour: hour - 3_600_000, times: 2 }] }];
+  await go("settings/server");
+  await waitFor(() => expect(sectionText()).toContain("7 wrong passwords on "));
+  expect(sectionText()).toContain("(and 1 earlier hour)");
 });
 
 it("changes nothing when the person does not confirm", async () => {

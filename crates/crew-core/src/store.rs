@@ -702,6 +702,8 @@ pub struct Ctx<'a> {
     pub prefs: Map<String, Value>,
     /// The notes closed to agents, by person, once asked for. `None` when all of them are.
     pub(crate) closed: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<Option<std::collections::HashSet<String>>>>>,
+    /// The locked notes of each vault, once asked for.
+    pub(crate) locks: crate::agent_tools::Locks<'a>,
     /// The workspace moved away from this computer, so nothing in it changes.
     pub frozen: bool,
 }
@@ -732,6 +734,7 @@ impl<'a> Ctx<'a> {
             options: serde_json::from_str(&options)?,
             prefs: serde_json::from_str(&prefs)?,
             closed: Default::default(),
+            locks: crate::agent_tools::Locks::new(config),
             frozen: false,
         })
     }

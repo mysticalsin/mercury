@@ -124,6 +124,10 @@ struct Save {
     /// Runs on their own per day. 0 is no limit.
     #[serde(default)]
     per_day: i64,
+    /// The task was written by a model or came from a file, so its words are not the person's own
+    /// typing. A save from the form leaves this out, which clears it.
+    #[serde(default)]
+    written: bool,
 }
 
 /// The instant a clock in `zone` shows `local`. A time that daylight saving skips moves forward,
@@ -261,6 +265,7 @@ fn save(ctx: &Ctx, p: Save) -> Result<Entry> {
         "days": days, "monthDay": p.month_day.0, "enabled": p.enabled, "away": p.away,
         "notify": p.notify && room.is_none(), "skipWeekends": p.skip_weekends, "leadJob": p.lead_job, "ask": p.ask,
         "look": look, "sources": p.sources, "fullDaily": p.full_daily, "perDay": p.per_day, "stopped": false,
+        "written": p.written,
     });
     let next = data.as_object().map_or(0, |spec| upcoming(spec, now()));
     valid(next != 0 || !p.enabled, "Choose a future date.")?;

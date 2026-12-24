@@ -450,7 +450,7 @@ fn draft(ctx: &Ctx, data: Value) -> Result<Value> {
     let mut job = submit(ctx, send, Submit::default())?;
     // Words from outside are in the request, so nothing allowed ahead of time holds after them.
     computer::outside(ctx, &job, None)?;
-    job.set("readOutside", true);
+    job.set("readOutside", true).set("typed", "");
     ctx.save(&mut job)?;
     Ok(job.view())
 }

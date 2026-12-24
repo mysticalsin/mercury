@@ -66,7 +66,7 @@ fn begin(ctx: &Ctx, p: Begin) -> Result<Entry> {
         ..Send::default()
     };
     let mut job = submit(ctx, send, Submit { aside: true, ..Submit::default() })?;
-    job.set("batchFrom", from.id.as_str());
+    job.set("batchFrom", from.id.as_str()).set("typed", &*p.what);
     ctx.save(&mut job)?;
     Ok(job)
 }

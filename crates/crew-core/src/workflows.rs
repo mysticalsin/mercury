@@ -398,8 +398,9 @@ fn run_card(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
         if scope.agent.contains("tools", "Brain") {
             let mut hits = Vec::new();
             for hit in brain::search(ctx, &topic, "", scope.room.as_ref(), 5, true)? {
-                // What was written from a note that is closed to agents now is not read again.
-                if !crate::readers::from_closed(ctx, &brain::written_by(ctx, hit["id"].as_str().unwrap_or(""))?)? {
+                // What was written from a note that is closed or locked now is not read.
+                let record = ctx.load(hit["id"].as_str().unwrap_or(""))?;
+                if !record.is_some_and(|record| crate::readers::kept_back(ctx, &record).unwrap_or(true)) {
                     hits.push(hit);
                 }
             }

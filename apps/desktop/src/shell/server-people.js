@@ -5,6 +5,7 @@ import {button,confirmAction,h,on,toast} from './ui.js'
 import {block,setting,muted} from './settings-ui.js'
 import {onServer} from '../place.ts'
 import './server-link.js'
+import {wrongSummary} from './server-wrong.js'
 
 const here=()=>!!onServer()?.owner&&s.ws&&s.page==='settings'&&s.id==='server'
 
@@ -23,7 +24,8 @@ afterDraw(()=>{
 })
 
 const state=p=>[p.address,p.owner?'Owner':'',p.disabled?'Switched off':!p.joined?'Not joined yet':
-  p.sessions===1?'Signed in on 1 device':p.sessions?'Signed in on '+p.sessions+' devices':'Not signed in'].filter(Boolean).join(' · ')
+  p.sessions===1?'Signed in on 1 device':p.sessions?'Signed in on '+p.sessions+' devices':'Not signed in',
+  wrongSummary(p.wrong)].filter(Boolean).join(' · ')
 function controls(p){
   if(p.owner)return muted('You')
   const who=h(p.address)

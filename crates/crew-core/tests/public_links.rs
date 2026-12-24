@@ -109,6 +109,22 @@ fn the_message_is_material_and_gives_the_run_no_more_rights() {
 }
 
 #[test]
+fn the_turn_after_a_message_from_outside_is_held_like_it() {
+    let s = server(json!({}));
+    assert_eq!(s.send("Order 7."), Delivery::Started);
+    s.c.settle(&s.jobs()[0]);
+    let input = json!({"name": "Planted.md", "text": "Planted."});
+    let call = Block::ToolUse { id: "plant".into(), name: "save_page".into(), input };
+    let turn = Turn { blocks: vec![call], stop: Stop::ToolUse, usage: Usage::default() };
+    s.c.script.replies.lock().unwrap().extend([Reply::Turn(turn), Reply::Text("Saved.")]);
+    let next = s.c.settle(&s.c.send("thanks"));
+    assert!(next.has("outsideWords") && next.has("readOutside"), "{}", next.text("result"));
+    assert_eq!(next.text("permission"), "Ask me first");
+    assert_eq!((next.text("status"), next.text("wait")), ("waiting", "approval"));
+    assert!(s.c.items("artifact").is_empty());
+}
+
+#[test]
 fn the_stop_switch_the_day_limit_and_pause_hold_as_for_the_clock() {
     let s = server(json!({"perDay": 1}));
     assert_eq!(s.send("one"), Delivery::Started);
@@ -163,6 +179,14 @@ fn a_page_that_quotes_a_note_that_is_locked_now_is_neither_published_nor_shown()
     let fields = json!({"id": page.id, "version": page.version, "name": "Copy"});
     let copy = s.c.entry(s.c.act("artifact.copy", fields));
 
+    // Written in another chat, by an agent that is given the first page to read before it works.
+    let (_, chat) = s.c.hire("Writer", json!({"model": FIXTURE, "tools": ["Artifacts"], "permission": "Just do it",
+        "references": [page.id]}));
+    s.c.script.replies.lock().unwrap().extend([save("Referred"), Reply::Text("Saved.")]);
+    let done = s.c.settle(&s.c.send_with("Write the page", json!({"thread": chat.id})));
+    assert_eq!(done.text("status"), "completed", "{}", done.text("result"));
+    let referred = s.c.items("artifact").into_iter().find(|page| page.text("name") == "Referred").expect("Referred");
+
     let publish = |page: &Entry| {
         s.c.act("page.publish", json!({"page": page.id, "version": page.version, "days": 7}))
     };
@@ -173,7 +197,7 @@ fn a_page_that_quotes_a_note_that_is_locked_now_is_neither_published_nor_shown()
     let note = s.vault.load_notes().remove(0);
     s.vault.lock_note(&note.id, "a long passphrase").unwrap();
     assert!(!shown(), "a link made before the lock ends");
-    for quoting in [&page, &copy, &retold] {
+    for quoting in [&page, &copy, &retold, &referred] {
         assert_eq!(status(publish(quoting)), 422, "{}", quoting.text("name"));
     }
 

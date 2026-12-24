@@ -193,6 +193,7 @@ fn inherit(from: &Entry, to: &mut Entry) {
         all.extend(read.clone());
         to.set("evidence", all);
     }
+    crate::readers::was_given(to, crate::readers::given(from));
     for site in from.strings("sitesRead") {
         if !to.contains("sitesRead", &site) {
             to.push("sitesRead", site);

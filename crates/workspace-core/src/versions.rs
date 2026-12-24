@@ -15,6 +15,10 @@ use crate::vault::{NoteEdit, WorkspaceVault, parse_note, taken};
 pub(crate) const FOLDER: &str = ".rain/versions";
 const MOST: usize = 30;
 const MOST_BYTES: u64 = 2 * 1024 * 1024;
+/// A form that another computer's text replaced stays this long, past both bounds: the server
+/// decides how often and how much it replaces, and could push the person's own text out.
+const SPARED_DAYS: i64 = 30;
+const REPLACED: &str = "from: another computer\n";
 
 type Result<T> = std::result::Result<T, FormatError>;
 
@@ -111,6 +115,15 @@ impl WorkspaceVault {
     /// whether it did. The caller holds the lock and has not written yet, so a failure here changes
     /// nothing.
     pub(crate) fn keep_version(&self, found: &[u8], next: &NoteItem) -> Result<bool> {
+        self.keep_form(found, next, "")
+    }
+
+    /// [`Self::keep_version`] for text that another computer's replaces.
+    pub(crate) fn keep_replaced(&self, found: &[u8], next: &NoteItem) -> Result<bool> {
+        self.keep_form(found, next, REPLACED)
+    }
+
+    fn keep_form(&self, found: &[u8], next: &NoteItem, from: &str) -> Result<bool> {
         let Ok(raw) = std::str::from_utf8(found) else { return Ok(false) };
         let before = parse_note(&next.path, "", raw, Default::default);
         let same_title = before.title.is_empty() || before.title == next.title;
@@ -125,7 +138,7 @@ impl WorkspaceVault {
             stamp += 1;
         }
         let text = format!(
-            "---\ntitle: {}\nsaved: {}\n---\n\n{}\n",
+            "---\ntitle: {}\nsaved: {}\n{from}---\n\n{}\n",
             serde_json::Value::String(title.clone()),
             serde_json::Value::String(now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
             scrub_secrets(&before.body).redacted_text.trim_end(),
@@ -139,6 +152,11 @@ impl WorkspaceVault {
     fn prune_versions(&self, note: &str) {
         let dir = self.versions_dir(note);
         let (mut bytes, mut full) = (0, false);
+        let since = (chrono::Utc::now() - chrono::Duration::days(SPARED_DAYS)).format("%Y%m%d%H%M%S%6f").to_string();
+        let spared = |id: &str, path: &PathBuf| {
+            let replaced = || fs::read_to_string(path).is_ok_and(|text| text.split("\n---\n").next().is_some_and(|head| format!("{head}\n").contains(REPLACED)));
+            *id >= *since.as_str() && replaced()
+        };
         for (place, id) in self.version_ids(note).iter().enumerate() {
             let path = dir.join(format!("{id}.md"));
             // One in the cloud takes no room here and is not removed there.
@@ -147,7 +165,7 @@ impl WorkspaceVault {
             }
             bytes += fs::metadata(&path).map_or(0, |m| m.len());
             full |= place > 0 && (place >= MOST || bytes > MOST_BYTES);
-            if full {
+            if full && !spared(id, &path) {
                 let _ = fs::remove_file(path);
             }
         }
@@ -164,7 +182,14 @@ impl WorkspaceVault {
     /// Versions of a note that was locked on another computer may arrive here afterwards.
     pub(crate) fn drop_versions_of_locked(&self) {
         if fs::read_dir(self.root().join(FOLDER)).is_ok_and(|mut entries| entries.next().is_some()) {
-            for note in self.load_notes().iter().filter(|n| n.locked) {
+            let notes = self.load_notes();
+            // A locked file may only say it is a note that is still open here, which keeps them. Of two
+            // files with one id the list gives the second a suffix, so that counts too.
+            let open = |id: &str| {
+                let same = |rest: &str| rest.is_empty() || rest.len() == 7 && rest.starts_with('-');
+                notes.iter().any(|n| !n.locked && n.id.strip_prefix(id).is_some_and(same))
+            };
+            for note in notes.iter().filter(|n| n.locked && !open(&n.id)) {
                 let _ = self.drop_versions(&note.id);
             }
         }

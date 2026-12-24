@@ -373,8 +373,56 @@ fn what_a_run_wrote_from_a_note_is_not_read_again_once_the_note_is_closed() {
         results(c).last().unwrap().0.clone()
     };
     assert!(looked(&c).contains("Spring.md"));
+    // A copy, and a page written by a run that had read the first one, hold the same words.
+    let spring = c.items("artifact").remove(0);
+    c.act("artifact.copy", rev(&spring, json!({"name": "Copy.md"}))).unwrap();
+    let again = [("read_file", json!({"id": spring.id})), ("save_page", json!({"name": "Again.md", "text": "Magnolia in March."}))];
+    let asked = run_with(&c, "Write it again", json!({}), vec![uses(&again), Reply::Text("Saved.")]);
+    c.respond(&asked, "approve", json!({})).unwrap();
+    c.settle(&asked);
+    assert_eq!(c.items("artifact").len(), 3, "{:?}", results(&c));
     vault.set_note_closed(&garden.id, true).unwrap();
-    assert_eq!(looked(&c), "No files.");
+    let list = [("list_files", json!({"query": ""}))];
+    run_with(&c, "What is saved now?", json!({}), vec![uses(&list), Reply::Text("Done.")]);
+    assert_eq!(results(&c).last().unwrap().0, "No files.");
+}
+
+#[test]
+fn what_a_run_wrote_from_a_note_stays_with_the_note_once_it_is_locked() {
+    let (c, vault) = with_notes(OWNER);
+    let garden = vault.load_notes().remove(0);
+    let calls = [("read_note", json!({"id": garden.id})),
+        ("save_page", json!({"name": "Spring.md", "text": "Heron at the magnolia in March."})),
+        ("remember", json!({"title": "Planting", "text": "The magnolia heron goes in in March."}))];
+    let asked = run_with(&c, "Write it up", json!({}), vec![uses(&calls), Reply::Text("Saved.")]);
+    let mut job = c.get(&asked);
+    while job.text("status") == "waiting" {
+        c.respond(&job, "approve", json!({})).unwrap();
+        job = c.settle(&job);
+    }
+    let memory = c.items("knowledge").remove(0);
+    c.act("brain.review", rev(&memory, json!({"decision": "approved"}))).unwrap();
+    let spring = c.items("artifact").remove(0);
+    let look = [("search_brain", json!({"query": "heron magnolia"})), ("list_files", json!({"query": "spring"})),
+        ("read_file", json!({"id": spring.id}))];
+    let looked = |c: &Crew| {
+        // A new chat each time, so that no earlier turn is told again.
+        let chat = c.create("thread", json!({"target": c.lead.id, "type": "side", "room": "", "name": "Look",
+            "model": "", "closed": false}));
+        run_with(c, "What is saved about the magnolia?", json!({"thread": chat.id}), vec![uses(&look), Reply::Text("Done.")]);
+        let found: Vec<String> = results(c).into_iter().map(|result| result.0).collect();
+        found.join("\n")
+    };
+    let open = looked(&c);
+    assert!(open.contains("Spring.md") && open.contains("March"), "{open}");
+    vault.lock_note(&garden.id, "a long passphrase").unwrap();
+    let locked = looked(&c);
+    assert!(!locked.contains("March") && !locked.contains("Spring.md"), "{locked}");
+    let asked = format!("{:?}", requests(&c).last().unwrap());
+    assert!(!asked.contains("heron goes in"), "{asked}");
+    // Nothing is lost: unlocking the note brings it all back.
+    vault.unlock_note(&garden.id, "a long passphrase", true).unwrap();
+    assert!(looked(&c).contains("Spring.md"));
 }
 
 #[test]
