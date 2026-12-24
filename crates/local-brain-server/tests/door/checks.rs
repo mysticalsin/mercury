@@ -197,5 +197,7 @@ async fn the_real_table_can_be_registered() {
     };
     let door = local_brain_server::door::Door::start(dir.path(), "http://localhost:47300", 47300, options).unwrap();
     let _ = door.router();
+    // Nothing else has to remember it: an open server runs no programs and opens no folders.
+    assert!(guard::policy::on_server());
     door.close().await;
 }

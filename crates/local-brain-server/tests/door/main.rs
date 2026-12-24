@@ -3,6 +3,7 @@
 mod case;
 
 mod checks;
+mod isolation;
 mod program;
 mod sessions;
 mod settings;

@@ -288,6 +288,56 @@ it("says the invitation is saved when the password question after Renew is cance
   expect(q("#alerts")).not.toHaveTextContent("Nothing was changed");
 });
 
+it("offers a link to the owner of the server alone, who is the only one who may make it", async () => {
+  const { refresh } = await import("../shell/state.js" as string);
+  workspace.invitations = [{ address: "fi@example.com", role: "member", expired: false, expires: Date.now() + 86_400_000 }];
+  workspace.members.push({ address: "cy@example.com", name: "Cy", role: "member" });
+  workspace.revision += 1;
+  session.server.owner = false;
+  await refresh(true);
+  await go("settings/workspace");
+  await waitFor(() => expect(sectionText()).toContain("fi@example.com"));
+  expect(within(main()).queryByRole("button", { name: "New link" })).toBeNull();
+  press("Manage Cy");
+  expect(screen.queryByText("New sign-in link")).toBeNull();
+  press(/Invite/);
+  const box = await shown();
+  expect(modal()).toHaveTextContent("which the owner of the server makes");
+  fireEvent.input(box.getByLabelText("Email address"), { target: { value: "gu@example.com" } });
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(q("#alerts")).toHaveTextContent("Invitation saved"));
+  expect(posted("door/people/link")).toEqual([]);
+  expect(modal().open).toBe(false);
+
+  session.server.owner = true;
+  await refresh(true);
+  await go("settings/workspace");
+  await waitFor(() => expect(within(main()).getByRole("button", { name: "New link" })).toBeInTheDocument());
+  workspace.members.pop();
+  workspace.invitations = [];
+});
+
+it("asks for the password before a download, when the sign-in is old", async () => {
+  const { refresh } = await import("../shell/state.js" as string);
+  await refresh(true);
+  await go("settings/privacy");
+  const followed = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  let fresh = false;
+  refusals["identity/check"] = () =>
+    fresh ? undefined : Response.json({ detail: "Confirm it is you.", proof: "export your data" }, { status: 403 });
+  refusals["door/confirm"] = () => ((fresh = true), undefined);
+  const { fire } = await import("../shell/ui.js" as string);
+  fire("export-download", "e1");
+  const ask = await screen.findByRole("dialog", { name: "Confirm with your password" });
+  expect(ask).toHaveTextContent("Before this: export your data.");
+  expect(followed).not.toHaveBeenCalled();
+  fireEvent.input(within(ask).getByLabelText("Password"), { target: { value: "the password" } });
+  fireEvent.submit(ask.querySelector("form")!);
+  await waitFor(() => expect(followed).toHaveBeenCalledTimes(1));
+  expect((followed.mock.contexts[0] as HTMLAnchorElement).getAttribute("href")).toBe("/api/exports/e1");
+  followed.mockRestore();
+});
+
 it("remembers where the person was and asks them to sign in when nobody is", async () => {
   const replace = vi.fn();
   await go("settings/devices");

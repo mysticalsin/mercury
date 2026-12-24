@@ -12,6 +12,7 @@ mod members;
 pub mod rules;
 mod streams;
 
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -22,7 +23,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::http::HeaderName;
-use clap::Args;
+use clap::{Args, Parser};
 use crew_core::sign_in::{Accounts, ROUNDS, link_address, server_address};
 use crew_core::{Config, Error, Host, Result, Store, now, valid};
 use serde_json::json;
@@ -170,6 +171,9 @@ impl Door {
         for folder in [company.clone(), data.join("people"), data.join("state")] {
             private_folder(&folder)?;
         }
+        // Before anything is opened: no programs, folders, speech or addresses inside a network,
+        // for as long as this process runs.
+        guard::policy::server_floor();
         // Agents' commands are kept from reaching this server.
         crew_core::computer::guard_port(port);
         let database = data.join("workspace.sqlite");
@@ -258,6 +262,18 @@ fn private_folder(folder: &Path) -> Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700);
     made.create(folder).map_err(|_| Error::new(500, "The data folder can’t be written to."))
+}
+
+/// The flags as they stand on a command line, for a program that has a `main` of its own.
+pub fn flags(arguments: impl IntoIterator<Item = OsString>) -> std::result::Result<Flags, String> {
+    #[derive(Parser)]
+    struct Line {
+        #[command(flatten)]
+        flags: Flags,
+    }
+    let line = std::iter::once(OsString::from("server")).chain(arguments);
+    let why = |error: clap::Error| error.to_string().lines().next().unwrap_or_default().to_string();
+    Line::try_parse_from(line).map(|line| line.flags).map_err(why)
 }
 
 /// Takes the data folder for this process. The lock ends with the returned file.

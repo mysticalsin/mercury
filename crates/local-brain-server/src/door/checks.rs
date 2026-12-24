@@ -197,12 +197,19 @@ fn unmatched(request: Request) -> Request {
 fn step(door: &Inner, rule: &Rule, method: &Method, path: &str) -> Option<&'static str> {
     let decoded: Vec<_> = path.split('/').map(|part| percent_decode_str(part).decode_utf8_lossy()).collect();
     let parts: Vec<&str> = decoded.iter().map(|part| part.as_ref()).collect();
+    // A window asks this only before a download, which a link can't ask anybody about.
+    if !reads(method) && matches!(parts.as_slice(), ["", "api", "identity", "check"]) {
+        return Some("export your data");
+    }
     // The Mac asks for a proof of identity before these, so a server asks for a fresh sign-in.
     if let Some(named) = identity::sensitive(method, &parts) {
         return Some(named);
     }
     let action = matches!(parts.as_slice(), ["", "api", "w", _, "action", op] if door.options.fresh_actions.contains(op));
-    (!reads(method) && (rule.fresh || action)).then_some("make this change")
+    if reads(method) {
+        return rule.fresh_read.then_some("see this");
+    }
+    (rule.fresh || action).then_some("make this change")
 }
 
 /// A request for a path of the table.

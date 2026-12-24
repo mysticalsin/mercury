@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crew_core::{Config, Store, now};
 use local_brain_server::crew::models::Providers;
-use local_brain_server::door::rules::{Rule, Who};
+use local_brain_server::door::rules::{FRESH_ACTIONS, RULES, Rule, Who};
 use local_brain_server::door::{Door, Options};
 use reqwest::{Client, Method, RequestBuilder, Response};
 use serde_json::{Value, json};
@@ -21,7 +21,7 @@ pub const MEMBER: &str = "member@example.invalid";
 pub const PASSWORD: &str = "correct horse battery";
 
 const fn rule(path: &'static str, read: Who, write: Who) -> Rule {
-    Rule { path, read, write, fresh: false }
+    Rule { path, read, write, fresh: false, fresh_read: false }
 }
 
 pub const TABLE: &[Rule] = &[
@@ -43,7 +43,7 @@ pub const TABLE: &[Rule] = &[
     rule("/api/privacy", Who::Member, Who::Member),
     rule("/api/onboarding/complete", Who::Never, Who::Member),
     rule("/api/model-setup", Who::Owner, Who::Owner),
-    Rule { path: "/api/orbs", read: Who::Member, write: Who::Member, fresh: true },
+    Rule { path: "/api/orbs", read: Who::Member, write: Who::Member, fresh: true, fresh_read: false },
     // The door's own paths stay its own, whatever a table says.
     rule("/api/server", Who::Never, Who::Never),
     rule("/api/{*rest}", Who::Never, Who::Never),
@@ -68,6 +68,8 @@ pub struct Start {
     pub https: bool,
     pub visitor_header: bool,
     pub open_apps: Option<usize>,
+    /// The table that ships, in place of the test's own.
+    pub real_rules: bool,
 }
 
 impl Case {
@@ -102,6 +104,9 @@ impl Case {
             ..Options::default()
         };
         options.open_apps = start.open_apps.unwrap_or(options.open_apps);
+        if start.real_rules {
+            (options.rules, options.fresh_actions) = (RULES, FRESH_ACTIONS);
+        }
         let data = dir.path().join("data");
         std::fs::create_dir_all(&data).unwrap();
         let door = Door::start(&data, &public, port, options).unwrap();

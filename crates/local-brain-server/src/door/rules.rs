@@ -21,45 +21,51 @@ pub struct Rule {
     pub write: Who,
     /// A write needs a sign-in that is less than ten minutes old.
     pub fresh: bool,
+    /// So does a read: a download that carries a person's things away.
+    pub fresh_read: bool,
 }
 
 /// Asked and changed by everybody who is signed in.
 const fn member(path: &'static str) -> Rule {
-    Rule { path, read: Who::Member, write: Who::Member, fresh: false }
+    Rule { path, read: Who::Member, write: Who::Member, fresh: false, fresh_read: false }
 }
 
 /// Only read, by everybody who is signed in. The router has nothing else there.
 const fn shown(path: &'static str) -> Rule {
-    Rule { path, read: Who::Member, write: Who::Never, fresh: false }
+    Rule { path, read: Who::Member, write: Who::Never, fresh: false, fresh_read: false }
 }
 
 /// Only changed, by everybody who is signed in.
 const fn done(path: &'static str) -> Rule {
-    Rule { path, read: Who::Never, write: Who::Member, fresh: false }
+    Rule { path, read: Who::Never, write: Who::Member, fresh: false, fresh_read: false }
 }
 
 /// Seen by everybody who is signed in, changed by the owner.
 const fn set_by_owner(path: &'static str) -> Rule {
-    Rule { path, read: Who::Member, write: Who::Owner, fresh: false }
+    Rule { path, read: Who::Member, write: Who::Owner, fresh: false, fresh_read: false }
 }
 
 /// The owner's alone.
 const fn owner(path: &'static str) -> Rule {
-    Rule { path, read: Who::Owner, write: Who::Owner, fresh: false }
+    Rule { path, read: Who::Owner, write: Who::Owner, fresh: false, fresh_read: false }
 }
 
 /// Only changed, by the owner.
 const fn owner_does(path: &'static str) -> Rule {
-    Rule { path, read: Who::Never, write: Who::Owner, fresh: false }
+    Rule { path, read: Who::Never, write: Who::Owner, fresh: false, fresh_read: false }
 }
 
 const fn never(path: &'static str) -> Rule {
-    Rule { path, read: Who::Never, write: Who::Never, fresh: false }
+    Rule { path, read: Who::Never, write: Who::Never, fresh: false, fresh_read: false }
 }
 
 impl Rule {
     const fn fresh(self) -> Self {
         Rule { fresh: true, ..self }
+    }
+
+    const fn fresh_read(self) -> Self {
+        Rule { fresh_read: true, ..self }
     }
 }
 
@@ -85,12 +91,12 @@ pub const RULES: &[Rule] = &[
     done("/api/w/{wid}/outside"),
     done("/api/w/{wid}/outside-look"),
     done("/api/w/{wid}/outside/{key}"),
-    // Taking one's own data away. The downloads need a fresh sign-in, and a read cannot be marked as
-    // fresh, so they are closed: an old session must not be able to carry everything off.
+    // Taking one's own data away. The downloads need a fresh sign-in too, so that an old session
+    // can't carry everything off.
     member("/api/exports").fresh(),
-    never("/api/exports/{key}"),
-    never("/api/w/{wid}/export"),
-    never("/api/export/noura"),
+    shown("/api/exports/{key}").fresh_read(),
+    shown("/api/w/{wid}/export").fresh_read(),
+    shown("/api/export/noura").fresh_read(),
     done("/api/exports/{key}/remove"),
     // Files, pages of the web and drafts, all inside a workspace and checked by it. Addresses
     // inside a network are refused below, by the floor.
@@ -188,6 +194,9 @@ pub const RULES: &[Rule] = &[
     // The person's notes, tasks and meetings. Their own folder, once each person has one.
     shown("/api/overview"),
     shown("/api/search"),
+    // What another window changed in them, and which of them hold some words.
+    shown("/api/changes"),
+    shown("/api/matching-notes"),
     set_by_owner("/api/search/model"),
     done("/api/notes"),
     member("/api/notes/{id}"),
@@ -282,9 +291,11 @@ pub const RULES: &[Rule] = &[
     never("/api/coding-chats/resume"),
     never("/api/coding-chats/discard"),
     never("/api/w/{wid}/coding-chats/hire"),
-    // Proof of identity by the computer's own prompt. A server asks for the password at its door.
+    // The switch for the computer's own prompt has no place here: a server asks for the password at
+    // its door. The check changes nothing. A window asks it before a download, so that the question
+    // for the password comes first.
     never("/api/identity"),
-    never("/api/identity/check"),
+    done("/api/identity/check").fresh(),
     // Other programs on the computer that use Mercury, with keys made for this machine.
     never("/api/connect/status"),
     never("/api/connect/install"),
