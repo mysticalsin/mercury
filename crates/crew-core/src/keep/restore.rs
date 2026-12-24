@@ -136,6 +136,8 @@ pub fn bring_back(
         let target = workspace_core::safe_join(notes, rel).map_err(|_| Error::new(422, seal::DAMAGED))?;
         fs::create_dir_all(target).map_err(disk)?;
     }
+    // Where the folder it was saved from is still there, this one becomes a folder of its own.
+    workspace_core::state::settle_twin(notes, true).map_err(disk)?;
     backup::plan(store.path(), &backup::workspace(), &name)?;
     open_next(notes).map_err(|why| Error::new(500, format!("The notes folder could not be remembered: {why}")))?;
     Ok(Brought {

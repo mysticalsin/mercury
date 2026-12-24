@@ -84,6 +84,7 @@ fn filled() -> Mac {
 }
 
 /// Every file of a folder and its bytes.
+/// Without its identity: two folders on one computer never share one.
 fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut found = BTreeMap::new();
     let mut open = vec![root.to_path_buf()];
@@ -94,7 +95,12 @@ fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
             if path.is_dir() {
                 open.push(path);
             } else if !rel.starts_with(".rain/index.db") && !rel.ends_with(".DS_Store") {
-                found.insert(rel, fs::read(path).unwrap());
+                let mut content = fs::read(path).unwrap();
+                if rel == ".noura/workspace.yaml" {
+                    let text = String::from_utf8(content).unwrap();
+                    content = text.split_inclusive('\n').filter(|line| !line.starts_with("id:")).collect::<String>().into();
+                }
+                found.insert(rel, content);
             }
         }
     }

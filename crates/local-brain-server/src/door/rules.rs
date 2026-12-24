@@ -83,6 +83,7 @@ pub const RULES: &[Rule] = &[
     shown("/api/w/{wid}/org"),
     shown("/api/w/{wid}/storage"),
     done("/api/w/{wid}/outside"),
+    done("/api/w/{wid}/outside-look"),
     done("/api/w/{wid}/outside/{key}"),
     // Taking one's own data away. The downloads need a fresh sign-in, and a read cannot be marked as
     // fresh, so they are closed: an old session must not be able to carry everything off.
@@ -221,6 +222,9 @@ pub const RULES: &[Rule] = &[
     member("/api/meetings"),
     done("/api/meetings/{id}"),
     done("/api/meetings/{id}/actions-to-tasks"),
+    done("/api/meetings/words"),
+    // A recording is on the computer that made it.
+    never("/api/meetings/from-recording/{id}"),
     done("/api/views"),
     done("/api/views/{id}"),
     member("/api/trash"),
@@ -327,6 +331,9 @@ pub const RULES: &[Rule] = &[
     never("/api/voice/meetings/{id}/resume"),
     never("/api/voice/meetings/{id}/stop"),
     never("/api/voice/meetings/{id}/recover"),
+    never("/api/voice/meetings/{id}/details"),
+    never("/api/voice/meetings/{id}/gap"),
+    never("/api/voice/words"),
     // The page about a damaged workspace, and every address that nothing answers.
     never("/api/recovery"),
     never("/recovery.js"),
