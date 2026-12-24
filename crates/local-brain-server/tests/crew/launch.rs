@@ -25,7 +25,9 @@ impl Drop for Program {
 fn command(home: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_local-brain"));
     command.args(args).env("HOME", home).env_remove("XDG_DATA_HOME").env_remove("MERCURY_LAUNCH_TOKEN");
-    command.env_remove("MERCURY_STATE_DIR");
+    // The throwaway home is this copy's everyday one.
+    let support = if cfg!(target_os = "macos") { "Library/Application Support" } else { ".local/share" };
+    command.env("MERCURY_STATE_DIR", home.join(support).join("dev.rain.mercury"));
     command.env_remove("MERCURY_OLLAMA_MODELS").current_dir(home).stdout(Stdio::piped());
     command
 }

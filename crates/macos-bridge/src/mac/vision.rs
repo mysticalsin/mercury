@@ -24,14 +24,30 @@ fn found(name: &std::ffi::CStr) -> Result<&'static AnyClass> {
     AnyClass::get(name).ok_or_else(|| failed("Text recognition is not available on this Mac."))
 }
 
-fn picture(data: &NSData) -> Result<String> {
+/// The two levels of `VNRequestTextRecognitionLevel`.
+const ACCURATE: isize = 0;
+const FAST: isize = 1;
+
+/// macOS builds its accurate model when a program first reads a picture, and clears it away again
+/// while the disk is nearly full. The fast level works without one, so after a failure the rest of a
+/// document is read with that.
+fn picture(data: &NSData, level: &mut isize) -> Result<String> {
+    let read = read_at(data, *level);
+    if read.is_ok() || *level == FAST {
+        return read;
+    }
+    *level = FAST;
+    read_at(data, FAST)
+}
+
+fn read_at(data: &NSData, level: isize) -> Result<String> {
     let requests_class = found(c"VNRecognizeTextRequest")?;
     let handler_class = found(c"VNImageRequestHandler")?;
     // SAFETY: the selectors, argument types and ownership are those Vision documents.
     unsafe {
         let request: Retained<AnyObject> = msg_send![requests_class, new];
-        // The accurate level, with the person's languages found on the way.
-        let _: () = msg_send![&request, setRecognitionLevel: 0isize];
+        // The person's languages are found on the way.
+        let _: () = msg_send![&request, setRecognitionLevel: level];
         let _: () = msg_send![&request, setUsesLanguageCorrection: Bool::YES];
         let _: () = msg_send![&request, setAutomaticallyDetectsLanguage: Bool::YES];
         let handler: Allocated<AnyObject> = msg_send![handler_class, alloc];
@@ -55,7 +71,7 @@ fn picture(data: &NSData) -> Result<String> {
 
 /// The words in a picture, or an empty text when it has none.
 pub fn read_words(image: &[u8]) -> Result<String> {
-    autoreleasepool(|_| picture(&NSData::with_bytes(image)))
+    autoreleasepool(|_| picture(&NSData::with_bytes(image), &mut ACCURATE.clone()))
 }
 
 /// The words on the pages of a PDF, seen as pictures.
@@ -70,7 +86,7 @@ pub fn read_pages(pdf: &[u8]) -> Result<String> {
         let document = document.ok_or_else(|| failed("This PDF cannot be opened."))?;
         // SAFETY: as above.
         let pages: usize = unsafe { msg_send![&document, pageCount] };
-        let mut words = Vec::new();
+        let (mut words, mut level) = (Vec::new(), ACCURATE);
         for index in 0..pages.min(MOST_PAGES) {
             let read = autoreleasepool(|_| {
                 // SAFETY: the index is below the page count. A thumbnail keeps the page's shape inside
@@ -81,7 +97,7 @@ pub fn read_pages(pdf: &[u8]) -> Result<String> {
                     let image: Retained<AnyObject> = msg_send![&page, thumbnailOfSize: size, forBox: 0isize];
                     msg_send![&image, TIFFRepresentation]
                 };
-                tiff.map(|tiff| picture(&tiff)).transpose()
+                tiff.map(|tiff| picture(&tiff, &mut level)).transpose()
             })?;
             words.extend(read.filter(|text| !text.is_empty()));
         }
@@ -141,5 +157,12 @@ mod tests {
         };
         assert!(read_pages(&pdf.to_vec()).unwrap().to_uppercase().contains("LIGHT"));
         assert!(read_words(b"not a picture").is_err());
+    }
+
+    /// Without a model that macOS builds first, as on a Mac whose disk is nearly full.
+    #[test]
+    fn the_fast_level_reads_print_too() {
+        let (_, tiff) = drawn("HARBOUR LIGHT");
+        assert!(read_at(&tiff, FAST).unwrap().to_uppercase().contains("HARBOUR"));
     }
 }
