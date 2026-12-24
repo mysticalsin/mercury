@@ -26,12 +26,20 @@ pub(crate) fn cells(text: &str) -> Vec<Vec<String>> {
     rows
 }
 
-/// A spreadsheet reads a cell that starts like this as something to run, unless it is a number.
+/// A spreadsheet reads a cell that starts like this as something to run, unless it is a number. In
+/// French or German settings it begins a new cell at each semicolon, so every part is looked at.
 fn guarded(cell: &str) -> String {
-    let number = cell.trim().parse::<f64>().is_ok() && !cell.starts_with(['+', '\t', '\r']);
-    let runs = cell.starts_with(['=', '+', '-', '@', '\t', '\r']) && !number;
-    let cell = if runs { format!("'{cell}") } else { cell.into() };
-    if cell.contains([',', '"', '\n', '\r']) { format!("\"{}\"", cell.replace('"', "\"\"")) } else { cell }
+    let ends = [';', '\t', '\n', '\r'];
+    let mut safe = String::new();
+    for (n, part) in cell.split_inclusive(ends).enumerate() {
+        let number = part.trim_end_matches(ends).trim().parse::<f64>().is_ok() && !part.starts_with(['+', '\t', '\r']);
+        let runs = part.starts_with(['=', '+', '-', '@']) || (n == 0 && part.starts_with(['\t', '\r']));
+        if runs && !number {
+            safe.push('\'');
+        }
+        safe.push_str(part);
+    }
+    if safe.contains([',', '"', '\n', '\r']) { format!("\"{}\"", safe.replace('"', "\"\"")) } else { safe }
 }
 
 /// The table as a file to take elsewhere. Formulas leave as words, never as something that runs.

@@ -75,3 +75,39 @@ fn every_host_file_names_its_header_keeps_one_copy_and_mounts_data() {
     let script = read("deploy/fly.sh");
     assert!(script.contains("--ha=false") && script.contains("fly secrets import"));
 }
+
+/// Runs the script for Fly with a stand-in for their program: what it is asked goes into `asked`, what it gets into `given`.
+fn fly(answers: &str) -> (bool, String, String, String) {
+    use std::{fs, io::Write, os::unix::fs::PermissionsExt, process::{Command, Stdio}};
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("fly");
+    let body = format!("#!/bin/sh\ncd '{}'\necho \"$*\" >> asked\ncase \"$1 $2\" in\n{answers}\n'secrets import') cat >> given ;;\nesac\n", dir.path().display());
+    fs::write(&program, body).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", dir.path().display());
+    let mut child = Command::new("sh").arg(root().join("deploy/fly.sh")).env("PATH", path)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"acme\n\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    let kept = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap_or_default();
+    (out.status.success(), kept("asked"), kept("given"), String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[test]
+fn a_running_server_at_fly_never_gets_a_new_secret_key_or_a_second_disk() {
+    let (worked, asked, given, said) = fly("'volumes list') echo none ;;\n'secrets list') echo none ;;");
+    let key = given.trim().strip_prefix("MERCURY_SECRET_KEY=").unwrap_or_else(|| panic!("{given}"));
+    assert!(worked && key.len() == 64 && asked.contains("volumes create mercury_data") && asked.contains("deploy ."), "{asked}");
+    // It is shown once, for the password manager, and is in no command.
+    assert!(said.contains(key) && !asked.contains(key));
+
+    let (worked, asked, given, said) = fly("'volumes list') echo mercury_data ;;\n'secrets list') echo MERCURY_SECRET_KEY ;;");
+    assert!(worked && given.is_empty() && !asked.contains("volumes create") && !said.contains("secret key"), "{asked} {said}");
+
+    // A list that could not be read says nothing about what is there.
+    for (broken, never) in [("secrets", "secrets import"), ("volumes", "volumes create")] {
+        let answers = format!("'{broken} list') exit 1 ;;\n'volumes list') echo mercury_data ;;\n'secrets list') echo none ;;");
+        let (worked, asked, given, _) = fly(&answers);
+        assert!(!worked && given.is_empty() && !asked.contains(never) && !asked.contains("deploy ."), "{broken}: {asked}");
+    }
+}

@@ -7,10 +7,8 @@ What happens after the first start is the same everywhere: see "The first hour o
 You need an account at fly.io and a terminal. Each command asks before it costs anything.
 
 1. Install their program: `brew install flyctl`. Sign in: `fly auth login`.
-2. In the folder with the source of Mercury, run `deploy/fly.sh`. It asks for a name and a region (`yyz` is Toronto) and makes the app, a disk of 10 GB and the secret key.
+2. In the folder with the source of Mercury, run `deploy/fly.sh`. It asks for a name and a region (`yyz` is Toronto) and makes the app, a disk of 10 GB and the secret key. The key is shown once: keep it in your password manager.
 3. Run `fly logs --app NAME` and open the link that makes you the owner.
-
-The secret key cannot be read again at Fly. Make one yourself if you want to keep it: `openssl rand -hex 32`, then `fly secrets set MERCURY_SECRET_KEY=… --app NAME` before anybody has signed in.
 
 An address of your own: `fly certs add mercury.example.com --app NAME`, make the entry it shows, then `fly certs check mercury.example.com --app NAME`. Set `MERCURY_PUBLIC_URL` with `fly secrets set`.
 
@@ -22,7 +20,7 @@ You need a machine that is always on, with Docker, and a name on the internet th
 
 ```
 cd deploy
-printf 'MERCURY_DOMAIN=mercury.example.com\nMERCURY_SECRET_KEY=%s\n' "$(openssl rand -hex 32)" > .env
+(umask 077; printf 'MERCURY_DOMAIN=mercury.example.com\nMERCURY_SECRET_KEY=%s\n' "$(openssl rand -hex 32)" > .env)
 docker compose up -d --build
 docker compose logs mercury
 ```
@@ -31,7 +29,7 @@ The last command shows the link that makes you the owner. Keep `.env` in your pa
 
 A new version: press **Back up now** in Mercury, get the new source, then `docker compose up -d --build`.
 
-You look after this machine yourself: its updates, its firewall, and a copy of the backups somewhere else.
+You look after this machine yourself: its updates, its firewall, and a copy of the backups somewhere else. The secret key lies on the same machine as the data, so whoever gets the whole disk can open the saved keys too.
 
 ## Commands on the server
 

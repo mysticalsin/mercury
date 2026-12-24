@@ -22,6 +22,8 @@ const HEADERS: &[(&str, &str)] = &[
     ("x-frame-options", "DENY"),
     ("referrer-policy", "no-referrer"),
     ("cross-origin-resource-policy", "same-origin"),
+    // A page that opened this one cannot send its tab elsewhere.
+    ("cross-origin-opener-policy", "same-origin"),
     (
         "content-security-policy",
         "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; \

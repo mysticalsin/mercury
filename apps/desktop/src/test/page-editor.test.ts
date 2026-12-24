@@ -187,6 +187,8 @@ it("lets formulas follow rows and columns that are added, removed and moved", ()
 it("exports values, and marks text that a spreadsheet would run", () => {
   expect(exportRows([["=1+1", "'=cmd", "+33", "-5", "@x", "007"]])).toEqual([["2", "'=cmd", "'+33", "-5", "'@x", "007"]]);
   expect(cells('a,"b,c"\n1,"say ""hi"""\n')).toEqual([["a", "b,c"], ["1", 'say "hi"']]);
+  // In French or German settings a spreadsheet begins a new cell at each semicolon.
+  expect(exportRows([["x;=1+1;-5;+2", "a\t@b", "a\n=c"]])).toEqual([["x;'=1+1;-5;'+2", "a\t'@b", "a\n'=c"]]);
   expect(writeCsv([["a", "b,c", ""], ["", "", ""]])).toBe('a,"b,c"\n');
   expect(fromOutside([["=1+1", "2"]])).toEqual([["'=1+1", "2"]]);
 });

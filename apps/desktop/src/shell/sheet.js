@@ -317,8 +317,10 @@ export function shown(rows,results=compute(rows)) {
   return rows.map((cells,r)=>cells.map((source,c)=>source.startsWith('=')?show(results.get(r+':'+c)):
     source.startsWith("'")?source.slice(1):source))
 }
-// Text that starts like a formula is marked as text, so a spreadsheet does not run it.
-const guarded=value=>/^[=+\-@\t\r]/.test(value)&&read(value)===null?"'"+value:value
+// Text that starts like a formula is marked as text, so a spreadsheet does not run it. In French or
+// German settings a spreadsheet begins a new cell at each semicolon, so every part is looked at.
+const guarded=value=>value.split(/(?<=[;\t\n\r])/).map((part,n)=>
+  (n?/^[=+\-@]/:/^[=+\-@\t\r]/).test(part)&&read(part.replace(/[;\t\n\r]$/,''))===null?"'"+part:part).join('')
 /** The values, for another program. No formula leaves. */
 export const exportRows=rows=>shown(rows).map(cells=>cells.map(guarded))
 /** A cell from a file or another program is words, never a formula. */

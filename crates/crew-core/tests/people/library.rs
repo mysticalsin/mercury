@@ -454,14 +454,16 @@ fn a_file_of_an_unknown_kind_up_to_100_mb_is_kept_and_never_read() {
 #[test]
 fn a_table_page_leaves_as_csv_that_no_spreadsheet_runs() {
     let c = Case::new();
-    let text = "Name,Sum\n\"=HYPERLINK(\"\"http://x\"\")\",-5\n@cmd,+1\n'=text,ok\n";
+    let text = "Name,Sum\n\"=HYPERLINK(\"\"http://x\"\")\",-5\n@cmd,+1\n'=text,ok\nx;=1+1;-5;+2,a\t@SUM(1)\n";
     let table = json!({"widths": [120, 90], "heading": true});
     let page = c.made("artifact.create", json!({"name": "Costs", "text": text, "table": table}));
     assert_eq!(page.get("table")["widths"][0], 120);
     let out = c.open(OWNER, |ctx| export(ctx, &page, "original")).unwrap();
     assert_eq!((out.name.as_str(), out.mime.as_str()), ("Costs.csv", "text/csv"));
     let csv = String::from_utf8(out.data).unwrap();
-    assert_eq!(csv, "Name,Sum\n\"'=HYPERLINK(\"\"http://x\"\")\",-5\n'@cmd,'+1\n'=text,ok\n");
+    // In French or German settings a spreadsheet begins a new cell at each semicolon.
+    let split = "x;'=1+1;-5;'+2,a\t'@SUM(1)\n";
+    assert_eq!(csv, format!("Name,Sum\n\"'=HYPERLINK(\"\"http://x\"\")\",-5\n'@cmd,'+1\n'=text,ok\n{split}"));
     denied(422, c.open(OWNER, |ctx| export(ctx, &page, "docx")));
     // The look of the table comes along with a copy and with an earlier version.
     let copy = c.made("artifact.copy", edit(&page, json!({"name": "Copy"})));

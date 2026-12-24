@@ -129,7 +129,11 @@ impl Inner {
         // The program serves plain HTTP, so behind `https` the peer is the proxy. Taking it for the
         // visitor would let one stranger's wrong tries keep everybody out.
         let peer = peer.filter(|_| !self.secure).map(|peer| peer.ip());
-        forwarded.or(peer).map(|address| address.to_string())
+        // A home or a rented machine has a whole IPv6 network, so the network is the visitor.
+        Some(match forwarded.or(peer)?.to_canonical() {
+            IpAddr::V6(address) => std::net::Ipv6Addr::from(u128::from(address) >> 64 << 64).to_string(),
+            address => address.to_string(),
+        })
     }
 }
 

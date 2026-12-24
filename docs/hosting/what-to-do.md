@@ -50,7 +50,7 @@ You need the newest backup (from the folder your Mac copies them to, or one you 
 4. Sign in with your old password. Everybody else does the same. Links and codes made before do not work any more.
 5. Look at three things you know: a chat, a file, a note. Then connect your Mac again.
 
-What happened after that backup is lost. That is why it is made every night.
+What happened after that backup is lost. That is why it is made every night. If somebody left or deleted their account after it, do that again: the new server does not know about it.
 
 ## I lost the backup key
 

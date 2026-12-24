@@ -1,6 +1,6 @@
 # Mercury on a machine of your own, with Caddy in front for https.
 #   cd deploy
-#   printf 'MERCURY_DOMAIN=mercury.example.com\nMERCURY_SECRET_KEY=%s\n' "$(openssl rand -hex 32)" > .env
+#   (umask 077; printf 'MERCURY_DOMAIN=mercury.example.com\nMERCURY_SECRET_KEY=%s\n' "$(openssl rand -hex 32)" > .env)
 #   docker compose up -d --build
 #   docker compose logs mercury      (the link that makes you the owner)
 # Keep .env: without MERCURY_SECRET_KEY the saved keys cannot be opened.

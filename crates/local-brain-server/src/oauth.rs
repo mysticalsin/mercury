@@ -1311,7 +1311,6 @@ pub fn render_callback_html(title: &str, detail: &str, ok: bool) -> String {
   <p>{safe_detail}</p>
   <p class="foot">{kept} · You may safely close this tab and return to Mercury.</p>
 </div>
-<script>try {{ if (window.opener) window.opener.postMessage({{ type: "mercury:oauth:complete", ok: {ok} }}, "*"); }} catch (e) {{}}</script>
 </body></html>"#
     )
 }

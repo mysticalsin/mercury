@@ -127,6 +127,7 @@ async fn another_host_or_page_gets_nothing_but_the_pages() {
         let response = send(opened).await;
         assert_eq!(response.status(), 200, "{path}");
         assert_eq!(response.headers()["x-frame-options"], "DENY");
+        assert_eq!(response.headers()["cross-origin-opener-policy"], "same-origin");
         assert!(response.text().await.unwrap().contains(page), "{path}");
     }
     // The page then asks the server itself, and there the cookie is.
@@ -195,6 +196,28 @@ async fn one_visitor_guessing_does_not_slow_another_behind_the_same_proxy() {
         let other = tries("198.51.100.1, 198.51.100.2", PASSWORD).await.unwrap();
         assert_eq!(other.status(), if configured { 200 } else { 429 }, "configured: {configured}");
     }
+}
+
+/// A home or a rented machine gets a whole IPv6 network, so its addresses are one visitor.
+#[tokio::test]
+async fn the_addresses_of_one_network_wait_together() {
+    let case = Case::with(Start { visitor_header: true, ..Start::default() }).await;
+    let _people = case.two().await;
+    let stranger = case.browser();
+    let tries = async |visitor: String, password: &str| {
+        let body = json!({"address": MEMBER, "password": password, "device": "x"});
+        let request = stranger.request(Method::POST, "/api/door/sign-in").header("x-forwarded-for", visitor);
+        request.json(&body).send().await.unwrap().status()
+    };
+    for n in 0..8 {
+        tries(format!("2001:db8:1:2::{n}"), "not the password").await;
+    }
+    assert_eq!(tries("2001:db8:1:2:aaaa::9".into(), "not the password").await, 429);
+    assert_eq!(tries("2001:db8:1:3::1".into(), PASSWORD).await, 200);
+    for _ in 0..8 {
+        tries("::ffff:198.51.100.7".into(), "not the password").await;
+    }
+    assert_eq!(tries("198.51.100.7".into(), "not the password").await, 429);
 }
 
 /// The program serves plain HTTP, so on https every visitor arrives from the proxy's address. With

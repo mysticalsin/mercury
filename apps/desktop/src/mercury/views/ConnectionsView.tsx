@@ -160,15 +160,7 @@ export function ConnectionsView({
 
   useEffect(() => {
     void load();
-    const onMsg = (ev: MessageEvent) => {
-      if (ev.data && typeof ev.data === "object" && ev.data.type === "mercury:oauth:complete") {
-        void load();
-        onRefresh();
-      }
-    };
-    window.addEventListener("message", onMsg);
     return () => {
-      window.removeEventListener("message", onMsg);
       if (pollRef.current) window.clearInterval(pollRef.current);
     };
   }, []);
@@ -199,7 +191,7 @@ export function ConnectionsView({
             if (pollRef.current) window.clearInterval(pollRef.current);
             pollRef.current = null;
             setConnectingProvider(null);
-            say(`Connected ${p.name}${nowConn.accountEmail ? ` (${nowConn.accountEmail})` : ""} . Mercury is copying your items.`);
+            say(`Connected ${p.name}${nowConn.accountEmail ? ` (${nowConn.accountEmail})` : ""}. Mercury is copying your items.`);
             onRefresh();
           } else if (ticks > 60) {
             if (pollRef.current) window.clearInterval(pollRef.current);

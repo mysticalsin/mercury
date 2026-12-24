@@ -65,3 +65,12 @@ it("reads the small signs and leaves prices alone", () => {
   expect(page).toHaveTextContent("<b>not bold</b>");
   expect(screen.queryByText("decision-1")).toBeNull();
 });
+
+it("shows a text of signs that nests without end, as a broken file may hold it", () => {
+  const steps = Array.from({ length: 1500 }, (_, n) => " ".repeat(2 * n) + "- step").join("\n");
+  for (const text of [">".repeat(20000) + " deep", "> ".repeat(20000) + "deep", steps]) {
+    const page = show(text);
+    expect(page).toHaveTextContent(text === steps ? "step" : "deep");
+    expect(page.querySelectorAll("li")).toHaveLength(text === steps ? 1500 : 0);
+  }
+});

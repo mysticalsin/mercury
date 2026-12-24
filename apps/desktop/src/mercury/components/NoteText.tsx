@@ -35,7 +35,9 @@ const decoded = (address: string) => {
   }
 };
 
-type Env = Pick<NoteTextProps, "open" | "picture"> & { tick?: (line: number) => (() => void) | undefined };
+type Env = Pick<NoteTextProps, "open" | "picture"> & { tick?: (line: number) => (() => void) | undefined; deep?: number };
+/** A broken file can nest without end. What stands deeper than this is shown without its steps. */
+const DEEPEST = 20;
 
 function link(name: string, label: string, env: Env, key: number): ReactNode {
   const target = env.open(name);
@@ -120,6 +122,8 @@ interface Item {
 
 function list(items: Item[], env: Env): ReactNode[] {
   const out: ReactNode[] = [];
+  const inner = { ...env, deep: (env.deep ?? 0) + 1 };
+  if (inner.deep > DEEPEST) items = items.map((item) => ({ ...item, indent: 0 }));
   let at = 0;
   while (at < items.length) {
     const first = items[at];
@@ -148,12 +152,12 @@ function list(items: Item[], env: Env): ReactNode[] {
               <input type="checkbox" checked={done} disabled={!tick} onChange={tick ?? (() => {})} />
               <span className={done ? "done" : undefined}>{words}</span>
             </label>
-            {list(below, env)}
+            {list(below, inner)}
           </li>
         ) : (
           <li key={item.line}>
             {words}
-            {list(below, env)}
+            {list(below, inner)}
           </li>
         ),
       );
@@ -181,7 +185,8 @@ const COLOURS: Record<string, string> = {
 function quote(src: string, env: Env, key: number): ReactNode {
   const words = quoted(src);
   // Boxes in a quote are not counted by the vault, so they cannot be ticked here.
-  const inner = { ...env, tick: undefined };
+  const inner = { ...env, tick: undefined, deep: (env.deep ?? 0) + 1 };
+  if (inner.deep > DEEPEST) return <p key={key}>{words.replace(/^[>\s]+/gm, "")}</p>;
   const sign = words.match(CALLOUT);
   if (!sign) return <blockquote key={key}>{blocks(words, inner)}</blockquote>;
   const [all, type, fold, title] = sign;
