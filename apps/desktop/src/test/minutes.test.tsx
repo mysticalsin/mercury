@@ -145,3 +145,24 @@ it("shows the sections of the template on the meeting page", () => {
   render(<MeetingsView overview={overview} enterprise={null} onSetupSpeech={vi.fn()} onRefresh={vi.fn()} say={vi.fn()} />);
   expect(screen.getByRole("group", { name: "Next steps of the process" })).toHaveTextContent("A second talk in January. [04:10]");
 });
+
+it("shows the note first and its tools below, and puts minutes that wait for a yes on top", async () => {
+  const note = {
+    ...meeting, date: "2026-12-21", attendees: [], summary: "The beta ships on Monday.", decisions: ["Ship on Monday."], actionItems: [],
+    risks: [], ontologyCandidates: [], transcript: "Ben: The beta ships on Monday.", templateSections: [],
+  } as unknown as MeetingRecord;
+  const overview = { workspace_path: "", meetings: [note], notes: [], tasks: [] } as unknown as VaultOverview;
+  look = { ...look, draft: null };
+  render(<MeetingsView overview={overview} enterprise={null} onSetupSpeech={vi.fn()} onRefresh={vi.fn()} say={vi.fn()} />);
+  const minutes = await screen.findByRole("group", { name: "Minutes" });
+  const before = (one: Element, other: Element) => !!(one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(before(screen.getByText("Summary"), minutes)).toBe(true);
+  expect(before(screen.getByText("Decisions (1)"), minutes)).toBe(true);
+  expect(before(minutes, screen.getByRole("region", { name: "After the meeting" }))).toBe(true);
+
+  fireEvent.change(screen.getByLabelText("Template"), { target: { value: "Steering" } });
+  click("Write the summary");
+  await screen.findByRole("form", { name: "Review the minutes" });
+  await waitFor(() => expect(before(screen.getByRole("group", { name: "Minutes" }), screen.getByText("Decisions (1)"))).toBe(true));
+  expect(screen.getByLabelText("Template")).toHaveValue("Steering");
+});

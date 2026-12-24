@@ -182,6 +182,18 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
   const passage = cited?.id === active?.id ? (cited?.passage ?? "") : "";
   // Decisions, actions and risks have their own lists above.
   const also = active?.ontologyCandidates.filter((c) => !["decision", "action", "risk"].includes(c.typeId)) ?? [];
+  /** The meeting whose new minutes wait for a yes. They stand first then, and under the note otherwise. */
+  const [waits, setWaits] = useState("");
+  const minutes = active ? (
+    <Minutes
+      key={active.id}
+      meeting={active}
+      say={say}
+      onSaved={onRefresh}
+      onModels={onModels}
+      onWaits={(there) => setWaits(there ? active.id : "")}
+    />
+  ) : null;
   const marked = (text: string) => <Marked text={text} passage={passage} />;
 
   const addWords = (words: string) =>
@@ -627,8 +639,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
               />
             ) : null}
 
-            <Minutes key={active.id} meeting={active} say={say} onSaved={onRefresh} onModels={onModels} />
-            <AfterCall key={`after ${active.id}`} meeting={active} host={host} say={say} />
+            {waits === active.id ? minutes : null}
 
             {active.summary ? (
               <div className="item-row" style={{ flexDirection: "column", gap: 6, padding: "12px 14px" }}>
@@ -638,14 +649,6 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55 }}>{marked(active.summary)}</p>
               </div>
             ) : null}
-
-            <Series
-              key={`series-${active.id}-${active.series ?? ""}`}
-              meeting={active}
-              meetings={overview.meetings}
-              onOpen={open}
-              onCorrect={(series) => void correctSeries(active, series)}
-            />
 
             {active.attendees.length > 0 ? (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
@@ -747,6 +750,16 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 ))}
               </div>
             ) : null}
+
+            {waits === active.id ? null : minutes}
+            <AfterCall key={`after ${active.id}`} meeting={active} host={host} say={say} />
+            <Series
+              key={`series-${active.id}-${active.series ?? ""}`}
+              meeting={active}
+              meetings={overview.meetings}
+              onOpen={open}
+              onCorrect={(series) => void correctSeries(active, series)}
+            />
 
             <div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>

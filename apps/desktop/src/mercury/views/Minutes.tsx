@@ -155,10 +155,12 @@ interface Props {
   say: (message: string) => void;
   onSaved: () => void;
   onModels?: () => void;
+  /** Whether a draft waits for the person's yes. */
+  onWaits?: (waits: boolean) => void;
 }
 
 /** Who wrote the page, the button that has a model write it up, and the draft that waits. */
-export function Minutes({ meeting, say, onSaved, onModels }: Props) {
+export function Minutes({ meeting, say, onSaved, onModels, onWaits }: Props) {
   const [look, setLook] = useState<MinutesLook | null>(null);
   const [template, setTemplate] = useState("");
   const [writing, setWriting] = useState(false);
@@ -182,6 +184,9 @@ export function Minutes({ meeting, say, onSaved, onModels }: Props) {
     const timer = window.setTimeout(() => void load(), 3000);
     return () => window.clearTimeout(timer);
   }, [look, writing, load]);
+
+  const waits = !!look?.draft && !look.draft.problem && groupsOf(look.draft).length > 0;
+  useEffect(() => onWaits?.(waits), [waits]);
 
   const write = async () => {
     setAsking(false);
@@ -241,7 +246,7 @@ export function Minutes({ meeting, say, onSaved, onModels }: Props) {
             : `${look.model} writes it on this computer.`}
       </small>
       {!look.model && onModels && runsTheCompany() ? (
-        <button type="button" className="btn ghost sm" onClick={onModels}>
+        <button type="button" className="btn ghost sm" style={{ alignSelf: "flex-start" }} onClick={onModels}>
           Open Models
         </button>
       ) : null}
