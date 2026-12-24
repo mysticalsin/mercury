@@ -12,6 +12,7 @@ pub mod crew;
 mod connect_routes;
 pub mod custom_mcp;
 pub mod diagnostics;
+pub mod door;
 pub mod enterprise;
 mod hand;
 pub mod llm;
