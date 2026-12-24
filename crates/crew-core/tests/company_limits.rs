@@ -6,7 +6,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use agent_engine::{EngineError, Provider, ProviderInput, Registry, meter};
+use crew_core::brain;
 use crew_core::company_limits::{self, Limits, Meter, STOPPED};
+use crew_core::library::{self, Audience};
+use crew_core::model_status::Offer;
 use crew_core::{Config, Entry, Homes, Host, Models, Store, Worker, now, settings};
 use jobs_base::{Crew, FIXTURE, OTHER, OWNER, Reply, Scripted, status};
 use serde_json::json;
@@ -239,4 +242,69 @@ fn a_time_offered_on_a_server_is_the_persons_own() {
     let behind = day();
     s.c.act("settings", json!({"group": "personal", "values": {"zone": "Pacific/Kiritimati"}})).unwrap();
     assert!(day() > behind);
+}
+
+/// A picture the owner adds to the Brain, for a model elsewhere that they allowed to see it.
+fn picture(s: &Server) -> Entry {
+    let offer = Offer { images: true, on_device: false, ..Offer::default() };
+    s.c.store.config.offers.write().unwrap().insert(FIXTURE.into(), offer);
+    s.c.script.remote.store(true, std::sync::atomic::Ordering::Relaxed);
+    s.c.act("brain.pictures", json!({"cloud": true})).unwrap();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(8, 8, image::Rgb([200, 10, 10])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let audience = Audience { scope: "private".into(), ..Audience::default() };
+    let item = s.c.store.edit(&s.c.wid, OWNER, |ctx| {
+        let details = crew_core::extract::inspect("sign.png", png.get_ref(), crew_core::extract::Purpose::Brain)?;
+        let file = library::store_upload(ctx, &audience, "sign.png", png.get_ref(), &details, json!({}))?;
+        brain::add(ctx, brain::Add { scope: "private".into(), area: "Business".into(), artifact: file.id,
+            kind: brain::SourceType::File, ..brain::Add::default() }, None)
+    });
+    item.unwrap()
+}
+
+/// Turns of the worker, far enough apart for an errand to start and end.
+fn ticks(s: &Server) {
+    for _ in 0..3 {
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        s.c.tick();
+    }
+}
+
+fn sends(s: &Server) -> i64 {
+    let sql = "SELECT COUNT(*) FROM action_record WHERE kind='send'";
+    s.c.store.read(|db| Ok(db.query_row(sql, [], |r| r.get(0))?)).unwrap()
+}
+
+#[test]
+fn a_picture_waits_while_the_limits_refuse_and_is_described_afterwards() {
+    let s = server();
+    s.limit(Limits { stopped: true, ..Limits::default() });
+    let item = picture(&s);
+    ticks(&s);
+    let source = s.c.load(item.text("source"));
+    assert_eq!((source.int("describeTries"), source.text("notice")), (0, ""));
+    assert_eq!((s.requests(), sends(&s)), (0, 0), "nothing was sent, and nothing says it was");
+    // A used-up month is no different.
+    s.limit(Limits { person_tokens: 15, ..Limits::default() });
+    s.c.store.write(|db| {
+        db.execute("INSERT INTO model_use SELECT instance,?,0,15 FROM accounts WHERE address=?", (now(), OWNER))?;
+        Ok(())
+    }).unwrap();
+    ticks(&s);
+    assert_eq!(s.c.load(item.text("source")).int("describeTries"), 0);
+    assert_eq!(s.requests(), 0);
+    s.limit(Limits::default());
+    ticks(&s);
+    assert_eq!(s.c.load(&item.id).text("text"), "Test fixture answer");
+}
+
+#[test]
+fn a_limit_reached_just_before_a_picture_is_sent_is_not_a_failed_try() {
+    let s = server();
+    let item = picture(&s);
+    let refused = EngineError::Limit { message: STOPPED.into() };
+    s.c.script.replies.lock().unwrap().push_back(Reply::Fail(refused));
+    ticks(&s);
+    assert_eq!(s.c.load(&item.id).text("text"), "Test fixture answer");
+    assert_eq!(s.c.load(item.text("source")).int("describeTries"), 0);
 }

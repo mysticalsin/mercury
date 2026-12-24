@@ -107,6 +107,11 @@ fn spent(db: &Connection, limits: &Limits, person: Option<&str>, at: i64) -> Res
     Ok(None)
 }
 
+/// Whether a model may be asked nothing for `person` now. Work nobody waits for is left until it may.
+pub(crate) fn holds(db: &Connection, config: &Config, person: &str) -> Result<bool> {
+    Ok(spent(db, &read(db, config)?, Some(person), now())?.is_some())
+}
+
 /// Why this run of `person` may not go ahead now. `fresh` is a run that has not started yet, which
 /// is the only one that counts against the day.
 pub(crate) fn refusal(db: &Connection, limits: &Limits, person: &str, fresh: bool) -> Result<Option<String>> {

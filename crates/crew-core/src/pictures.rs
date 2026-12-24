@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_engine::{Block, ChatRequest, Effort, Message, Role};
+use agent_engine::{Block, ChatRequest, Effort, EngineError, Message, Role};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use image::ImageFormat;
@@ -20,7 +20,7 @@ use crate::fields::parse;
 use crate::model_run::Models;
 use crate::store::vault_id;
 use crate::module::Errand;
-use crate::{Action, Config, Ctx, Entry, Error, Module, Result, Store, library, transcription};
+use crate::{Action, Config, Ctx, Entry, Error, Module, Result, Store, company_limits, library, transcription};
 
 pub(crate) const NAME: &str = "pictures";
 const CHOICE: &str = "pictureChoice";
@@ -84,6 +84,9 @@ struct Picture {
     file: String,
 }
 
+/// A server's limit refused to ask the model. That is no try.
+const LIMITED: u16 = 429;
+
 /// The oldest unread picture that some model may describe. A model elsewhere is only given pictures
 /// a person added by hand after they said yes to it, never those copied from a folder.
 fn due(db: &Connection, config: &Arc<Config>) -> Result<Option<Picture>> {
@@ -112,7 +115,7 @@ fn due(db: &Connection, config: &Arc<Config>) -> Result<Option<Picture>> {
     let mut rows = statement.query(params![crate::now(), here])?;
     while let Some(row) = rows.next()? {
         let (workspace, owner): (String, String) = (row.get(0)?, row.get(1)?);
-        if Ctx::new(db, &workspace, &owner, config).is_err() {
+        if Ctx::new(db, &workspace, &owner, config).is_err() || company_limits::holds(db, config, &owner)? {
             continue;
         }
         let (knowledge, version, file) = (row.get(2)?, row.get(3)?, row.get(4)?);
@@ -151,7 +154,10 @@ async fn describe(
     here: bool,
     raw: Vec<u8>,
 ) -> Result<String> {
-    let failed = |error: agent_engine::EngineError| Error::new(502, error.to_string());
+    let failed = |error: EngineError| {
+        let status = if matches!(error, EngineError::Limit { .. }) { LIMITED } else { 502 };
+        Error::new(status, error.to_string())
+    };
     let vault = store.config.open_vault().map(|vault| vault_id(vault.root()));
     let provider = models.provider_in(label, vault.as_deref()).map_err(failed)?;
     let model = label.split_once(" · ").map_or(label, |(_, model)| model);
@@ -194,6 +200,9 @@ async fn describe(
 fn save(ctx: &Ctx, picture: &Picture, result: Result<Value>) -> Result<()> {
     let Some(mut item) = ctx.load(&picture.knowledge)? else { return Ok(()) };
     if item.version != picture.version || !item.text("text").is_empty() {
+        return Ok(());
+    }
+    if matches!(&result, Err(error) if error.status == LIMITED) {
         return Ok(());
     }
     let mut source = ctx.get(item.text("source"), "source")?;
