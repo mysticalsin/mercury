@@ -1,5 +1,7 @@
 // What the company knows, as a person sees it: drawn by the real shell.
-import { fireEvent, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, waitFor, within } from "@testing-library/react";
+import { createElement } from "react";
+import { SourceChip } from "../mercury/components/SourceChip";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import page from "../../index.html?raw";
 import fixture from "./workspace.json";
@@ -225,3 +227,13 @@ it("lists what an agent saved in its own folder beside its other files", async (
   expect(q("#app")).toHaveTextContent("In its own folder");
 });
 
+
+it("marks the passage of a Brain record that a citation in Ask opens", async () => {
+  await go("brain", [source("src"), knowledge("Refunds", "Business", { text: "Ask first.\nRefunds take 30 days.\nKeep the receipt." })]);
+  const { markNext } = await import("../mark");
+  const chip = render(createElement(SourceChip, { kind: "knowledge", id: "Refunds", title: "Refunds", go: () => {},
+    opening: () => markNext("Refunds", "Refunds take 30 days."), children: "Refunds source" }));
+  await click(chip.getByRole("button", { name: "Refunds source" }));
+  await waitFor(() => expect(q("#dialog mark").textContent).toBe("Refunds take 30 days."));
+  chip.unmount();
+});

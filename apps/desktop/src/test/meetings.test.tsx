@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keep, keptText } from "../mercury/kept";
 import { files, recorder, reset, snapshot } from "../mercury/recorder";
+import { markNext } from "../mark";
 import { Section } from "../mercury/Section";
 import { MeetingsView } from "../mercury/views/MeetingsView";
 import * as native from "../native";
@@ -517,4 +518,15 @@ describe("after another vault folder is opened", () => {
     await waitFor(() => expect(screen.getByTestId("lb-meeting-transcript-input")).toHaveValue("Hello there.\n"));
     expect(title()).toHaveValue("call");
   });
+});
+
+it("marks the passage a citation stands on in the meeting it opens", () => {
+  markNext("mtg-7", "We start on Monday.\nThe ferry may be cancelled");
+  const meetings = [{ id: "mtg-7", title: "Planning", date: "2026-12-20", attendees: [], summary: "A short talk.",
+    decisions: ["We start on Monday."], actionItems: [], risks: ["The ferry may be cancelled"], ontologyCandidates: [],
+    transcript: "Decision: We start on Monday." }];
+  const props = { overview: { meetings } as never, openId: "mtg-7", enterprise: null, onSetupSpeech: vi.fn(), onRefresh: vi.fn(), say: vi.fn() };
+  render(<MeetingsView {...props} />);
+  const marked = [...document.querySelectorAll("mark")].map((mark) => mark.textContent);
+  expect(marked).toEqual(["We start on Monday.", "The ferry may be cancelled", "We start on Monday."]);
 });

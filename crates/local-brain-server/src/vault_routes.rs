@@ -8,6 +8,7 @@ use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use crew_core::actions::{self, Act};
+use crew_core::retrieval;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use workspace_core::{CreateMeetingInput, FormatError, MeetingEdit, NoteEdit, SmartFolder, TaskEdit, TidyMove, delete_smart_folder, load_smart_folders, save_smart_folder};
@@ -30,6 +31,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/notes/{id}/duplicate", post(duplicate_note))
         .route("/api/notes/{id}/export", get(export_note))
         .route("/api/notes/{id}/mentions", get(mentions))
+        .route("/api/notes/{id}/related", get(related))
         .route("/api/notes/{id}/link-mention", post(link_mention))
         .route("/api/notes/{id}/pin", post(pin_note))
         .route("/api/notes/{id}/folder", post(move_note))
@@ -77,10 +79,35 @@ struct Search {
     limit: Option<usize>,
 }
 
+/// The one search over the files of the vault and the person's Brain.
 async fn search(State(app): App, Query(query): Query<Search>) -> Answer {
     let asked = query.q.clone();
-    let found = app.work(move |v| Ok(v.search_all(&query.q, query.limit.unwrap_or(16).clamp(1, 50)))).await?;
-    Ok(Json(json!({ "query": asked, "engine": found.engine, "elapsedMs": found.elapsed_ms, "results": found.results })))
+    let state = app.clone();
+    let (engine, elapsed, results) = app
+        .work(move |v| {
+            let limit = query.limit.unwrap_or(16).clamp(1, 50);
+            let files = v.search_all(&query.q, 40);
+            let (sources, weights) = state.sources(Some(v), &query.q);
+            let model = workspace_core::embed::installed();
+            let hits = retrieval::rank(&sources, model.as_deref(), &query.q, weights, true, limit);
+            Ok((files.engine, files.elapsed_ms, retrieval::listed(&hits, &files.results)))
+        })
+        .await?;
+    Ok(Json(json!({ "query": asked, "engine": engine, "elapsedMs": elapsed, "results": results })))
+}
+
+/// Other notes, tasks, meetings and records that share words with this note.
+async fn related(State(app): App, Path(id): Path<String>) -> Answer {
+    let state = app.clone();
+    app.work(move |v| {
+        let note = v.for_assistants().note(&id)?;
+        let query = retrieval::related_query(&note.title, &note.tags);
+        let (sources, weights) = state.sources(Some(v), &query);
+        let model = workspace_core::embed::installed();
+        let hits = retrieval::related(&sources, model.as_deref(), &query, weights, &id, 6);
+        Ok(Json(json!({ "related": retrieval::listed(&hits, &[]) })))
+    })
+    .await
 }
 
 async fn model_status(State(app): App) -> Answer {

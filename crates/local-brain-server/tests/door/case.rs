@@ -38,6 +38,7 @@ pub const TABLE: &[Rule] = &[
     rule("/api/search", Who::Member, Who::Never),
     rule("/api/notes", Who::Never, Who::Member),
     rule("/api/notes/{id}", Who::Member, Who::Member),
+    rule("/api/notes/{id}/related", Who::Member, Who::Never),
     rule("/api/computer", Who::Never, Who::Never),
     // Open to everybody here: the door and the route have to hold by themselves.
     rule("/api/privacy", Who::Member, Who::Member),

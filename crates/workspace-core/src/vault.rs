@@ -1281,20 +1281,15 @@ fn doc_of(item: &Item) -> Option<Doc> {
             body: t.body.clone(),
             version: t.version.clone(),
         },
-        Item::Meeting(m) => {
-            let actions = m.action_items.iter().map(|a| a.text.as_str());
-            let lines = m.decisions.iter().chain(&m.risks).map(String::as_str);
-            let parts = [m.intro.as_str(), &m.summary].into_iter().chain(lines).chain(actions).chain([m.other.as_str(), &m.transcript]);
-            Doc {
-                kind: "meeting",
-                id: m.id.clone(),
-                path: m.path.clone(),
-                title: m.title.clone(),
-                tags: m.attendees.clone(),
-                body: parts.collect::<Vec<_>>().join("\n"),
-                version: m.version.clone(),
-            }
-        }
+        Item::Meeting(m) => Doc {
+            kind: "meeting",
+            id: m.id.clone(),
+            path: m.path.clone(),
+            title: m.title.clone(),
+            tags: m.attendees.clone(),
+            body: m.search_text(),
+            version: m.version.clone(),
+        },
         Item::Skill(s) => Doc {
             kind: "skill",
             id: s.id.clone(),

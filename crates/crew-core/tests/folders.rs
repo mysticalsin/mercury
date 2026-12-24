@@ -310,7 +310,7 @@ fn a_change_starts_its_private_schedule_without_names_or_knowledge() {
     assert_eq!(run.text("trigger"), "Folder change");
     assert!(run.items("attachments").is_empty() && run.has("folderEvent"));
     assert!(!serde_json::to_string(&run.data).unwrap().contains("Costs.txt"));
-    assert_eq!(f.settle(&run).text("result"), "No matching approved knowledge.");
+    assert_eq!(f.settle(&run).text("result"), "I did not find this.");
     assert_eq!(f.get(&schedule).int("next"), schedule.int("next"));
     fs::write(f.root.join("Costs.txt"), "Another price").unwrap();
     f.mode("sync");

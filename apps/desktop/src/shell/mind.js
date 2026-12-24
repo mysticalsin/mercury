@@ -1,6 +1,6 @@
 // The Mercury section. The shell draws its frame, list and tabs. React draws the body.
 import {api} from './api.js'
-import {s,afterDraw,draw,navigate} from './state.js'
+import {s,get,afterDraw,draw,navigate} from './state.js'
 import {$,button,empty,h,on,segment,selected,toast} from './ui.js'
 import {icon} from './icons.js'
 import {speechSetup} from './speech.js'
@@ -88,9 +88,11 @@ function showAlerts({alerts,preferences,unreadCount}) {
 
 // Notes, meetings and tasks in the search box, found by the vault's own index.
 const kinds={note:['notes','FileText','Note'],meeting:['meetings','AudioLines','Meeting'],task:['tasks','ListChecks','Task'],
-  orb:['automations','Repeat','Automation'],view:['graph/canvas','Network','Canvas']}
+  orb:['automations','Repeat','Automation'],view:['graph/canvas','Network','Canvas'],knowledge:['','Brain','Brain']}
 let hits={query:'',found:[]}, wanted='', finding=0, missing=false
 export const vaultHits=query=>hits.query===query?hits.found:[]
+// Whether the answer for exactly these words has come.
+export const vaultSearched=query=>hits.query===query
 export function searchVault(query) {
   clearTimeout(finding)
   wanted=query
@@ -99,8 +101,10 @@ export function searchVault(query) {
     try {
       const {results}=await api('search?q='+encodeURIComponent(query))
       if(query!==wanted)return
-      hits={query,found:results.filter(r=>kinds[r.kind]).map(({kind,id,title})=>{
+      // A record of another workspace cannot be opened from here.
+      hits={query,found:results.filter(r=>kinds[r.kind]&&(r.kind!=='knowledge'||get(r.id))).map(({kind,id,title,passage})=>{
         const [page,glyph,label]=kinds[kind]
+        if(kind==='knowledge')return [title,'knowledge',id,glyph,passage||'',label]
         return [title,'go','mind/'+page+(['note','meeting'].includes(kind)?'/open:'+encodeURIComponent(id):''),glyph,'',label]
       })}
       $('#dialog[open] .matches')?.updateMatches?.()

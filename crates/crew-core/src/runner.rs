@@ -7,6 +7,7 @@ use std::sync::{Arc, LazyLock};
 
 use chrono::{DateTime, Local, NaiveDate, Offset};
 use chrono_tz::Tz;
+use futures::future::BoxFuture;
 use regex::{Regex, RegexBuilder};
 use serde_json::{Value, json};
 
@@ -15,12 +16,17 @@ use crate::extract::filename;
 use crate::jobs::{LOCAL, Scope, UNSUPPORTED, finish, proposed, step, validate_job, waiting};
 use crate::module::{self, Module, Phase, hooks};
 use crate::{
-    Ctx, Entry, Error, Next, Result, Store, attention, brain, library, model_run, now, recall, settings, skills, valid,
+    Ctx, Entry, Error, Next, Result, Store, agent_tools, attention, brain, library, model_run, now, recall, retrieval,
+    retrieval::Weights, settings, skills, valid,
 };
 
 pub static MODULE: Module = Module {
     name: "runner",
-    phases: &[Phase { name: "plan", run: prepare, done: said }, Phase { name: "apply", run: apply, done: applied }],
+    phases: &[
+        Phase { name: "plan", run: prepare, done: said },
+        Phase { name: "searching", run: prepare, done: searched },
+        Phase { name: "apply", run: apply, done: applied },
+    ],
     ..Module::NONE
 };
 
@@ -187,6 +193,39 @@ fn lookup(ctx: &Ctx, job: &mut Entry, scope: &Scope, query: &str) -> Result<Vec<
     Ok(texts)
 }
 
+/// `/search` also reads the person's own files. A chat message reads them only by a tool its model asks
+/// for. Reading may index the whole folder first, so it is done outside the transaction.
+fn own_search(ctx: &Ctx, job: &Entry, scope: &Scope, query: &str) -> Option<BoxFuture<'static, Result<Value>>> {
+    let may = scope.agent.contains("tools", "Brain");
+    let vault = retrieval::own_notes(ctx, job, &scope.agent).filter(|_| may)?;
+    let (model, weights) = (recall::model(ctx.config), Weights::mine(ctx));
+    let (count, query) = (by_effort(job, [2, 5, 6, 10]), query.to_string());
+    Some(Box::pin(async move {
+        let found = tokio::task::spawn_blocking(move || {
+            let notes = retrieval::notes(&vault, &query);
+            json!(retrieval::rank(&notes, model.as_deref(), &query, weights, false, count))
+        });
+        found.await.map_err(|_| Error::new(500, "The notes could not be read."))
+    }))
+}
+
+/// The rest of `/search`, once the person's files have been read.
+fn searched(ctx: &Ctx, job: &mut Entry, result: Result<Value>) -> Result<Next> {
+    let found = result?;
+    let hits = found.as_array().map(Vec::as_slice).unwrap_or_default();
+    let scope = validate_job(ctx, job)?;
+    let (_, arg) = parse(job.text("prompt"), &scope.agent);
+    let mut docs = material(ctx, job, &scope.files)?;
+    docs.extend(lookup(ctx, job, &scope, &arg)?);
+    step(job, &format!("{} matching notes, tasks and meetings", hits.len()), "Brain");
+    let text = |hit: &Value, key: &str| hit[key].as_str().unwrap_or("").to_string();
+    docs.extend(hits.iter().map(|hit| format!("{} · {}\n{}", text(hit, "store"), text(hit, "title"), text(hit, "passage"))));
+    agent_tools::note_read(job, hits.iter().filter(|hit| hit["store"] == "note").map(|hit| text(hit, "id")).collect());
+    let result = answer(job, &scope, "search", &arg, docs.join("\n\n"))?;
+    finish(ctx, job, "completed", &result)?;
+    Ok(Next::Rest)
+}
+
 /// Text the job was started with: a linked item, attachments and a handed-off result.
 pub fn material(ctx: &Ctx, job: &mut Entry, files: &[Entry]) -> Result<Vec<String>> {
     let mut docs = Vec::new();
@@ -220,9 +259,13 @@ fn prepare(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     }
     let scope = validate_job(ctx, job)?;
     let (mut tool, mut arg) = parse(job.text("prompt"), &scope.agent);
+    let unseen = scope.files.iter().any(|f| !f.has("text") && f.text("type") == "Images");
+    if tool == "search" && !job.has("skill") && !unseen && let Some(read) = own_search(ctx, job, &scope, &arg) {
+        job.set("phase", "searching");
+        return Ok(Next::Spawn(read));
+    }
     let mut docs = material(ctx, job, &scope.files)?;
     let mut skill = String::new();
-    let unseen = scope.files.iter().any(|f| !f.has("text") && f.text("type") == "Images");
     if job.has("skill") {
         let spec = skills::resolve(ctx, job.text("skill"))?;
         let name = spec["name"].as_str().unwrap_or("");
@@ -299,7 +342,7 @@ fn answer(job: &mut Entry, scope: &Scope, tool: &str, arg: &str, material: Strin
         tool == "search",
         "Local tools found no matching knowledge. Use /help for available actions or select a configured chat model.",
     )?;
-    Ok("No matching approved knowledge.".into())
+    Ok(retrieval::NOT_FOUND.into())
 }
 
 /// Show a page, draft, file or memory for review, or save it at once under Just do it.

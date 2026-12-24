@@ -193,6 +193,7 @@ pub const RULES: &[Rule] = &[
     done("/api/notes/{id}/duplicate"),
     shown("/api/notes/{id}/export"),
     shown("/api/notes/{id}/mentions"),
+    shown("/api/notes/{id}/related"),
     done("/api/notes/{id}/link-mention"),
     done("/api/notes/{id}/pin"),
     done("/api/notes/{id}/folder"),

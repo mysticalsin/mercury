@@ -571,6 +571,13 @@ fn put_vectors(db: &Connection, model: &Model, row: i64, title: &str, body: &str
     Ok(parts)
 }
 
+/// A word without capitals and accents, as searches compare them.
+pub fn fold(word: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    use unicode_normalization::char::is_combining_mark;
+    word.nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).collect()
+}
+
 fn words(query: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for word in query.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {

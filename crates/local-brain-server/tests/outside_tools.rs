@@ -203,3 +203,59 @@ async fn a_server_added_under_mind_moves_into_the_one_list_and_no_agent_has_it_y
     assert!(started["signIn"]["url"].is_string(), "{started}");
     assert_eq!(listed().await.1["servers"].as_array().unwrap().len(), 1);
 }
+
+/// One fact stands in a note only and one in the Brain only. Ask, the search field and both search
+/// tools of an outside program find each of them.
+#[tokio::test]
+async fn a_fact_of_either_store_is_found_by_ask_the_search_field_and_outside_tools() {
+    let mac = Mac::start().await;
+    let fact = json!({"title": "Refunds", "text": "Refunds take 30 days.", "scope": "workspace"});
+    mac.store.edit(&mac.wid, OWNER, |ctx| crew_core::execute(ctx, "brain.add", fact)).unwrap();
+    let note = json!({"title": "Boat", "body": "The mooring fee is paid in April."});
+    let (status, made) = mac.window(Method::POST, "/api/notes", note).await;
+    assert!(status < 300, "{made}");
+    let (_, token) = mac.add(json!({"name": "Claude Code", "program": "claude-code", "brain": mac.wid})).await;
+    let asked = [("How long do refunds take?", "Refunds", "knowledge", "30 days"), ("mooring fee", "Boat", "note", "April")];
+    for (question, title, store, words) in asked {
+        let (status, answered) = mac.window(Method::POST, "/api/agent/ask", json!({"prompt": question})).await;
+        let cited = &answered["reply"]["citations"][0];
+        assert_eq!((status, cited["title"].as_str(), cited["kind"].as_str()), (200, Some(title), Some(store)), "{answered}");
+        assert!(cited["passage"].as_str().unwrap().contains(words), "{cited}");
+
+        let query = question.replace(' ', "+").replace('?', "");
+        let (_, found) = mac.window(Method::GET, &format!("/api/search?q={query}"), Value::Null).await;
+        let first = &found["results"][0];
+        assert_eq!((first["title"].as_str(), first["kind"].as_str()), (Some(title), Some(store)), "{found}");
+
+        for (tool, list) in [("search_notes", "results"), ("ask_mind", "citations")] {
+            let found = mac.call(&token, tool, json!({"query": question})).await;
+            let first = &found["structuredContent"][list][0];
+            assert_eq!((first["title"].as_str(), first["kind"].as_str()), (Some(title), Some(store)), "{found}");
+        }
+    }
+
+    let (_, answered) = mac.window(Method::POST, "/api/agent/ask", json!({"prompt": "Who is the Zanzibar account manager?"})).await;
+    assert_eq!(answered["reply"]["citations"], json!([]), "{answered}");
+    assert!(answered["reply"]["text"].as_str().unwrap().starts_with("I did not find this."), "{answered}");
+
+    // Beside a note: what else shares its words.
+    let harbour = json!({"title": "Harbour", "body": "The boat shed is by the harbour."});
+    mac.window(Method::POST, "/api/notes", harbour).await;
+    let id = made["note"]["id"].as_str().unwrap();
+    let (status, near) = mac.window(Method::GET, &format!("/api/notes/{id}/related"), Value::Null).await;
+    assert_eq!((status, near["related"][0]["title"].as_str()), (200, Some("Harbour")), "{near}");
+}
+
+#[tokio::test]
+async fn the_weights_a_person_sets_also_order_what_an_outside_tool_finds() {
+    let mac = Mac::start().await;
+    let fact = json!({"title": "Harbour rules", "text": "The mooring fee is set by the harbour.", "scope": "workspace"});
+    mac.store.edit(&mac.wid, OWNER, |ctx| crew_core::execute(ctx, "brain.add", fact)).unwrap();
+    mac.window(Method::POST, "/api/notes", json!({"title": "Shed", "body": "The mooring rope is in the shed."})).await;
+    let (_, token) = mac.add(json!({"name": "Claude Code", "program": "claude-code", "brain": mac.wid})).await;
+    let first = |found: Value| found["structuredContent"]["results"][0]["title"].clone();
+    assert_eq!(first(mac.call(&token, "search_notes", json!({"query": "mooring fee"})).await), "Harbour rules");
+    let off = json!({"group": "personal", "values": {"searchWords": 0}});
+    mac.store.edit(&mac.wid, OWNER, |ctx| crew_core::execute(ctx, "settings", off)).unwrap();
+    assert_eq!(first(mac.call(&token, "search_notes", json!({"query": "mooring fee"})).await), "Shed");
+}

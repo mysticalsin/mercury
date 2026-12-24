@@ -19,6 +19,7 @@ import {
 } from "../api/client";
 import { offered } from "../../place";
 import { listen, type Listening } from "../audio";
+import { locate, takeMark } from "../../mark";
 import { useKept } from "../kept";
 import { files, recorder, useRecorder } from "../recorder";
 import { count, plain } from "../words";
@@ -45,6 +46,22 @@ Decision: Keep the current meeting rooms until the second group has moved.
 Action: @alex will send the new plan by Friday.
 Action: @sam will book the movers.
 Risk: The network may not be ready for the first group.`;
+
+const show = (mark: HTMLElement | null) => mark?.scrollIntoView?.({ block: "nearest" });
+
+/** `text` with the cited passage, or the first of its lines that stands here, marked. */
+function Marked({ text, passage }: { text: string; passage: string }) {
+  const lines = passage.split("\n").map((line) => line.trim()).filter((line) => line.length > 3);
+  const at = passage ? [passage, ...lines].map((words) => locate(text, words)).find(Boolean) : null;
+  if (!at) return <>{text}</>;
+  return (
+    <>
+      {text.slice(0, at[0])}
+      <mark ref={show}>{text.slice(at[0], at[1])}</mark>
+      {text.slice(at[1])}
+    </>
+  );
+}
 
 function formatTimer(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -119,6 +136,15 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
   }, [saved]);
 
   const active = overview.meetings.find((m) => m.id === selectedId) ?? overview.meetings[0] ?? null;
+
+  // A citation that opened this meeting: its passage is marked wherever its lines stand.
+  const [cited, setCited] = useState<{ id: string; passage: string } | null>(null);
+  useEffect(() => {
+    const passage = active ? takeMark(active.id) : "";
+    if (active && passage) setCited({ id: active.id, passage });
+  }, [active?.id]);
+  const passage = cited?.id === active?.id ? (cited?.passage ?? "") : "";
+  const marked = (text: string) => <Marked text={text} passage={passage} />;
 
   const addWords = (words: string) =>
     setTranscript((prev) => `${prev}${prev && !prev.endsWith("\n") ? "\n" : ""}${words}\n`);
@@ -475,7 +501,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
               <span style={{ fontSize: 12, fontWeight: 600, color: "var(--ink-secondary)" }}>
                 Summary
               </span>
-              <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55 }}>{active.summary}</p>
+              <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55 }}>{marked(active.summary)}</p>
             </div>
 
             {active.attendees.length > 0 ? (
@@ -495,7 +521,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 ) : (
                   <ul className="item-list">
                     {active.decisions.map((d, i) => (
-                      <li key={i} className="item-row" style={{ fontSize: 12.5 }}>{d}</li>
+                      <li key={i} className="item-row" style={{ fontSize: 12.5 }}>{marked(d)}</li>
                     ))}
                   </ul>
                 )}
@@ -509,7 +535,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                   <ul className="item-list">
                     {active.actionItems.map((a, i) => (
                       <li key={i} className="item-row" style={{ fontSize: 12.5, flexDirection: "column", gap: 5 }}>
-                        <span>{a.text}</span>
+                        <span>{marked(a.text)}</span>
                         <div style={{ display: "flex", gap: 6 }}>
                           {a.owner ? <span className="chip pousse">@{a.owner}</span> : null}
                           {a.due ? <span className="chip">due {a.due}</span> : null}
@@ -528,7 +554,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 </span>
                 <ul className="item-list">
                   {active.risks.map((r, i) => (
-                    <li key={i} className="item-row" style={{ fontSize: 12.5 }}>{r}</li>
+                    <li key={i} className="item-row" style={{ fontSize: 12.5 }}>{marked(r)}</li>
                   ))}
                 </ul>
               </div>
@@ -566,7 +592,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 </button>
               </div>
               {showTranscript ? (
-                <pre className="code-block" style={{ maxHeight: 220 }}>{active.transcript}</pre>
+                <pre className="code-block" style={{ maxHeight: 220 }}>{marked(active.transcript)}</pre>
               ) : null}
             </div>
           </div>

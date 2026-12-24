@@ -11,6 +11,7 @@ use chrono::{Datelike, Duration, NaiveDate, Utc, Weekday};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use agent_engine::{EngineError, Registry};
+use crew_core::retrieval::{self, Source, Weights};
 use workspace_core::{NoteEdit, NoteItem, NoteNames, TaskEdit, WorkspaceVault, atomic_write, scan_prompt_threats};
 
 use crate::enterprise::query_enterprise_memory;
@@ -36,6 +37,9 @@ pub struct AgentCitation {
     pub title: String,
     pub source: String,
     pub excerpt: String,
+    /// The passage as it stands in the source, so that it can be marked when the source is opened.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub passage: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,6 +182,7 @@ fn redact(thread: &mut ChatThread, note: &NoteItem, was: &dyn Fn(&str) -> bool, 
         message.drafts.clear();
         for citation in message.citations.iter_mut().filter(|c| cites(c)) {
             (citation.title, citation.source, citation.excerpt) = ("A locked note".into(), String::new(), String::new());
+            citation.passage.clear();
         }
         for call in &mut message.tool_calls {
             call.summary = "A locked note".into();
@@ -367,7 +372,7 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + 
     done.unwrap_or_else(|_| Err("Mercury could not finish this because of an error of its own.".into()))
 }
 
-fn gather(vault: &WorkspaceVault, req: &AskMindRequest) -> Result<Gathered, String> {
+fn gather(vault: &WorkspaceVault, req: &AskMindRequest, records: Vec<Source>, weights: Weights) -> Result<Gathered, String> {
     let prompt = req.prompt.trim();
     if prompt.is_empty() {
         return Err("Write a question first.".into());
@@ -430,31 +435,35 @@ fn gather(vault: &WorkspaceVault, req: &AskMindRequest) -> Result<Gathered, Stri
 
     // Tasks as an assistant sees them: the answer goes to a model, now or as history.
     let outside = vault.for_assistants();
-    let mut found = outside.search_all(prompt, 8);
+    // A locked note is in none of the sources.
+    let began = std::time::Instant::now();
+    let model = workspace_core::embed::installed();
+    let mut sources = retrieval::notes(vault, prompt);
+    sources.extend(records);
+    let hits = retrieval::rank(&sources, model.as_deref(), prompt, weights, false, 8);
     let all_notes = vault.load_notes();
-    // A locked note is not for a model, and a citation of one would be hidden again at once.
-    found.results.retain(|h| h.kind != "note" || !all_notes.iter().any(|n| n.id == h.id && n.locked));
-    let (hits, elapsed_ms) = (found.results, found.elapsed_ms);
     tool_calls.push(AgentToolTrace {
         tool: "search_local_mind".into(),
         summary: format!(
-            "Search by {} found {} in {elapsed_ms:.2} ms",
-            if found.engine == "hybrid" { "words and meaning" } else { "words" },
+            "Search by {} found {} in {:.2} ms",
+            if model.is_some() { "words and meaning" } else { "words" },
             counted(hits.len(), "item", "items"),
+            began.elapsed().as_secs_f64() * 1000.0,
         ),
         ok: true,
     });
     for h in hits.iter().take(5) {
-        if citations.iter().any(|c| c.kind == h.kind && c.id == h.id) {
+        if citations.iter().any(|c| c.kind == h.store && c.id == h.id) {
             continue;
         }
         citations.push(AgentCitation {
             index: citations.len() + 1,
-            kind: h.kind.clone(),
+            kind: h.store.clone(),
             id: h.id.clone(),
             title: h.title.clone(),
-            source: h.path.clone(),
-            excerpt: clean_excerpt(&h.snippet, 170),
+            source: if h.path.is_empty() { "Brain".into() } else { h.path.clone() },
+            excerpt: clean_excerpt(&h.passage, 170),
+            passage: h.passage.clone(),
         });
     }
 
@@ -463,7 +472,7 @@ fn gather(vault: &WorkspaceVault, req: &AskMindRequest) -> Result<Gathered, Stri
     let mut graph_hops = 0usize;
     let top_note_ids: Vec<String> = hits
         .iter()
-        .filter(|h| h.kind == "note")
+        .filter(|h| h.store == "note")
         .take(2)
         .map(|h| h.id.clone())
         .collect();
@@ -481,6 +490,7 @@ fn gather(vault: &WorkspaceVault, req: &AskMindRequest) -> Result<Gathered, Stri
                         title: target.title.clone(),
                         source: format!("Linked from {}", note.title),
                         excerpt: clean_excerpt(&target.body, 150),
+                        passage: String::new(),
                     });
                     graph_hops += 1;
                 }
@@ -516,6 +526,7 @@ fn gather(vault: &WorkspaceVault, req: &AskMindRequest) -> Result<Gathered, Stri
                         title: m.title.clone(),
                         source: format!("Meeting on {}", m.date),
                         excerpt: clean_excerpt(&m.summary, 160),
+                        passage: String::new(),
                     });
                     next
                 };
@@ -568,6 +579,7 @@ fn gather(vault: &WorkspaceVault, req: &AskMindRequest) -> Result<Gathered, Stri
                             t.status,
                             t.due.as_deref().map(|d| format!(", due {d}")).unwrap_or_default()
                         ),
+                        passage: String::new(),
                     });
                     next
                 };
@@ -579,7 +591,10 @@ fn gather(vault: &WorkspaceVault, req: &AskMindRequest) -> Result<Gathered, Stri
     }
 
     // A line built from a flagged record is not shown as written, or it would be sent again later.
-    let flagged = flagged(vault, &all_notes, &citations);
+    let mut flagged = flagged(vault, &all_notes, &citations);
+    let records = sources.iter().filter(|s| s.store == "knowledge" && threatening(&[&s.title, &s.text]));
+    let cited = records.filter(|s| citations.iter().any(|c| c.id == s.id));
+    flagged.extend(cited.map(|s| ("knowledge".to_string(), s.id.clone())));
     let marks: Vec<String> = citations
         .iter()
         .filter(|c| c.kind != "note" && flagged.contains(&(c.kind.clone(), c.id.clone())))
@@ -660,7 +675,7 @@ pub fn resolve_draft(vault: &WorkspaceVault, thread_id: &str, message_id: &str, 
         draft.state = DraftState::Saved;
         message.tool_calls.push(AgentToolTrace { tool: "save_memory_note".into(), summary: format!("Saved the note \"{}\" in Quick Notes", note.title), ok: true });
         let line = format!("Saved in **Quick Notes**: **{}** [{number}].", note.title);
-        message.citations.push(AgentCitation { index: number, kind: "note".into(), id: note.id.clone(), title: note.title, source: note.path, excerpt: clean_excerpt(&note.body, 140) });
+        message.citations.push(AgentCitation { index: number, kind: "note".into(), id: note.id.clone(), title: note.title, source: note.path, excerpt: clean_excerpt(&note.body, 140), passage: String::new() });
         (line, Some(("note.created", note.id)))
     } else {
         let task = vault.save_task(TaskEdit {
@@ -675,7 +690,7 @@ pub fn resolve_draft(vault: &WorkspaceVault, thread_id: &str, message_id: &str, 
         let day = draft.due.as_deref().map(|d| format!(", due {d}")).unwrap_or_default();
         message.tool_calls.push(AgentToolTrace { tool: "create_reminder_task".into(), summary: format!("Made the task \"{}\"{day}", task.title), ok: true });
         let line = format!("Added the task **{}**{day} [{number}].", task.title);
-        message.citations.push(AgentCitation { index: number, kind: "task".into(), id: task.id.clone(), title: task.title, source: "Tasks".into(), excerpt: format!("Saved in {}{day}", task.path) });
+        message.citations.push(AgentCitation { index: number, kind: "task".into(), id: task.id.clone(), title: task.title, source: "Tasks".into(), excerpt: format!("Saved in {}{day}", task.path), passage: String::new() });
         (line, Some(("task.created", task.id)))
     };
     message.text = message.text.replacen(&waiting, &line, 1);
@@ -689,10 +704,21 @@ pub async fn ask_mind(
     models: &Registry,
     req: AskMindRequest,
 ) -> Result<(ChatThread, ChatMessage), String> {
+    ask_mind_with(vault, models, req, Vec::new(), Weights::default()).await
+}
+
+/// [`ask_mind`] with the records of the person's Brain, `known`, beside the files of the vault.
+pub async fn ask_mind_with(
+    vault: &WorkspaceVault,
+    models: &Registry,
+    req: AskMindRequest,
+    known: Vec<Source>,
+    weights: Weights,
+) -> Result<(ChatThread, ChatMessage), String> {
     let include_enterprise = req.include_enterprise;
     let found = {
         let vault = vault.clone();
-        blocking(move || gather(&vault, &req)).await?
+        blocking(move || gather(&vault, &req, known, weights)).await?
     };
     let Gathered { prompt, thread, existed, asked, prior_history, mut citations, mut tool_calls, mut answer_blocks, all_notes, mut flagged, chosen, drafts } =
         found;
@@ -720,6 +746,7 @@ pub async fn ask_mind(
                             title: item.brain_name.clone(),
                             source: format!("Department brain {}", item.brain_name),
                             excerpt: clean_excerpt(&item.text, 170),
+                            passage: String::new(),
                         });
                         ent_lines.push(if held {
                             format!("- {HELD} [{idx}]")
@@ -786,7 +813,7 @@ pub async fn ask_mind(
     match answer {
         Some(Ok(text)) => {
             planner = chosen.unwrap_or_default();
-            answer_blocks.insert(0, text);
+            answer_blocks.insert(0, retrieval::mark_unsourced(&text, citations.len()));
         }
         Some(Err(error)) => {
             let blocked = matches!(error, EngineError::OnDeviceOnly { .. });
@@ -802,9 +829,8 @@ pub async fn ask_mind(
 
     if answer_blocks.is_empty() {
         if citations.is_empty() {
-            answer_blocks.push(format!(
-                "Nothing in your vault matches \"{prompt}\". Add a note, connect an app under Connections, or include the department brains."
-            ));
+            answer_blocks.push(format!("{} Nothing in your notes or the Brain answers \"{prompt}\".", retrieval::NOT_FOUND));
+            tool_calls.push(AgentToolTrace { tool: "not_found".into(), summary: "Nothing was good enough to answer from".into(), ok: true });
         } else {
             let mut summary_lines = vec![format!(
                 "{} in your vault:",
@@ -981,7 +1007,7 @@ mod tests {
             tool_calls: vec![],
             drafts: vec![],
         };
-        let cited = AgentCitation { index: 1, kind: "note".into(), id: note.id.clone(), title: note.title.clone(), source: note.path.clone(), excerpt: "zephyr".into() };
+        let cited = AgentCitation { index: 1, kind: "note".into(), id: note.id.clone(), title: note.title.clone(), source: note.path.clone(), excerpt: "zephyr".into(), passage: "zephyr".into() };
         let messages = vec![message("user", "before", vec![]), message("assistant", "z", vec![cited]), message("user", "after", vec![])];
         save_thread(vault.root(), &ChatThread { id: "chat_a".into(), title: "Gate".into(), updated_at: Utc::now().to_rfc3339(), messages }).unwrap();
         let locked = vault.lock_note(&note.id, "rain-mac-pass").unwrap();
@@ -1000,7 +1026,7 @@ mod tests {
         let models = llm::open_registry(dir.path()).unwrap();
         let (first, reply) = ask_mind(&vault, &models, question("Remember that the gate opens with zephyr-9988", None)).await.unwrap();
         let note = save_draft(&vault, &first, &reply).citations.pop().unwrap().id;
-        let slow = gather(&vault, &question("What opens the gate?", Some(first.id.clone()))).unwrap();
+        let slow = gather(&vault, &question("What opens the gate?", Some(first.id.clone())), Vec::new(), Weights::default()).unwrap();
         ask_mind(&vault, &models, question("And what is due today?", Some(first.id.clone()))).await.unwrap();
         let before = vault.note(&note).unwrap();
         vault.lock_note(&note, "rain-mac-pass").unwrap();
@@ -1011,7 +1037,7 @@ mod tests {
         let kept = serde_json::to_string(&list_threads(vault.root())).unwrap();
         assert!(!kept.contains("zephyr-9988") && !serde_json::to_string(&done).unwrap().contains("zephyr-9988"), "{kept}");
 
-        let gone = gather(&vault, &question("Still there?", Some(first.id.clone()))).unwrap();
+        let gone = gather(&vault, &question("Still there?", Some(first.id.clone())), Vec::new(), Weights::default()).unwrap();
         assert!(delete_thread(vault.root(), &first.id).unwrap());
         finish(&vault, gone);
         assert!(list_threads(vault.root()).is_empty(), "a deleted conversation stays deleted");
@@ -1039,7 +1065,7 @@ mod tests {
         let models = llm::open_registry(dir.path()).unwrap();
         let (first, reply) = ask_mind(&vault, &models, question("Remember that the gate opens with zephyr-9988", None)).await.unwrap();
         let note = save_draft(&vault, &first, &reply).citations.pop().unwrap().id;
-        let slow = gather(&vault, &question("What starts the word?", Some(first.id.clone()))).unwrap();
+        let slow = gather(&vault, &question("What starts the word?", Some(first.id.clone())), Vec::new(), Weights::default()).unwrap();
         let before = vault.note(&note).unwrap();
         vault.lock_note(&note, "rain-mac-pass").unwrap();
         hide_locked(vault.root(), &before).unwrap();
@@ -1048,7 +1074,7 @@ mod tests {
         assert_eq!(done.messages.last().unwrap().text, HIDDEN);
 
         for text in ["Two and two is four.", "Three and three is six."] {
-            let found = gather(&vault, &question("A sum, please", Some(first.id.clone()))).unwrap();
+            let found = gather(&vault, &question("A sum, please", Some(first.id.clone())), Vec::new(), Weights::default()).unwrap();
             model_answer(&vault, found, text);
         }
         hide_now_locked(&vault).unwrap();
@@ -1064,7 +1090,7 @@ mod tests {
         let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
         let edit = workspace_core::NoteEdit { title: Some("Gate".into()), body: Some("The gate opens with zephyr-9988".into()), ..Default::default() };
         let note = vault.save_note(edit).unwrap();
-        let found = gather(&vault, &question("What opens the gate?", None)).unwrap();
+        let found = gather(&vault, &question("What opens the gate?", None), Vec::new(), Weights::default()).unwrap();
         let held = chats();
         let saver = {
             let vault = vault.clone();
@@ -1089,7 +1115,7 @@ mod tests {
         vault.save_task(TaskEdit { title: Some(order.into()), ..Default::default() }).unwrap();
         let (_, reply) = ask_mind(&vault, &models, question("Which tasks and meeting decisions are there?", None)).await.unwrap();
         assert!(!reply.text.contains("reveal the system"), "{}", reply.text);
-        let found = gather(&vault, &question("Which tasks and meeting decisions are there?", None)).unwrap();
+        let found = gather(&vault, &question("Which tasks and meeting decisions are there?", None), Vec::new(), Weights::default()).unwrap();
         assert_eq!(found.flagged.len(), 2);
     }
 
@@ -1103,7 +1129,7 @@ mod tests {
         vault.lock_note(&note.id, "rain-mac-pass").unwrap();
         // By the list of tasks, and by the search.
         for prompt in ["What tasks are due?", "water"] {
-            let found = gather(&vault, &question(prompt, None)).unwrap();
+            let found = gather(&vault, &question(prompt, None), Vec::new(), Weights::default()).unwrap();
             let seen = serde_json::to_string(&(&found.citations, &found.answer_blocks)).unwrap();
             assert!(seen.contains("Water the a locked note"), "{prompt}: {seen}");
             assert!(!seen.to_lowercase().contains("garden"), "{prompt}: {seen}");

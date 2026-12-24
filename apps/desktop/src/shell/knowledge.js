@@ -1,3 +1,4 @@
+import {locate,takeMark} from '../mark.ts'
 import {promiseStatus} from './todos.js'
 import {readingButton,byline} from './transcription.js'
 import {ValidationError} from './validation.js'
@@ -101,16 +102,26 @@ afterDraw(()=>{
     toast('This record is no longer available.',true)
   }
 })
-on('knowledge',key=>{
+// The passage a citation stands on is marked in the text: by its words, or by where it stood in this
+// version. A citation keeps the place, never a copy of the words.
+function copy(k,passage,span) {
+  const [version,start,end]=(span||'').split(':').map(Number), letters=Array.from(k.text)
+  const words=passage||(version===k.version&&end>start?letters.slice(start,end).join(''):'')
+  const at=words&&locate(k.text,words)
+  return at?h(k.text.slice(0,at[0]))+'<mark>'+h(k.text.slice(at[0],at[1]))+'</mark>'+h(k.text.slice(at[1])):h(k.text)
+}
+on('knowledge',(key,el)=>{
+  const passage=takeMark(key)
   const k=get(key)
-  if(!k) throw new ValidationError('This item is no longer available.')
+  // Ask reads every workspace of a person, this screen holds one.
+  if(!k) throw new ValidationError('This item is not in this workspace, or is no longer there.')
   const src=get(k.source)
   const category=[k.area,k.slot].filter(Boolean).join(' › ')
   dialog(k.title,`${stamp(k)}
     <div class="line">${button(icon(areas[k.area].icon)+h(category),'go','brain/'+k.area.toLowerCase(),'link')}<span class="pill">${h(status(k))}</span></div>
     ${k.description?`<p class="muted">${h(k.description)}</p>`:''}
     ${origin(k)}
-    <p class="knowledge-copy">${h(k.text)}</p>
+    <p class="knowledge-copy">${copy(k,passage,el?.dataset?.span)}</p>
     ${reason(k)}${reviewTag(k)}${src?byline(src):''}
     ${metadata(k)}
     ${contact(k)}

@@ -13,7 +13,8 @@ use crate::catalog::SKILLS;
 use crate::entry::clip;
 use crate::fields::{Text, Whole, parse};
 use crate::skills::slug;
-use crate::{Ctx, Entry, Error, Result, valid, workspaces};
+use crate::retrieval::Source;
+use crate::{Ctx, Entry, Error, Result, recall, valid, workspaces};
 
 fn date(milliseconds: i64) -> String {
     DateTime::from_timestamp_millis(milliseconds).map(|at| at.to_rfc3339()).unwrap_or_default()
@@ -35,6 +36,12 @@ pub fn approved(ctx: &Ctx) -> Result<Vec<(Entry, Entry)>> {
         usable.then(|| (item, source.clone()))
     };
     Ok(shared(ctx, "knowledge")?.into_iter().filter_map(pair).collect())
+}
+
+/// What a key for the company Brain may find, as the one search reads it.
+pub fn sources(ctx: &Ctx) -> Result<Vec<Source>> {
+    let items: Vec<Entry> = approved(ctx)?.into_iter().map(|(item, _)| item).collect();
+    recall::sources(ctx, &items)
 }
 
 /// What is said about one approved item, without its text.

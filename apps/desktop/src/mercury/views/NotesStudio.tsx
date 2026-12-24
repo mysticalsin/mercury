@@ -42,6 +42,7 @@ import { SmartFolderModal } from "../components/SmartFolderModal";
 import { TemplatesModal } from "../components/TemplatesModal";
 import { TrashModal } from "../components/TrashModal";
 import { VersionsModal } from "../components/VersionsModal";
+import { locate, markNext, takeMark } from "../../mark";
 import { linked, matches, type InText } from "../smart";
 import { preview as previewText } from "../words";
 import { EnterprisePushModal } from "./EnterprisePushModal";
@@ -558,6 +559,43 @@ export function NotesStudio({
   useEffect(() => {
     if (selectedNoteId) setIsNew(false);
   }, [selectedNoteId]);
+
+  // A citation that opened this note: its passage is selected where it stands now.
+  const text = useRef<HTMLTextAreaElement>(null);
+  const [passage, setPassage] = useState("");
+  useEffect(() => {
+    const next = selectedNoteId ? takeMark(selectedNoteId) : "";
+    if (!next) return;
+    setPassage(next);
+    setViewMode("edit");
+  }, [selectedNoteId]);
+  useEffect(() => {
+    const box = text.current;
+    if (!passage || !box || active?.id !== selectedNoteId) return;
+    const at = locate(box.value, passage);
+    if (at) {
+      box.focus();
+      box.setSelectionRange(at[0], at[1]);
+      const line = box.value.slice(0, at[0]).split("\n").length - 1;
+      box.scrollTop = Math.max(0, line - 2) * (Number.parseFloat(getComputedStyle(box).lineHeight) || 20);
+    }
+    setPassage("");
+  }, [passage, body, active?.id]);
+
+  // What else shares words with the open note, shown beside its links.
+  const [related, setRelated] = useState<{ kind: string; id: string; title: string; passage: string }[]>([]);
+  useEffect(() => {
+    setRelated([]);
+    if (!showMentions || !active || isNew || isLockedView) return;
+    let here = true;
+    void client
+      .related(active.id)
+      .then((found) => here && setRelated(found.related ?? []))
+      .catch(() => {});
+    return () => {
+      here = false;
+    };
+  }, [showMentions, active?.id, active?.updated, isNew, isLockedView]);
 
   /** Keeps an opened locked note in step with a change the person made to its file. */
   const reopen = (id: string, note: Partial<NoteItem>) =>
@@ -1452,6 +1490,7 @@ export function NotesStudio({
             <div className={`apple-editor-body${viewMode === "split" ? " split" : ""}`}>
               {viewMode !== "preview" ? (
                 <textarea
+                  ref={text}
                   className="note-sheet-textarea"
                   value={body}
                   onChange={(e) => edit({ body: e.target.value })}
@@ -1511,6 +1550,27 @@ export function NotesStudio({
                     </button>
                   </div>
                 ))}
+                {related.length > 0 ? <span style={{ fontSize: 12, fontWeight: 600 }}>Related ({related.length})</span> : null}
+                {related.map((r) =>
+                  r.kind === "note" ? (
+                    <button
+                      key={r.id}
+                      type="button"
+                      className="btn ghost sm ellipsis-btn"
+                      onClick={() => {
+                        markNext(r.id, r.passage);
+                        setIsNew(false);
+                        onSelectNote(r.id);
+                      }}
+                    >
+                      {r.title}: {r.passage.slice(0, 72)}
+                    </button>
+                  ) : (
+                    <span key={r.id} style={{ fontSize: 12 }}>
+                      <strong>{r.title}</strong>: {r.passage.slice(0, 72)}
+                    </span>
+                  ),
+                )}
               </div>
             ) : null}
 
