@@ -42,6 +42,7 @@ mod outside_tools;
 mod processes;
 mod queueing;
 mod races;
+mod records;
 mod retrieval;
 mod runs;
 mod sign_in;

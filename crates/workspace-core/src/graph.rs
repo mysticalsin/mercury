@@ -7,11 +7,14 @@ use aho_corasick::{AhoCorasick, MatchKind};
 use serde::{Deserialize, Serialize};
 
 use crate::format::{NoteItem, OrbItem, SkillItem, TaskItem};
+use crate::hindsight::{HindsightGraphEdge, HindsightGraphNode, HindsightGraphPayload};
 use crate::links::find_unlinked_mentions;
 use crate::names::NoteNames;
 
 /// A drawing with more nodes than this cannot be read. The best connected ones are kept.
 const MOST_NODES: usize = 300;
+/// Records added to the mind graph beside its own dots.
+const MOST_RECORDS: usize = 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphNode {
@@ -434,6 +437,52 @@ pub fn build_knowledge_graph(
     }
 }
 
+/// Draws the people, companies and projects of the records into the mind graph: one dot each, in the
+/// middle of the notes and meetings that say something about them. `records` are id, name, kind and
+/// the ids of those notes and meetings.
+pub fn add_records(payload: &mut HindsightGraphPayload, records: &[(String, String, String, Vec<String>)]) {
+    for (id, name, kind, sources) in records.iter().take(MOST_RECORDS) {
+        let dots: Vec<&HindsightGraphNode> = payload.nodes.iter().filter(|n| sources.contains(&n.source_id)).collect();
+        // One with no note or meeting in the drawing would float alone.
+        if dots.is_empty() {
+            continue;
+        }
+        let count = dots.len() as f32;
+        let at = |of: fn(&HindsightGraphNode) -> f32| dots.iter().map(|n| of(n)).sum::<f32>() / count;
+        let mut node = dots[0].clone();
+        let (fx, fy) = (at(|n| n.fx), at(|n| n.fy));
+        let ends: Vec<String> = dots.iter().map(|n| n.id.clone()).collect();
+        node.id = format!("record:{id}");
+        node.source_id = id.clone();
+        node.source_kind = "record".into();
+        node.fact_type = "world".into();
+        node.entity_type = Some(match kind.as_str() {
+            "company" => "Account",
+            "project" => "Project",
+            _ => "Person",
+        }.into());
+        node.label = name.clone();
+        node.snippet = format!("In {} of your notes and meetings.", ends.len());
+        node.path = None;
+        node.entities = vec![name.clone()];
+        node.tags = Vec::new();
+        node.degree = ends.len();
+        node.proof_count = ends.len();
+        (node.fx, node.fy) = (fx + 24.0, fy - 24.0);
+        for to in ends {
+            payload.edges.push(HindsightGraphEdge {
+                from: node.id.clone(),
+                to,
+                link_type: "entity".into(),
+                weight: 1.0,
+                entity_name: Some(name.clone()),
+                label: Some(name.clone()),
+            });
+        }
+        payload.nodes.push(node);
+    }
+}
+
 /// How connected the notes are and how many tasks are done. Nothing here is a fixed number.
 pub fn compute_brain_health(notes: &[NoteItem], tasks: &[TaskItem], orbs: &[OrbItem], unlinked: &[MentionRecord]) -> BrainHealth {
     let mut linked: HashSet<&str> = HashSet::new();
@@ -492,6 +541,25 @@ pub fn compute_brain_health(notes: &[NoteItem], tasks: &[TaskItem], orbs: &[OrbI
 mod tests {
     use super::*;
     use crate::vault::tests::{note, task};
+
+    #[test]
+    fn a_record_is_drawn_beside_the_notes_that_speak_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = crate::WorkspaceVault::open_or_init(dir.path(), "Graph").unwrap();
+        let edit = crate::NoteEdit { title: Some("Call".into()), body: Some("Acme".into()), ..Default::default() };
+        let made = vault.save_note(edit).unwrap();
+        let mut graph = vault.hindsight_graph();
+        let before = graph.nodes.len();
+        let records = [
+            ("r1".to_string(), "Acme".to_string(), "company".to_string(), vec![made.id.clone()]),
+            ("r2".to_string(), "Nobody".to_string(), "person".to_string(), vec!["gone".to_string()]),
+        ];
+        add_records(&mut graph, &records);
+        assert_eq!(graph.nodes.len(), before + 1);
+        let drawn = graph.nodes.last().unwrap();
+        assert_eq!((drawn.label.as_str(), drawn.source_kind.as_str()), ("Acme", "record"));
+        assert!(graph.edges.iter().any(|edge| edge.from == drawn.id));
+    }
 
     #[test]
     fn a_locked_note_does_not_lower_the_score() {

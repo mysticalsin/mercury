@@ -385,6 +385,7 @@ impl<'a> Locks<'a> {
 /// Call after a note was locked or unlocked. Records which runs read a locked note, ends those still
 /// active so that their saved conversation is dropped, and removes exports that may quote the note.
 pub fn note_locks_changed(store: &Store) -> Result<()> {
+    crate::records::forget_closed(store)?;
     let locks = Locks::new(&store.config);
     let owners = store.read(|db| {
         let sql = "SELECT DISTINCT owner FROM entries WHERE kind='job' AND json_extract(data,'$.notes') IS NOT NULL";

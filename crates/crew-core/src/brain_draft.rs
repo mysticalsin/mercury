@@ -49,7 +49,7 @@ struct Draft {
 }
 
 /// The lead's main chat, when a model answers there.
-fn assistant(ctx: &Ctx) -> Result<(Entry, Entry)> {
+pub(crate) fn assistant(ctx: &Ctx) -> Result<(Entry, Entry)> {
     let lead = agents::lead(ctx)?;
     let thread = ctx.all("thread")?.into_iter().find(|t| {
         t.text("type") == "main" && t.text("target") == lead.id && t.owner == ctx.actor
@@ -70,7 +70,13 @@ fn sources(ctx: &Ctx, agent: &Entry, area: &str) -> Result<Vec<Entry>> {
             found.push(item);
         }
     }
-    found.sort_by_key(|item| std::cmp::Reverse(item.updated));
+    // What is filed elsewhere and says something about this area.
+    for item in crate::records::material(ctx, agent, area)? {
+        if !found.iter().any(|known| known.id == item.id) {
+            found.push(item);
+        }
+    }
+    found.sort_by_key(|item| std::cmp::Reverse((item.text("area") == area, item.updated)));
     found.truncate(SOURCES);
     Ok(found)
 }

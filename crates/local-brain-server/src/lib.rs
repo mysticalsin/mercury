@@ -145,6 +145,15 @@ impl AppState {
         theirs.unwrap_or_else(|| (vault.map(|vault| retrieval::notes(vault, query)).unwrap_or_default(), Weights::default()))
     }
 
+    /// Adds the person's people, companies and projects to the mind graph.
+    pub(crate) fn draw_records(&self, graph: &mut workspace_core::HindsightGraphPayload) {
+        let Some((store, person)) = self.person.get() else { return };
+        match crew_core::records::drawn(store, person) {
+            Ok(records) => workspace_core::add_records(graph, &records),
+            Err(why) => tracing::warn!("records in the graph: {why}"),
+        }
+    }
+
     pub(crate) fn note_locks_changed(&self) -> Result<(), String> {
         self.note_locks.get().map_or(Ok(()), |tell| tell())
     }

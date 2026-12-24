@@ -65,19 +65,26 @@ function status(){
   }
   if(reading())return 'Noting what your pages say. You can carry on while I work.'
   if(site?.status==='failed'&&!facts().length)return `I could not read your website. ${site.error||''}`
+  // Lines drawn from the Brain are neither the website's words nor typed here.
+  const drawn=facts().some(f=>f.by==='claim')
+  const fromBrain='Lines marked From your Brain were taken from what you saved there. Agents are told one only after you keep it.'
   if(profile?.status==='done'){
-    const by=profile.how==='model'?`Written by ${profile.model} from your pages. Correct anything that is wrong.`:
+    const read=facts().some(f=>f.by==='page'||f.by==='model')||!drawn
+    const by=!read?'':profile.how==='model'?`Written by ${profile.model} from your pages. Correct anything that is wrong.`:
       facts().some(f=>f.by==='model')?'Some lines were written earlier by a model. The rest stand word for word on your pages.':
       profile.model==='Local tools'?'No AI model is chosen, so this is only what stands word for word on your pages.':
       'This is only what stands word for word on your pages.'
-    return profile.error?`${profile.error} ${facts().length?by:''}`:by
+    const said=[by,drawn?fromBrain:''].filter(Boolean).join(' ')
+    return profile.error?`${profile.error} ${facts().length?said:''}`:said
   }
   if(['reading','stopped'].includes(profile?.status))return 'The last reading did not finish. Press Read again.'
+  if(drawn)return fromBrain
   return facts().length?'These are your own words.':
     'I have not read your website, so I have nothing from it yet. You can add facts yourself.'
 }
 function source(page,linked){
   if(!page)return ''
+  if(page.startsWith('brain:'))return linked?button('From your Brain','knowledge',page.slice(6),'link'):'<span>From your Brain</span>'
   const short=page.replace(/^https?:\/\//,'').replace(/\/$/,'')
   return linked?button(h(short),'open-web',page,'link'):`<span>${h(short)}</span>`
 }
@@ -87,7 +94,8 @@ function row(fact,linked){
   if(editing===fact.id)return `<li>
     <input data-company-edit data-focus="company-edit" aria-label="Corrected ${h(labels[fact.field])}" maxlength="300" value="${h(draft)}">
     <div>${button('Save','company-save',fact.id,'btn')}${button('Cancel','company-cancel','','quiet')}</div></li>`
-  const left=fact.aside?'Its page is set aside, so agents are not told this. Correct it to keep it in your words.':
+  const gone=fact.by==='claim'?'What it was taken from no longer says this to everyone here':'Its page is set aside'
+  const left=fact.aside?gone+', so agents are not told this. Correct it to keep it in your words.':
     !unkept(fact)?'':'Not told to agents yet.'+(fact.asked?' You changed or removed a line from this page before.':'')
   return `<li ${unkept(fact)&&!fact.asked?`data-new="${h(fact.id)}"`:''}>
     <span class="first-fact"><small>${h(labels[fact.field]||fact.field)}</small>${h(fact.text)}<small>${own}</small>

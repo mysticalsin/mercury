@@ -205,7 +205,7 @@ fn words_of(query: &str, common_too: bool) -> Vec<Term> {
 }
 
 /// One letter added, left out, changed or swapped with the next.
-fn close(a: &str, b: &str) -> bool {
+pub(crate) fn close(a: &str, b: &str) -> bool {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     let (x, y) = (&a[same..], &b[same..]);
@@ -226,7 +226,7 @@ fn names(heading: &HashSet<String>, term: &Term, typing: bool) -> bool {
 }
 
 /// Sentences and lines of a text, as byte ranges.
-fn pieces(text: &str) -> Vec<(usize, usize)> {
+pub(crate) fn pieces(text: &str) -> Vec<(usize, usize)> {
     let (mut out, mut start) = (Vec::new(), 0);
     let mut chars = text.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
@@ -398,7 +398,7 @@ pub fn rank(sources: &[Source], model: Option<&Model>, query: &str, weights: Wei
     hits.collect()
 }
 
-fn millis(date: &str) -> i64 {
+pub(crate) fn millis(date: &str) -> i64 {
     chrono::DateTime::parse_from_rfc3339(date)
         .map(|at| at.timestamp_millis())
         .or_else(|_| {

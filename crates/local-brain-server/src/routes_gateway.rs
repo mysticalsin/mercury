@@ -426,7 +426,13 @@ async fn firewall_preview(Json(text): Json<Preview>) -> Json<Value> {
 // ---- What the vault says about itself ----
 
 async fn hindsight_graph(State(app): App) -> Answer {
-    app.work(|v| Ok(Json(json!(v.hindsight_graph())))).await
+    let state = app.clone();
+    app.work(move |v| {
+        let mut graph = v.hindsight_graph();
+        state.draw_records(&mut graph);
+        Ok(Json(json!(graph)))
+    })
+    .await
 }
 
 async fn hindsight_reflect(State(app): App) -> Answer {
