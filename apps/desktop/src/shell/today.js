@@ -78,6 +78,9 @@ const habits=({on:learning})=>`<section class="brain-slot"><h3>Learning</h3>
     'Mercury learns nothing about what you open. A line you set aside is still kept until Clear history, so that it stays off the first things.'}</p>
   <div class="flex wrap">${button(learning?'Stop learning':'Start learning','today-learning',learning?'':'on','btn')}
     ${button('Clear history','today-clear','','quiet')}</div></section>`
+// Two sources that disagree. Which one is right is chosen where all such pairs stand.
+const two=pair=>row(pair.map(line=>`<span>${h(line.text)}</span>${from(line)}`).join(''),
+  button('Choose','go','brain/records','btn',`aria-label="${h('Choose: '+pair[0].text)}"`))
 function weekly(page){
   const part=(title,list,none)=>section(title,list.map(line=>plain(line)).join(''),none)
   return `<p class="day-range"><small>${h(dayWords(page.from))} to today</small></p>
@@ -85,6 +88,7 @@ function weekly(page){
     ${part('Promised by you',page.byYou,'No open promise of yours is written down.')}
     ${part('Promised to you',page.toYou,'Nobody owes you anything that is written down.')}
     ${part('Late',page.late,'Nothing is late.')}
+    ${section('Disagreeing',page.disagreeing.map(two).join(''),'No two of your sources disagree.')}
     ${part('New this week',page.new,'Nothing new this week.')}`
 }
 export function todayPage(){

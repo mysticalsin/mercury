@@ -241,6 +241,25 @@ fn every_line_of_the_week_has_a_source() {
     assert!(texts(&week["late"]).contains(&"Order rope"), "{week}");
 }
 
+#[test]
+fn the_week_shows_what_disagrees_until_a_person_decides() {
+    let (c, vault) = with_notes();
+    write(&vault, "First", "Project Falcon costs 40 euros.");
+    write(&vault, "Second", "Project Falcon costs 55 euros.");
+    let pairs = week(&c, OWNER)["disagreeing"].clone();
+    assert_eq!(pairs.as_array().map(Vec::len), Some(1), "{pairs}");
+    let mut said: Vec<&str> = pairs[0].as_array().unwrap().iter().map(|line| line["text"].as_str().unwrap()).collect();
+    said.sort_unstable();
+    assert_eq!(said, ["Project Falcon costs 40 euros.", "Project Falcon costs 55 euros."]);
+    for line in pairs[0].as_array().unwrap() {
+        assert!(line["store"] == "note" && !line["source"].as_str().unwrap().is_empty(), "{line}");
+        assert_eq!(line["date"], day(0), "the day it was said");
+    }
+    let found = c.act("records.list", json!({})).unwrap()["disagreements"][0].clone();
+    c.act("claims.choose", json!({"a": found["a"]["id"], "b": found["b"]["id"], "choice": "a"})).unwrap();
+    assert_eq!(week(&c, OWNER)["disagreeing"], json!([]));
+}
+
 fn week(c: &Crew, who: &str) -> Value {
     c.act_as(who, "today.week", json!({"zone": "UTC"})).unwrap()
 }

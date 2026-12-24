@@ -27,7 +27,8 @@ const day = {
   changed: [],
   learning: { on: true, remembered: 2 },
 };
-const week = { from: "2026-01-04", to: "2026-01-10", decided: [line({ text: "We keep the supplier" })], byYou: [], toYou: [], late: [], new: [] };
+const week = { from: "2026-01-04", to: "2026-01-10", decided: [line({ text: "We keep the supplier" })], byYou: [], toYou: [], late: [], new: [],
+  disagreeing: [[line({ text: "The hull costs 40 euros", source: "n4", sourceTitle: "Offer" }), line({ text: "The hull costs 55 euros", source: "n5", sourceTitle: "Invoice" })]] };
 
 function answer(path: string): unknown {
   if (path === "session") return fixture.session;
@@ -97,6 +98,15 @@ it("has a page for the week, each line with its source", async () => {
   location.hash = "#today/week";
   await waitFor(() => expect(q(".today-page").textContent).toContain("We keep the supplier"));
   expect(q('[aria-label="Open the source: We keep the supplier"]')).not.toBeNull();
+});
+
+it("shows in the week what disagrees, both lines with their source, and leads to the choice", async () => {
+  location.hash = "#today/week";
+  await waitFor(() => expect(q(".today-page").textContent).toContain("Disagreeing"));
+  expect(q('[aria-label="Open the source: The hull costs 40 euros"]').textContent).toBe("Offer");
+  expect(q('[aria-label="Open the source: The hull costs 55 euros"]').textContent).toBe("Invoice");
+  press("Choose: The hull costs 40 euros");
+  await waitFor(() => expect(location.hash).toBe("#brain/records"));
 });
 
 it("waits for a whole year, and says what is still kept once learning is off", async () => {

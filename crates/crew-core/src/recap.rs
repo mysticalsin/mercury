@@ -17,7 +17,7 @@ use crate::fields::{Line, parse};
 use crate::records::Claim;
 use crate::retrieval::millis;
 use crate::tasks::{self, Task};
-use crate::{Action, Ctx, Module, Result, attention, now, records, todos, valid};
+use crate::{Action, Ctx, Module, Result, attention, now, records, staying, todos, valid};
 
 const DAY: i64 = 86_400_000;
 /// How far ahead a date that nobody works on is shown.
@@ -327,6 +327,11 @@ fn read(ctx: &Ctx, zone: Zone) -> Result<Value> {
     }))
 }
 
+/// The words of a line without the sign of its list.
+fn plain(text: &str) -> &str {
+    text.trim_start_matches(['-', '*', ' '])
+}
+
 fn week(ctx: &Ctx, zone: Zone) -> Result<Value> {
     let today = day_of(ctx, now(), &zone)?;
     let from = today.checked_sub_days(Days::new(6)).unwrap_or(today);
@@ -339,7 +344,7 @@ fn week(ctx: &Ctx, zone: Zone) -> Result<Value> {
     let decided: Vec<Row> = claims
         .iter()
         .filter(|c| c.state == "kept" && c.kind == "decision" && c.stated_on >= since && seen.insert((&c.source, c.start)))
-        .map(|c| row(&c.store, &c.source, &c.title, c.text.trim_start_matches(['-', '*', ' ']), &c.date))
+        .map(|c| row(&c.store, &c.source, &c.title, plain(&c.text), &c.date))
         .collect();
     let (by_you, to_you): (Vec<Promise>, Vec<Promise>) = promises(ctx, &claims, today)?.into_iter().partition(|p| p.by_me);
     let lines = |list: Vec<Promise>| list.into_iter().map(|p| p.line).collect::<Vec<_>>();
@@ -355,8 +360,14 @@ fn week(ctx: &Ctx, zone: Zone) -> Result<Value> {
     late.extend(by_you.iter().chain(&to_you).filter(|p| overdue(&p.date)).filter(apart).cloned());
     late.sort_by(|a, b| a.date.cmp(&b.date));
     let new: Vec<Row> = written(ctx, since, true)?.into_iter().take(LISTED).map(|(_, line)| line).collect();
+    // Open until the person chooses, so an older pair stays on the page.
+    let said = |c: &Claim| -> Result<Row> {
+        Ok(row(&c.store, &c.source, &c.title, plain(&c.text), &day_of(ctx, c.stated_on, &zone)?.to_string()))
+    };
+    let pairs = staying::disagreements(ctx, &claims)?.into_iter();
+    let disagreeing: Vec<[Row; 2]> = pairs.map(|(a, b)| Ok([said(a)?, said(b)?])).collect::<Result<_>>()?;
     Ok(json!({"from": from.to_string(), "to": day, "decided": decided, "byYou": by_you, "toYou": to_you,
-        "late": late, "new": new}))
+        "late": late, "disagreeing": disagreeing, "new": new}))
 }
 
 #[derive(Deserialize)]
