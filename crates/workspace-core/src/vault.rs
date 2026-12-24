@@ -24,7 +24,7 @@ use crate::transcript::{self, Spoken};
 use crate::search::{Doc, Index, IndexStats, SearchHit, SearchResults};
 use crate::{SavedView, places, scrub_secrets, seed, state};
 
-use folders::folder_name;
+pub(crate) use folders::folder_name;
 use parsing::{parse_orb, parse_run, parse_skill, parse_task};
 pub(crate) use parsing::parse_note;
 pub use notes::Renamed;
@@ -89,6 +89,8 @@ pub struct WorkspaceVault {
     root: PathBuf,
     shared: Arc<Shared>,
     for_assistants: bool,
+    /// Notes that agents may not read do not exist either, see [`crate::Closed`].
+    agents: bool,
     /// The day where the person says they are. `None` goes by this computer's clock.
     day: Option<chrono::NaiveDate>,
 }
@@ -244,15 +246,27 @@ impl WorkspaceVault {
             }
         };
         drop(open);
-        let vault = Self { root, shared, for_assistants: false, day: None };
+        let vault = Self { root, shared, for_assistants: false, agents: false, day: None };
         vault.finish_locks();
         vault.drop_versions_of_locked();
         Ok(vault)
     }
 
-    /// The same vault as programs outside Mercury see it: locked notes do not exist.
+    /// The same vault as agents and programs outside Mercury see it: locked notes and notes that
+    /// agents may not read do not exist.
     pub fn for_assistants(&self) -> Self {
+        Self { for_assistants: true, agents: true, ..self.clone() }
+    }
+
+    /// The same vault without locked notes, for what a person searches and sees. A vault that was
+    /// made for agents stays one.
+    pub fn without_locked(&self) -> Self {
         Self { for_assistants: true, ..self.clone() }
+    }
+
+    /// What is closed to whoever looks through this vault, if anything is.
+    fn closed_here(&self) -> Option<crate::Closed> {
+        self.agents.then(|| self.closed()).filter(crate::Closed::any)
     }
 
     /// The same vault, with the day of the time zone a person chose.
@@ -463,6 +477,9 @@ impl WorkspaceVault {
             let unread = crate::files::Listing { files: Vec::new(), problems: files.problems.clone() };
             notes.retain(|n| !n.locked && unread.deleted(&n.path));
         }
+        if let Some(closed) = self.closed_here() {
+            notes.retain(|n| !closed.note(n));
+        }
         notes
     }
 
@@ -490,6 +507,11 @@ impl WorkspaceVault {
         (orbs, runs)
     }
 
+    /// An automation's memory as it is written, for adding a line to it. Never to be handed out.
+    pub fn orb_memory(&self, folder: &str) -> String {
+        self.files().orbs().0.into_iter().find(|orb| orb.folder == folder).map(|orb| orb.memory_md).unwrap_or_default()
+    }
+
     fn tasks_in(&self, files: &Files) -> Vec<TaskItem> {
         let mut tasks = files.tasks();
         if let Some(titles) = self.hidden_titles(files) {
@@ -503,12 +525,14 @@ impl WorkspaceVault {
         if !self.for_assistants {
             return None;
         }
-        Titles::of(all!(files, Note).filter(|n| n.locked), &self.locked_here())
+        let closed = self.closed_here();
+        let closed = all!(files, Note).filter(|n| !n.locked && closed.as_ref().is_some_and(|closed| closed.note(n)));
+        Titles::of(all!(files, Note).filter(|n| n.locked), &self.locked_here(), closed)
     }
 
     /// Whether a text, such as the name of a file, holds a title of this locked note.
     pub(crate) fn names_title(&self, note: &NoteItem, text: &str) -> bool {
-        Titles::of(std::iter::once(&Arc::new(note.clone())), &self.locked_here()).is_some_and(|titles| !titles.found(text).is_empty())
+        Titles::of(std::iter::once(&Arc::new(note.clone())), &self.locked_here(), std::iter::empty()).is_some_and(|titles| !titles.found(text).is_empty())
     }
 
     pub fn load_skills(&self) -> Vec<SkillItem> {
@@ -544,6 +568,7 @@ impl WorkspaceVault {
     pub fn note(&self, id: &str) -> Result<NoteItem> {
         self.find(|i| if let Item::Note(n) = i { Some(n) } else { None }, id, |n: &NoteItem| &n.id)
             .filter(|n| !self.for_assistants || !n.locked && Stamp::at(&self.root.join(&n.path)).is_some_and(|now| self.shared.files.lock().expect("vault files").items.get(&n.path).is_some_and(|f| f.0 == now)))
+            .filter(|n| self.closed_here().is_none_or(|closed| !closed.note(n)))
             .ok_or_else(|| missing("note"))
     }
 
@@ -584,7 +609,10 @@ impl WorkspaceVault {
             let vault = self.clone();
             std::thread::spawn(move || vault.shared.index.alone(|| vault.sync_index()));
         }
-        let mut found = index.search(query, limit);
+        // Closed notes are in the index for the person, so more is asked for to make up for them.
+        let closed = self.closed_here();
+        let wanted = if closed.is_some() { limit.saturating_mul(4).saturating_add(50) } else { limit };
+        let mut found = index.search(query, wanted);
         let mut unread = HashSet::new();
         // Other hits take the place of one that is gone, and they are checked too.
         for _ in 0..20 {
@@ -613,7 +641,15 @@ impl WorkspaceVault {
             if !stale {
                 break;
             }
-            found = index.search(query, limit);
+            found = index.search(query, wanted);
+        }
+        if let Some(closed) = closed {
+            let files = self.shared.files.lock().expect("vault files");
+            found.results.retain(|hit| match files.items.get(&hit.path) {
+                Some((_, Item::Note(note))) => !closed.note(note),
+                _ => !matches!(hit.kind.as_str(), "note" | "canvas") || !closed.file(&hit.path),
+            });
+            found.results.truncate(limit);
         }
         if self.for_assistants {
             // The newer file may be a locked note.
@@ -649,7 +685,8 @@ impl WorkspaceVault {
         };
         let listing = crate::files::Listing { files: Vec::new(), problems: skipped };
         let mut docs = docs;
-        let notes = self.load_notes();
+        // Also the notes closed to agents: the index is the person's, whoever brings it up to date.
+        let notes = self.files().notes();
         let attached: HashMap<&str, &NoteItem> = notes.iter().filter(|n| !n.locked && !n.attachments.is_empty()).map(|n| (n.path.as_str(), n)).collect();
         for doc in &mut docs {
             if let Some(note) = attached.get(doc.path.as_str()) {
@@ -1283,16 +1320,21 @@ pub(crate) fn due_date(due: &str) -> Option<chrono::NaiveDate> {
 /// still has its title to read. Of the others there are only marks, see [`crate::lock`].
 struct Titles {
     readable: Option<aho_corasick::AhoCorasick>,
+    /// Those of notes that agents may not read.
+    closed: Option<aho_corasick::AhoCorasick>,
     /// `(salt, length in characters, digest)`.
     marks: Vec<(String, usize, String)>,
 }
 
 impl Titles {
-    fn of<'a>(notes: impl Iterator<Item = &'a Arc<NoteItem>>, here: &BTreeMap<String, Known>) -> Option<Self> {
+    fn of<'a>(notes: impl Iterator<Item = &'a Arc<NoteItem>>, here: &BTreeMap<String, Known>, closed: impl Iterator<Item = &'a Arc<NoteItem>>) -> Option<Self> {
+        fn names(note: &NoteItem) -> impl Iterator<Item = &str> {
+            std::iter::once(&note.title).chain(&note.aliases).map(|t| t.trim()).filter(|t| !t.is_empty())
+        }
         let (mut titles, mut marks) = (Vec::new(), Vec::new());
         for note in notes {
             if note.sealed_meta.is_none() {
-                titles.extend(std::iter::once(&note.title).chain(&note.aliases).map(|t| t.trim()).filter(|t| !t.is_empty()));
+                titles.extend(names(note));
             }
             // A note of the first form carries its marks. Since then they stay on the computer
             // that locked it.
@@ -1302,16 +1344,21 @@ impl Titles {
                 Some((parts.next()?.to_string(), parts.next()?.parse().ok().filter(|n| *n > 0)?, parts.next()?.to_string()))
             }));
         }
-        let readable = (!titles.is_empty())
-            .then(|| aho_corasick::AhoCorasick::builder().ascii_case_insensitive(true).match_kind(aho_corasick::MatchKind::LeftmostLongest).build(titles).ok())
-            .flatten();
-        (readable.is_some() || !marks.is_empty()).then_some(Self { readable, marks })
+        let search = |titles: Vec<&str>| {
+            (!titles.is_empty())
+                .then(|| aho_corasick::AhoCorasick::builder().ascii_case_insensitive(true).match_kind(aho_corasick::MatchKind::LeftmostLongest).build(titles).ok())
+                .flatten()
+        };
+        let (readable, closed) = (search(titles), search(closed.flat_map(|note| names(note)).collect::<Vec<_>>()));
+        (readable.is_some() || closed.is_some() || !marks.is_empty()).then_some(Self { readable, closed, marks })
     }
 
-    /// Where the titles are in a text.
-    fn found(&self, text: &str) -> Vec<(usize, usize)> {
+    /// Where the titles are in a text, and what to say there.
+    fn found(&self, text: &str) -> Vec<(usize, usize, &'static str)> {
         let whole = |start: usize, end: usize| !text[..start].ends_with(char::is_alphanumeric) && !text[end..].starts_with(char::is_alphanumeric);
-        let mut found: Vec<(usize, usize)> = self.readable.iter().flat_map(|a| a.find_iter(text)).map(|m| (m.start(), m.end())).filter(|&(s, e)| whole(s, e)).collect();
+        let by_name = [(&self.readable, "a locked note"), (&self.closed, "a closed note")].into_iter();
+        let by_name = by_name.flat_map(|(search, word)| search.iter().flat_map(|a| a.find_iter(text)).map(move |m| (m.start(), m.end(), word)));
+        let mut found: Vec<(usize, usize, &'static str)> = by_name.filter(|&(s, e, _)| whole(s, e)).collect();
         if !self.marks.is_empty() {
             let lower = text.to_ascii_lowercase();
             for (start, _) in text.char_indices().filter(|&(at, _)| !text[..at].ends_with(char::is_alphanumeric)) {
@@ -1321,23 +1368,23 @@ impl Titles {
                         && whole(start, end)
                         && crate::lock::digest(salt, &lower[start..end]) == *digest
                     {
-                        found.push((start, end));
+                        found.push((start, end, "a locked note"));
                     }
                 }
             }
         }
-        found.sort_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
+        found.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
         found
     }
 
     fn hidden(&self, text: &str) -> Option<String> {
         let (mut out, mut from) = (String::new(), 0);
-        for (start, end) in self.found(text) {
+        for (start, end, word) in self.found(text) {
             if start < from {
                 continue;
             }
             out += &text[from..start];
-            out += "a locked note";
+            out += word;
             from = end;
         }
         (from > 0).then(|| out + &text[from..])

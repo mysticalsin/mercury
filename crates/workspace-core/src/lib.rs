@@ -4,6 +4,7 @@
 
 pub mod alerts;
 pub mod archive;
+mod closed;
 pub mod connectors;
 pub mod crypto;
 pub mod defense;
@@ -48,6 +49,7 @@ pub use connectors::{
     source_copies, source_copy_counts, sync_connector, trash_source_copies, update_connector,
 };
 pub use archive::{Export, ZipImportReport};
+pub use closed::{Closed, Read, Readers};
 pub use crypto::{decrypt_note_body, encrypt_note_body};
 pub use defense::{
     DefenseResult, ExcludedPassage, LocalFirewallPreview, ThreatFinding, count_invisible_smuggling, preview_privacy_firewall,

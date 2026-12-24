@@ -16,7 +16,7 @@ use crate::extract::filename;
 use crate::jobs::{LOCAL, Scope, UNSUPPORTED, finish, proposed, step, validate_job, waiting};
 use crate::module::{self, Module, Phase, hooks};
 use crate::{
-    Ctx, Entry, Error, Next, Result, Store, agent_tools, attention, brain, library, model_run, now, recall, retrieval,
+    Ctx, Entry, Error, Next, Result, Store, agent_tools, attention, brain, library, model_run, now, readers, recall, retrieval,
     retrieval::Weights, settings, skills, valid,
 };
 
@@ -189,6 +189,7 @@ fn lookup(ctx: &Ctx, job: &mut Entry, scope: &Scope, query: &str) -> Result<Vec<
         texts.push(format!("{}\n{}", recall::heading(i + 1, hit), excerpt.as_str().unwrap_or("")));
     }
     step(job, &format!("{} matching approved sources", found.len()), "Brain");
+    readers::seen_items(ctx, job, &found)?;
     job.set("citations", found);
     Ok(texts)
 }
@@ -220,7 +221,9 @@ fn searched(ctx: &Ctx, job: &mut Entry, result: Result<Value>) -> Result<Next> {
     step(job, &format!("{} matching notes, tasks and meetings", hits.len()), "Brain");
     let text = |hit: &Value, key: &str| hit[key].as_str().unwrap_or("").to_string();
     docs.extend(hits.iter().map(|hit| format!("{} · {}\n{}", text(hit, "store"), text(hit, "title"), text(hit, "passage"))));
-    agent_tools::note_read(job, hits.iter().filter(|hit| hit["store"] == "note").map(|hit| text(hit, "id")).collect());
+    let notes: Vec<String> = hits.iter().filter(|hit| hit["store"] == "note").map(|hit| text(hit, "id")).collect();
+    readers::seen(ctx, job, "note", &notes)?;
+    agent_tools::note_read(job, notes);
     let result = answer(job, &scope, "search", &arg, docs.join("\n\n"))?;
     finish(ctx, job, "completed", &result)?;
     Ok(Next::Rest)

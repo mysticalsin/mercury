@@ -16,7 +16,7 @@ use crate::fields::{Line, Text, parse};
 use crate::jobs::{self, LOCAL, Send, Submit, finish, is_active, step, validate_job};
 use crate::model_run;
 use crate::module::{Action, Hook, Module, Next};
-use crate::{Ctx, Entry, Result, agents};
+use crate::{Ctx, Entry, Result, agents, readers};
 
 const NOTHING: &str = "What is saved about this is not enough to draft from.";
 const NO_SOURCE: &str = "The draft named no source, so it is not offered.";
@@ -130,6 +130,7 @@ fn prepare(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     for (n, item) in found.iter().enumerate() {
         let (title, text) = (clip(item.text("title"), 120), clip(item.text("text"), EACH));
         material = format!("{material}[{}] {title}\n{text}\n\n", n + 1);
+        readers::seen(ctx, job, "item", std::slice::from_ref(&item.id))?;
         job.push("citations", model_run::cite(item));
     }
     step(job, &format!("Read {} saved in {area}", found.len()), "Brain");

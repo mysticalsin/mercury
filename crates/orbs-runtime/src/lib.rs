@@ -326,16 +326,22 @@ pub fn run_orb(vault: &WorkspaceVault, id: &str, req: RunOrbRequest) -> Result<R
     let may = |place: &str| orb.reads.is_empty() || orb.reads.iter().any(|r| r == place);
     let refused = |place: &str| format!("Not done. This automation may not read {place}.");
 
-    let notes: Vec<NoteItem> = vault.load_notes().into_iter().filter(|n| !n.locked).collect();
-    let tasks = vault.load_tasks();
+    // An automation reads as an agent does: without locked notes and those closed to agents.
+    let seen = vault.for_assistants();
+    let notes = seen.load_notes();
+    let tasks = seen.load_tasks();
+    // The notes it names, for their list of readers.
+    let mut read: Vec<String> = Vec::new();
     let open = |t: &&TaskItem| t.status == "todo" || t.status == "in-progress";
 
     if has("notes__search") {
         if !may("Notes") {
             call("notes__search", false, refused("Notes"));
         } else if let Some(prompt) = &prompt {
-            let hits = vault.search(prompt, MOST_HITS);
-            let titles: Vec<&str> = hits.iter().filter_map(|h| notes.iter().find(|n| n.path == h.path)).map(|n| n.title.as_str()).collect();
+            let hits = seen.search(prompt, MOST_HITS);
+            let found: Vec<&NoteItem> = hits.iter().filter_map(|h| notes.iter().find(|n| n.path == h.path)).collect();
+            read.extend(found.iter().map(|n| n.id.clone()));
+            let titles: Vec<&str> = found.iter().map(|n| n.title.as_str()).collect();
             let more = if hits.len() == MOST_HITS { "At least " } else { "" };
             call("notes__search", true, format!("{more}{} match \"{prompt}\".", some(titles.len(), "note")));
             if !titles.is_empty() {
@@ -343,7 +349,9 @@ pub fn run_orb(vault: &WorkspaceVault, id: &str, req: RunOrbRequest) -> Result<R
             }
         } else {
             let since = last_run.map(|t| t.to_utc()).unwrap_or_else(|| Utc::now() - Duration::days(1));
-            let changed: Vec<&str> = notes.iter().filter(|n| DateTime::parse_from_rfc3339(&n.updated).is_ok_and(|t| t > since)).map(|n| n.title.as_str()).collect();
+            let changed: Vec<&NoteItem> = notes.iter().filter(|n| DateTime::parse_from_rfc3339(&n.updated).is_ok_and(|t| t > since)).collect();
+            read.extend(changed.iter().map(|n| n.id.clone()));
+            let changed: Vec<&str> = changed.iter().map(|n| n.title.as_str()).collect();
             let since = if last_run.is_some() { "the last run" } else { "yesterday" };
             call("notes__search", true, format!("{} changed since {since}.", some(changed.len(), "note")));
             if !changed.is_empty() {
@@ -357,6 +365,7 @@ pub fn run_orb(vault: &WorkspaceVault, id: &str, req: RunOrbRequest) -> Result<R
             let more = if mentions.len() == MOST_MENTIONS { "At least " } else { "" };
             call("links__scan_unlinked", true, format!("{more}{} without a link.", some(mentions.len(), "title")));
             if let Some(first) = mentions.first() {
+                read.extend([first.source_note_id.clone(), first.target_note_id.clone()]);
                 findings.push(format!("{more}{} without a link, for example \"{}\" in [[{}]].", some(mentions.len(), "title"), first.matched_text, first.source_title));
                 wanted.push(TaskEdit {
                     title: Some(format!("Link \"{}\" in {} to {}", first.matched_text, first.source_title, first.target_title)),
@@ -422,7 +431,9 @@ pub fn run_orb(vault: &WorkspaceVault, id: &str, req: RunOrbRequest) -> Result<R
     let at = Local::now();
     if has("mercury__remember") && !quiet {
         let line = format!("- {} ({trigger}): {}", at.format("%Y-%m-%d %H:%M"), findings.join(" ").replace(['\r', '\n'], " "));
-        let result = vault.put_file(&format!("Orbs/{}/Memory.md", orb.folder), &remember(&orb, &line));
+        // Added to the memory as it is written, not as another program is shown it.
+        let memory = remember(&orb, &vault.orb_memory(&orb.folder), &line);
+        let result = vault.put_file(&format!("Orbs/{}/Memory.md", orb.folder), &memory);
         call("mercury__remember", result.is_ok(), result.map_or_else(|e| e.to_string(), |()| "Added one line to the memory.".into()));
     }
     let failed = calls.iter().any(|c| !c.ok);
@@ -433,6 +444,7 @@ pub fn run_orb(vault: &WorkspaceVault, id: &str, req: RunOrbRequest) -> Result<R
         _ => findings.join(" "),
     };
     let run_id = format!("run_{}", &Uuid::new_v4().simple().to_string()[..12]);
+    vault.record_reads(&orb.name, "agent", Some(&run_id), "note", &read).map_err(FormatError::Unavailable)?;
     let run = OrbRunItem {
         path: format!("Orbs/{}/Runs/{}/{run_id}.md", orb.folder, at.format("%Y-%m-%d")),
         id: run_id,
@@ -454,8 +466,8 @@ pub fn run_orb(vault: &WorkspaceVault, id: &str, req: RunOrbRequest) -> Result<R
 }
 
 /// The memory with one more line. The oldest lines go when it is full.
-fn remember(orb: &OrbItem, line: &str) -> String {
-    let text = orb.memory_md.trim_end();
+fn remember(orb: &OrbItem, memory: &str, line: &str) -> String {
+    let text = memory.trim_end();
     let (head, lines) = text.split_once('\n').filter(|(head, _)| head.starts_with("# ")).unwrap_or(("", text));
     let mut lines: Vec<&str> = lines.trim().lines().chain([line]).collect();
     let mut size: usize = head.len() + lines.iter().map(|l| l.chars().count() + 1).sum::<usize>();
@@ -564,6 +576,18 @@ mod tests {
         let orb = orb(&vault, "All", &["notes__search", "links__scan_unlinked"], &[]);
         let run = run_orb(&vault, &orb.id, RunOrbRequest { prompt: Some("gold harbour".into()), ..Default::default() }).unwrap().run;
         assert!(!run.summary.contains("[[Hidden harbour]]"), "{}", run.summary);
+    }
+
+    #[test]
+    fn a_run_for_another_program_keeps_the_memory_as_it_was_written() {
+        let (_dir, vault) = vault();
+        let closed = note(&vault, "Plan", "x");
+        let orb = orb(&vault, "Keeper", &["notes__search", "mercury__remember"], &[]);
+        vault.put_file(&format!("Orbs/{}/Memory.md", orb.folder), "# Keeper memory\n\n- The Plan stands.\n").unwrap();
+        vault.set_note_closed(&closed.id, true).unwrap();
+        run_orb(&vault.for_assistants(), &orb.id, RunOrbRequest { prompt: Some("anything".into()), ..Default::default() }).unwrap();
+        let memory = vault.load_orbs().0[0].memory_md.clone();
+        assert!(memory.contains("The Plan stands.") && memory.contains("(manual)"), "{memory}");
     }
 
     #[test]

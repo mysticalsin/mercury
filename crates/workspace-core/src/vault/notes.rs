@@ -26,6 +26,7 @@ impl WorkspaceVault {
         places::rename_new(&from, &target)?;
         let _ = self.shared.index.move_attached(&note.path, &to);
         self.forget(&note.path);
+        self.closed_moved(&note.id, &note.path, &to)?;
         note.path = to;
         let item = self.reload(&note.path)?;
         let _ = self.index_file(&note.path, Some(&item));
@@ -35,7 +36,7 @@ impl WorkspaceVault {
     /// Writes into the files the ids that a move of `note` would change: its own when the file
     /// does not say it, and those of copies that were told apart from it by their names. A file
     /// that is written for this also gets its dates, which until now were those of the file.
-    fn keep_ids(&self, note: &mut NoteItem) -> Result<()> {
+    pub(crate) fn keep_ids(&self, note: &mut NoteItem) -> Result<()> {
         let copy_of = |n: &NoteItem| n.id == format!("{}-{}", note.id, &version_of(n.path.as_bytes())[..6]);
         let found: Vec<Arc<NoteItem>> =
             all!(self.shared.files.lock().expect("vault files"), Note).filter(|n| !n.locked && (n.path == note.path || copy_of(n))).cloned().collect();
@@ -93,7 +94,8 @@ impl WorkspaceVault {
     /// The attachment files that notes other than the one at `rel` refer to, as when a note
     /// was copied in the Finder.
     pub(crate) fn files_of_others(&self, rel: &str) -> HashSet<String> {
-        self.load_notes().into_iter().filter(|n| n.path != rel).flat_map(|n| n.attachments).map(|f| f.path).collect()
+        // All of them: a note that the one looking may not read still holds its files.
+        self.files().notes().into_iter().filter(|n| n.path != rel).flat_map(|n| n.attachments).map(|f| f.path).collect()
     }
 
     pub fn save_note(&self, edit: NoteEdit) -> Result<NoteItem> {
@@ -178,6 +180,9 @@ impl WorkspaceVault {
         note.source_ref = edit.source_ref.and_then(clean).or(note.source_ref);
         note.source_copy = edit.source_title.map(|title| copy_mark(&note.body, &title)).or(note.source_copy);
         note.updated = edit.updated.unwrap_or(stamp);
+        if self.closed_here().is_some_and(|closed| closed.folder(&note.folder)) {
+            return invalid("Agents may not read this folder, so nothing was added to it.");
+        }
         let renaming = !note.path.is_empty() && !old_title.is_empty() && old_title != note.title;
         // Who the links of the vault lead to is settled before anything changes its name.
         let before = if renaming { all!(self.files(), Note).cloned().collect::<Vec<_>>() } else { Vec::new() };
@@ -209,6 +214,9 @@ impl WorkspaceVault {
         };
         // Programs outside Mercury do not learn that there are locked notes.
         renamed.locked = if self.is_for_assistants() { Vec::new() } else { locked };
+        if let Some(closed) = self.closed_here() {
+            renamed.failed.retain(|path| !closed.file(path));
+        }
         Ok((saved, Some(renamed)))
     }
 
@@ -437,7 +445,9 @@ impl WorkspaceVault {
             fs::create_dir_all(to.parent().expect("a file in a folder"))?;
             fs::copy(from, to)?;
         }
-        self.put_note(&note)
+        let copy = self.put_note(&note)?;
+        self.closed_copy(id, &copy)?;
+        Ok(copy)
     }
 
     // ---- Attachments ----

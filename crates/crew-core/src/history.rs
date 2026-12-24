@@ -135,6 +135,7 @@ pub fn allowed(ctx: &Ctx, refs: &Map<String, Value>, agent: &Entry, room: Option
                     && (!item.has("agent") || item.text("agent") == agent.id)
                     && (!item.has("room") || room.is_some_and(|r| r.id == item.text("room")))
                     && (room.is_none() || item.scope != "private")
+                    && !crate::readers::from_closed(ctx, item.text("job"))?
             }
             _ => false,
         };

@@ -71,6 +71,7 @@ pub mod model_status;
 pub mod module;
 pub mod note_checks;
 pub mod note_requests;
+mod readers;
 pub mod notch;
 pub mod office;
 pub mod org;

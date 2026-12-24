@@ -30,12 +30,15 @@ fn shared(ctx: &Ctx, kind: &str) -> Result<Vec<Entry>> {
 /// Approved shared knowledge with its enabled source.
 pub fn approved(ctx: &Ctx) -> Result<Vec<(Entry, Entry)>> {
     let sources = shared(ctx, "source")?;
-    let pair = |item: Entry| {
-        let source = sources.iter().find(|s| s.id == item.text("source") && s.has("enabled"))?;
+    let mut found = Vec::new();
+    for item in shared(ctx, "knowledge")? {
+        let Some(source) = sources.iter().find(|s| s.id == item.text("source") && s.has("enabled")) else { continue };
         let usable = item.text("state") == "approved" && !item.text("text").trim().is_empty();
-        usable.then(|| (item, source.clone()))
-    };
-    Ok(shared(ctx, "knowledge")?.into_iter().filter_map(pair).collect())
+        if usable && !crate::readers::from_closed(ctx, source.text("job"))? {
+            found.push((item, source.clone()));
+        }
+    }
+    Ok(found)
 }
 
 /// What a key for the company Brain may find, as the one search reads it.

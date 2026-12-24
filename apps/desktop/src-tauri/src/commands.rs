@@ -258,12 +258,13 @@ pub async fn clear_browser(app: AppHandle, agent: Uuid) -> Reply {
     browser::clear(&app, agent).await
 }
 
-/// Asks for Touch ID or the login password, and tells the server when the person passed.
+/// Asks for Touch ID or the login password, and tells the server when the person passed, unless
+/// it was asked only to open Mercury.
 #[tauri::command]
-pub async fn confirm(app: AppHandle, reason: String) -> Reply<bool> {
+pub async fn confirm(app: AppHandle, reason: String, opening: Option<bool>) -> Reply<bool> {
     let passed = patiently(move || macos_bridge::confirm(&reason).map_err(text)).await?;
-    if passed && let Some(server) = app.try_state::<crate::server::Running>() {
-        server.proved();
+    if let Some(server) = app.try_state::<crate::server::Running>() {
+        server.answered(passed, opening == Some(true));
     }
     Ok(passed)
 }

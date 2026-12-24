@@ -653,6 +653,15 @@ export interface LocalFirewallPreview {
   promptThreats: { rule_id: string; severity: string; title: string }[];
 }
 
+/** What agents may read of one note, and who has read it. */
+export interface NoteReaders {
+  closed: boolean;
+  closedFolder: string | null;
+  /** Since when the list is kept, in milliseconds. */
+  since: number;
+  readers: { reader: string; via: "agent" | "tool"; at: number }[];
+}
+
 export const client = {
   overview: () => apiReq<VaultOverview>("/api/overview"),
   search: (q: string) =>
@@ -734,6 +743,12 @@ export const client = {
         body: JSON.stringify({ filename, mime, contentBase64 }),
       },
     ),
+  noteReaders: (id: string) => apiReq<NoteReaders>(`/api/notes/${encodeURIComponent(id)}/readers`),
+  closeNote: (id: string, closed: boolean) =>
+    apiReq<NoteReaders>(`/api/notes/${encodeURIComponent(id)}/closed`, { method: "POST", body: JSON.stringify({ closed }) }),
+  closedFolders: () => apiReq<{ folders: string[] }>("/api/folders/closed"),
+  closeFolder: (name: string, closed: boolean) =>
+    apiReq<{ folders: string[] }>("/api/folders/closed", { method: "POST", body: JSON.stringify({ name, closed }) }),
   createFolder: (name: string) =>
     apiReq<{ ok: boolean; folders: string[] }>("/api/folders", {
       method: "POST",
