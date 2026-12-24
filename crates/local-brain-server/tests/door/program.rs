@@ -10,6 +10,10 @@ const SECRET: &str = "a-server-secret-of-the-test-0123456789";
 
 /// A server with no models to look for, and what it printed first.
 fn start(data: &Path, more: &[&str]) -> (Child, Value) {
+    started(data, more, Stdio::null())
+}
+
+fn started(data: &Path, more: &[&str], log: Stdio) -> (Child, Value) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_local-brain"))
         .args(["server", "--with-parent", "--port", "0", "--data"])
         .arg(data)
@@ -24,7 +28,7 @@ fn start(data: &Path, more: &[&str]) -> (Child, Value) {
         .env_remove("RAILWAY_PUBLIC_DOMAIN")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(log)
         .spawn()
         .unwrap();
     let mut line = String::new();
@@ -66,6 +70,20 @@ fn it_prints_one_line_and_ends_with_its_parent() {
     assert_eq!(said["address"], "http://localhost:47300");
     drop(again.stdin.take());
     assert!(again.wait().unwrap().success());
+}
+
+/// Whoever rents a server reads the link in the log page of the host, which shows colours as odd signs.
+#[test]
+fn the_owners_link_stands_in_the_log_as_plain_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = ["--public-url", "https://mercury.example.com", "--visitor-header", "x-visitor"];
+    let (mut child, said) = started(dir.path(), &at, Stdio::piped());
+    let mut line = String::new();
+    BufReader::new(child.stderr.take().unwrap()).read_line(&mut line).unwrap();
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    assert!(line.contains("become the owner of this server: ") && !line.contains('\u{1b}'), "{line:?}");
+    assert!(line.trim_end().ends_with(said["link"].as_str().unwrap()), "{line:?}");
 }
 
 #[test]

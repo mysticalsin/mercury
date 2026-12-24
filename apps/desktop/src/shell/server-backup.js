@@ -1,7 +1,7 @@
 // Settings, This server: the last backup, its size and its last check, for the owner.
 import {api} from './api.js'
 import {s,afterDraw,draw} from './state.js'
-import {button,h,on,toast,dialog,confirmAction} from './ui.js'
+import {$,button,h,on,toast,dialog,confirmAction} from './ui.js'
 import {block,setting,muted} from './settings-ui.js'
 import {onServer} from '../place.ts'
 
@@ -55,8 +55,10 @@ async function work(path,done){
   draw()
 }
 function shown(key){
-  dialog('Backup key',`<p class="dialog-hint">Write it down now. It is not shown again.</p><p><code>${h(key)}</code></p>`,
-    {form:false,width:520})
+  dialog('Backup key',`<p class="dialog-hint">Keep it in your password manager, or on paper, but not on this server. It is not shown again.</p>
+    <label class="field">Backup key<input readonly value="${h(key)}" data-link autofocus></label>
+    <div class="form-end">${button('Close','dismiss','','quiet')}${button('Copy','copy-link','','primary')}</div>`,
+    {form:false,width:520,init:box=>$('[data-link]',box).select()})
 }
 async function showKey(again){
   const {key}=await api('admin/backup/key',{again})

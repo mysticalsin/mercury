@@ -14,7 +14,6 @@ use chrono::{Days, NaiveDate, SecondsFormat, Utc};
 use regex::Regex;
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
-use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::prelude::*;
 use zip::write::{SimpleFileOptions, ZipWriter};
@@ -220,15 +219,12 @@ pub fn record_panics(state: &Path) {
 }
 
 /// Everything Mercury logs goes to `terminal` and, without its words, to the log files.
-pub fn start<W>(terminal: W)
-where
-    W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
-{
+pub fn start<W: std::io::Write + std::io::IsTerminal + 'static>(terminal: fn() -> W) {
     let state = workspace_core::state::base_dir();
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     tracing_subscriber::registry()
         .with(filter)
-        .with(tracing_subscriber::fmt::layer().with_writer(terminal))
+        .with(tracing_subscriber::fmt::layer().with_ansi(terminal().is_terminal()).with_writer(terminal))
         .with(Logs::new(&state))
         .init();
     record_panics(&state);

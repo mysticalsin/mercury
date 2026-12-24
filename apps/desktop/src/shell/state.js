@@ -94,7 +94,8 @@ export function draw(reset=false) {
     next?.focus({preventScroll:true})
     if (next && start!=null) next.setSelectionRange(start,end)
   }
-  s.callbacks.forEach(fn=>fn())
+  // Pages load their data here. Until the session has come, nobody knows whose window this is and where it runs.
+  if(s.session)s.callbacks.forEach(fn=>fn())
 }
 // A notice on screen is read out by its own live region, so it is not announced a second time.
 function tell(item,message) {

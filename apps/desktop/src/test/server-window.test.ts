@@ -94,7 +94,8 @@ beforeAll(async () => {
     const body = answer(path);
     return body ? Response.json(body) : Response.json({ detail: "Not here." }, { status: 404 });
   });
-  window.location.hash = "#settings/profile";
+  // It opens on a page that asks a Mac about itself.
+  window.location.hash = "#settings/devices";
   await import("../shell/main.js" as string);
   await waitFor(() => expect(main()).not.toBeNull());
 }, 60_000);
@@ -264,7 +265,11 @@ it("shows the owner the last backup, its size and its last check, and the backup
   expect(posted("admin/backup")).toEqual([{}]);
   answers["admin/backup/key"] = { key: "ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789" };
   press("Show the key once");
-  await waitFor(() => expect(modal()).toHaveTextContent("ABCD-EFGH-JKMN-PQRS"));
+  await waitFor(() => expect(modal()).toHaveTextContent("It is not shown again"));
+  const copied = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: copied } });
+  fireEvent.click(within(modal()).getByRole("button", { name: "Copy" }));
+  await waitFor(() => expect(copied).toHaveBeenCalledWith("ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789"));
   expect(posted("admin/backup/key")).toEqual([{ again: false }]);
 });
 
@@ -362,11 +367,15 @@ it("says where things are on a server, not on this computer", async () => {
 });
 
 it("asks for nothing that a server does not answer", async () => {
+  const { fire } = await import("../shell/ui.js" as string);
+  await fire("setup-again");
+  await waitFor(() => expect(modal()).toHaveTextContent("What stays private"));
+  (await import("../shell/ui.js" as string)).dismiss();
   for (const page of ["settings/privacy", "settings/devices", "brain/sources"]) {
     await go(page);
     await waitFor(() => expect(read).toContain("oauth/providers"));
   }
-  for (const path of ["connectors", "identity", "computer"]) expect(read).not.toContain(path);
+  for (const path of ["connectors", "identity", "computer", "health"]) expect(read).not.toContain(path);
 });
 
 it("says the invitation is saved when the password question after Renew is cancelled", async () => {

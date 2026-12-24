@@ -350,8 +350,9 @@ function bind(box,key){
     updateList(box,field,max)
   }
 }
-// Where the notes are, and whether Hover was already turned on. Setup only reads both.
+// Where the notes are, and whether Hover was already turned on. Setup only reads both, and neither is on a server.
 async function describe(box){
+  if(onServer())return
   api('health').then(({workspacePath})=>{
     if(workspacePath)$('[data-notes]',box).textContent=workspacePath
   }).catch(()=>{})
