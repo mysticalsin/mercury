@@ -78,7 +78,7 @@ button.setting-row {width:100%;border-radius:0}
 .method-choice .ico {color:var(--muted)}
 .method-choice[aria-expanded=true] {box-shadow:0 0 0 3px var(--line)}
 .outside-form small {display:block;margin-top:8px;line-height:1.14rem}
-.outside-form .form-end {justify-content:space-between;min-height:65px;margin:24px -24px -24px;padding:0 24px;border-top:1px solid var(--line)}
+.outside-form .form-end {bottom:0;box-shadow:none;justify-content:space-between;min-height:65px;margin:24px -24px -24px;padding:0 24px;border-top:1px solid var(--line)}
 .outside-form .form-end button {padding-inline:12px}
 .outside-form .popover {padding:4px}
 .outside-form .menu-item {height:32px;font-size:.93rem;padding:4px 8px}
@@ -225,6 +225,7 @@ button.setting-row {width:100%;border-radius:0}
 }
 .settings-page[data-section=connected] .setting-block:first-of-type .block-title {height:26px;margin-bottom:14px}
 .settings-page:is([data-section=plans],[data-section=connections]) .setting-block+.setting-block {margin-top:42px}
+.settings-page[data-section=plans] p+.setting-block:first-of-type {margin-top:20px}
 .settings-page[data-section=connected] .setting-block+.setting-block {margin-top:39px}
 .settings-page:is([data-section=plans],[data-section=connections],[data-section=connected]) .setting-row {min-height:70px}
 .settings-page:is([data-section=plans],[data-section=connections],[data-section=connected]) .setting-row p {line-height:1.43rem}

@@ -200,6 +200,11 @@ fn finish(app: &AppHandle, home: server::Home, running: server::Running) -> Resu
     tray::install(app).map_err(text)?;
     report("notifications", notices::install(app));
     windows::open_main(app).map_err(text)?;
+    if let Err(error) = macos_bridge::stay_at_work("Mercury serves its agents, schedules and other programs")
+        && error != macos_bridge::Error::Unsupported
+    {
+        tracing::warn!("macOS may slow Mercury down while its windows are hidden: {error}");
+    }
     let quitting = app.clone();
     if let Err(error) = macos_bridge::on_quit(move || tray::may_quit(&quitting))
         && error != macos_bridge::Error::Unsupported

@@ -13,10 +13,9 @@ const filters=()=>s.filters.library??={kind:'All',maker:'Anyone',target:'',folde
 const makers=()=>{
   const list=all('agent').filter(a=>!a.archived || all('artifact').some(f=>f.maker===a.id))
   list.sort((a,b)=>Number(b.lead)-Number(a.lead)||b.created-a.created)
-  list.splice(1,0,{id:'support',name:'Mercury Support',face:'support'})
   return list
 }
-const filterLabel=key=>key==='support'?'Mercury Support':get(key)?.name||key
+const filterLabel=key=>get(key)?.name||key
 export const makerName=f=>get(f.maker)?.name||get(f.job)?.agentName||(f.maker?'Agent':mine(f)?'Me':who(f.owner))
 export function libraryFiles(){
   const {kind,maker,target,folder,q,found}=filters(),scope=get(target)
@@ -67,7 +66,6 @@ function content(){
   if(f.error) return empty('CircleAlert','Search unavailable',f.error,button('Retry','find-file','retry','btn'))
   if(f.q.trim()&&!f.found) return '<div role="status" class="load">Searching…</div>'
   if(files.length) return `<div class="file-results ${s.ws.member.fileView.toLowerCase()}">${files.map(tile).join('')}</div>`
-  if(f.maker==='support') return empty('Headphones','No support files','There are no support files here.',button('Clear filters','file-reset','','btn'))
   if(get(f.folder)&&!f.q.trim()) return empty('Folder','This folder is empty','Drag a page onto it, or use Move to folder on the page.')
   const filtered=f.q.trim()||f.kind!=='All'||f.maker!=='Anyone'||f.target
   return filtered ? empty('FileSearch','No matching files','Try a different search or clear your filters.',button('Clear filters','file-reset','','btn')) :

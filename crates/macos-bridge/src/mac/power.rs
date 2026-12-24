@@ -1,4 +1,5 @@
 use objc2_core_foundation::CFString;
+use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
 use objc2_io_kit::{
     IOPMAssertionCreateWithName, IOPMAssertionID, IOPMAssertionRelease, IOPSCopyPowerSourcesInfo,
     IOPSGetProvidingPowerSourceType, kIOPMAssertionLevelOn, kIOPMBatteryPowerKey, kIOReturnSuccess,
@@ -27,6 +28,16 @@ impl Drop for Awake {
     fn drop(&mut self) {
         IOPMAssertionRelease(self.0);
     }
+}
+
+/// Tells macOS that this process is at work for as long as it lives. macOS slows down an app whose windows are
+/// hidden, and on a busy computer gives it no time at all. The computer may still go to sleep.
+pub fn stay_at_work(reason: &str) -> Result<()> {
+    let options = NSActivityOptions::UserInitiatedAllowingIdleSystemSleep;
+    let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, &NSString::from_str(reason));
+    // Letting go of the token would end the activity.
+    std::mem::forget(activity);
+    Ok(())
 }
 
 pub fn on_battery() -> Result<bool> {

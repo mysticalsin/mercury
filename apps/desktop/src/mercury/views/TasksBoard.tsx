@@ -169,7 +169,7 @@ export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
               </div>
               {items.length === 0 ? (
                 <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
-                  No tasks in {col.label.toLowerCase()}.
+                  No tasks here.
                 </p>
               ) : (
                 <ul className="item-list">

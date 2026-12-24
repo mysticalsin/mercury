@@ -559,7 +559,7 @@ it("filters Artifacts by type, kind and maker, and switches between a blank Grid
   await click(screen.getByRole("menuitem", { name: "All" }));
   await press(/^Made by/);
   expect(screen.getAllByRole("menuitem").map(text))
-    .toEqual(["Anyone", "Me", "Any agent", "Mercury", "Mercury Support"]);
+    .toEqual(["Anyone", "Me", "Any agent", "Mercury"]);
   await click(screen.getByRole("menuitem", { name: "Any agent" }));
   await waitFor(() => expect(names()).toEqual(["notes"]));
   await press(/^Made by/);

@@ -41,7 +41,7 @@ Write down the number of any step that does not match. That is enough to start o
 
 ## Sound, power and Touch ID (2 minutes)
 
-21. Set Keep this Mac awake to Always and start a long task. Run `pmset -g assertions | grep Mercury` in Terminal. There is one line. It is gone when the task ends.
+21. Set Keep this Mac awake to Always and start a long task. Run `pmset -g assertions | grep Mercury` in Terminal. There is one line. It is gone when the task ends. Hide Mercury with Command-H, wait a minute and run `ps -o pri= -p $(pgrep -n mercury-desktop)`. It shows a number above 20. A hidden app that macOS slows down shows 4.
 22. Turn on Open when you log in. Mercury is listed in System Settings, General, Login Items, under Allow in the Background (not under Open at Login). Turn it off and the entry goes away.
 23. Play a video and run `cargo run -p macos-bridge --example check` in Terminal. macOS asks for Touch ID and names the reason. It may also ask to let Terminal record the screen. Allow it and run the command again. The last line says about 5 seconds were heard, with a loudest sample above 0. The lines above it name each display, its menu bar height and its notch.
 

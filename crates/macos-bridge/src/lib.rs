@@ -152,6 +152,7 @@ mod tests {
         assert_eq!(frontmost(), Err(Error::Unsupported));
         assert_eq!(confirm("test"), Err(Error::Unsupported));
         assert_eq!(on_battery(), Err(Error::Unsupported));
+        assert_eq!(stay_at_work("test"), Err(Error::Unsupported));
         assert_eq!(set_dock_icon(&[]), Err(Error::Unsupported));
         assert_eq!(haptic(), Err(Error::Unsupported));
         assert_eq!(presenting(), Err(Error::Unsupported));
@@ -199,6 +200,11 @@ mod tests {
         assert!(listed());
         drop(awake);
         assert!(!listed());
+    }
+
+    #[test]
+    fn a_process_can_say_that_it_stays_at_work() {
+        stay_at_work("mercury-test").unwrap();
     }
 
     #[test]
