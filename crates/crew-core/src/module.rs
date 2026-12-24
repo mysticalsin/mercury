@@ -309,6 +309,7 @@ pub static MODULES: &[&Module] = &[
     &crate::delegation::MODULE,
     &crate::work_plan::MODULE,
     &crate::authority::MODULE,
+    &crate::weighing::MODULE,
     &crate::for_every::MODULE,
     &crate::beside::MODULE,
     &crate::board::MODULE,

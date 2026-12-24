@@ -8,6 +8,7 @@ import {review,editReplacement,confirmRemoval} from './change-review.js'
 import {proposed,standingList} from './appcall.js'
 import {mailCard,mailSend} from './mail-card.js'
 import {everyCard} from './for-every.js'
+import {weighedRequest} from './weigh-card.js'
 import {icon} from './icons.js'
 import {$,$$,on,fire,h,ib,button,menu,row,dialog,dismiss,field,area,footer,date,clock,rev,toast,announce} from './ui.js'
 
@@ -67,6 +68,7 @@ export function requestCard(j,full=false,queue=false) {
     ${(c?.fields||[]).map(([name,value])=>`<small>${h(name)}: ${h(value)}</small>`).join('')}
     ${j.decider?`<small>${h(j.decider.why)}${given?` ${h(j.decider.name)} decides. You can still say No.`:''}</small>`:''}
     ${c?.note?`<small>${h(c.note)}</small>`:''}
+    ${weighedRequest(j)}
     ${c?.secret?'<p role="status">Something here looks like a secret. It is hidden, and this request can only be declined.</p>':''}
     ${until}
     ${can?`<small data-scroll-hint hidden>Read to the end to enable ${h(submit)}.</small>

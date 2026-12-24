@@ -111,6 +111,7 @@ pub mod tool_protocol;
 pub mod transcription;
 pub mod updates;
 pub mod watch;
+mod weighing;
 pub mod web;
 pub mod worker;
 pub mod delegation;

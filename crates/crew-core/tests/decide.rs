@@ -319,3 +319,108 @@ fn a_task_a_model_wrote_never_offers_to_stop_asking() {
         s.c.respond(&asked, "deny", json!({})).unwrap();
     }
 }
+
+// ---- L8: one decision, well put ----
+
+impl Shop {
+    /// The weighing part of the card of `job`, as `actor` sees it.
+    fn weigh(&self, actor: &str, job: &Entry) -> Value {
+        let entries = self.c.snapshot(&self.c.wid, actor)["entries"].take();
+        let found = entries.as_array().unwrap().iter().find(|e| {
+            e["id"] == job.id.as_str() && e["owner"] == actor || e["kind"] == "decision" && e["job"] == job.id.as_str()
+        });
+        found.map_or(Value::Null, |card| card["weigh"].clone())
+    }
+
+    /// Runs every view that was asked for, each with its scripted answer.
+    fn answer_views(&self, replies: &[&'static str]) -> Vec<Entry> {
+        let runs: Vec<Entry> = self.c.items_of_everyone("job").into_iter().filter(|j| j.has("opinionOn")).collect();
+        let mut script = self.c.script.replies.lock().unwrap();
+        script.clear();
+        script.extend(replies.iter().map(|reply| Reply::Text(reply)));
+        drop(script);
+        runs.iter().map(|run| self.c.settle(run)).collect()
+    }
+}
+
+#[test]
+fn others_say_what_speaks_for_and_against_under_their_own_names_and_decide_nothing() {
+    let s = shop();
+    s.rule(refunds_are_anas());
+    let asked = s.refund(900);
+    let before = s.weigh(OWNER, &asked);
+    assert_eq!(before["ask"], json!([]), "nobody else to ask, so no button: {before}");
+    s.c.hire("Writer", json!({"model": FIXTURE}));
+    s.c.store.config.models.write().unwrap().push("Ollama · second".into());
+    s.c.hire("Analyst", json!({"model": "Ollama · second"}));
+    s.c.hire("Idle", json!({"model": "Local tools"}));
+    let before = s.weigh(OWNER, &asked);
+    assert_eq!(before["ask"], json!(["Analyst", "Writer"]), "one with another model first: {before}");
+    assert_eq!(before["may"], Value::Null, "an agent never decides refunds");
+
+    let data = json!({"id": asked.id, "version": asked.version});
+    assert_eq!(s.c.act_as(OTHER, "decision.ask", data.clone()).unwrap_err().status, 404);
+    s.c.act("decision.ask", data.clone()).unwrap();
+    let again = s.c.act("decision.ask", data).unwrap_err();
+    assert_eq!(again.message, "They were already asked.");
+    assert_eq!(s.weigh(OWNER, &asked)["waiting"].as_array().unwrap().len(), 2);
+    assert_eq!(s.weigh(OWNER, &asked)["suggestion"], "");
+
+    s.c.script.requests.lock().unwrap().clear();
+    let runs = s.answer_views(&["FOR: the order never arrived.", "Against. It is over the limit."]);
+    for request in s.c.script.requests.lock().unwrap().iter() {
+        assert!(request.tools.is_empty(), "a view changes nothing: {:?}", request.tools);
+    }
+    assert!(s.c.last_request().contains("900"), "they read what would be done: {}", s.c.last_request());
+    let ended: Vec<&str> = runs.iter().map(|run| run.text("status")).collect();
+    assert_eq!(ended, ["completed", "completed"], "{}", runs.iter().map(|r| r.text("result")).collect::<Vec<_>>().join(" / "));
+    let weighed = s.weigh(OWNER, &asked);
+    let mut stances: Vec<(&str, &str)> = weighed["views"].as_array().unwrap().iter()
+        .map(|v| (v["stance"].as_str().unwrap(), v["text"].as_str().unwrap()))
+        .collect();
+    stances.sort();
+    assert_eq!(stances, [("against", "It is over the limit."), ("for", "the order never arrived.")]);
+    assert_eq!(weighed["suggestion"], "They do not agree.");
+    assert_eq!(weighed["ask"], json!([]));
+    // The card still waits for the person, and nothing was sent.
+    assert_eq!((s.c.get(&asked).text("status"), s.calls()), ("waiting", 0));
+}
+
+#[test]
+fn a_colleague_who_decides_asks_their_own_agents() {
+    let s = shop();
+    s.rule(refunds_are_anas());
+    let asked = s.refund(40);
+    s.c.hire("Writer", json!({"model": FIXTURE}));
+    // Ana has her Mercury, which is not the agent that asks.
+    let hers = "UPDATE entries SET data=json_set(data,'$.model',?) WHERE kind='agent' AND owner=?";
+    s.c.sql(hers, [FIXTURE, OTHER]);
+    let card = s.weigh(OTHER, &asked);
+    assert_eq!(card["ask"], json!(["Mercury"]), "not the owner's private agents: {card}");
+    s.c.act_as(OTHER, "decision.ask", json!({"id": asked.id, "version": asked.version})).unwrap();
+    let runs = s.answer_views(&["FOR, small and clear."]);
+    assert_eq!(runs.iter().map(|run| run.owner.as_str()).collect::<Vec<_>>(), [OTHER]);
+    assert_eq!(s.weigh(OTHER, &asked)["suggestion"], "Mercury would say yes.");
+    assert_eq!(s.weigh(OWNER, &asked)["views"], json!([]), "what Ana was told is hers");
+}
+
+#[test]
+fn a_rule_for_next_time_is_offered_only_where_it_lets_the_agent_go_ahead() {
+    let s = shop();
+    s.c.change(&s.c.lead, json!({"permission": "Just do it"}));
+    s.rule(json!({"of": "discount", "limit": 5, "unit": "%", "agent": s.c.lead.id}));
+    let asked = s.ask("apply_discount", json!({"percent_off": 15}));
+    assert_eq!(asked.text("status"), "waiting");
+    let may = s.weigh(OWNER, &asked)["may"].clone();
+    assert_eq!((may["of"].as_str(), may["limit"].as_f64(), may["unit"].as_str()), (Some("discount"), Some(15.0), Some("%")));
+    // Writing the rule is the same action as in Settings, and then it really goes ahead.
+    s.rule(json!({"of": may["of"], "limit": may["limit"], "unit": may["unit"], "agent": may["agent"]}));
+    s.c.respond(&asked, "deny", json!({})).unwrap();
+    let next = s.ask("apply_discount", json!({"percent_off": 12}));
+    assert_eq!((next.text("status"), s.calls()), ("completed", 1), "{}", next.text("result"));
+
+    // An agent that asks first gets no such offer, because no rule could let it.
+    s.c.change(&s.c.lead, json!({"permission": "Ask me first"}));
+    let asked = s.ask("apply_discount", json!({"percent_off": 8}));
+    assert_eq!(s.weigh(OWNER, &asked)["may"], Value::Null);
+}
