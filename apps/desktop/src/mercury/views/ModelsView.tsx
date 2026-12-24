@@ -1,6 +1,6 @@
 import { Cpu } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { offered, runsTheCompany } from "../../place";
+import { here, offered, runsTheCompany } from "../../place";
 import { client, type ConnectStatus, type PrivacySettings } from "../api/client";
 
 interface ModelsViewProps {
@@ -90,7 +90,7 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
       <section className="panel-card">
         <label className="item-row">
           <span>
-            <strong>Only use models on this computer</strong>
+            <strong>Only use models on {here()}</strong>
             <span style={{ display: "block", color: "var(--ink-muted)" }}>
               While this is on, no agent, schedule or command sends anything to another computer. Reading a web page,
               downloading a model or contacting your company server asks you first, each time. Online apps and agent

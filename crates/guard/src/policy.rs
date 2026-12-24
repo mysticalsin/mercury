@@ -11,7 +11,13 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use workspace_core::privacy::load_privacy_settings;
 
 /// Where the person's own setting is, for a refusal to say how to change it.
-pub const SWITCH: &str = "switch off \"Only use models on this computer\" under Mind, Connections, Models";
+pub fn switch() -> &'static str {
+    if on_server() {
+        "the owner of this server can switch off \"Only use models on this server\" under Mind, Connections, Models"
+    } else {
+        "switch off \"Only use models on this computer\" under Mind, Connections, Models"
+    }
+}
 
 pub const FILE: &str = "/Library/Managed Preferences/dev.rain.mercury.plist";
 
@@ -239,7 +245,7 @@ fn rule(vault: Option<&Path>, address: &str, question: Option<&str>) -> Result<(
         return confirmed(address, question);
     }
     Err(refused(
-        format!("On-device only is on, so nothing was sent to {host}. To allow it, {SWITCH}."),
+        format!("On-device only is on, so nothing was sent to {host}. To allow it, {}.", switch()),
         None,
     ))
 }

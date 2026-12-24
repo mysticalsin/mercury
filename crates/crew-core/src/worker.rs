@@ -77,6 +77,8 @@ struct Row {
     owner: String,
     workspace: String,
     running: bool,
+    /// In a room with other people.
+    shared: bool,
 }
 
 #[derive(Default)]
@@ -194,11 +196,11 @@ impl Worker {
         }
         let rows = self.store.read(|db| {
             let mut statement = db.prepare_cached(
-                "SELECT id,owner,workspace,json_extract(data,'$.status')='running' FROM entries WHERE kind='job' \
+                "SELECT id,owner,workspace,json_extract(data,'$.status')='running',scope='room' FROM entries WHERE kind='job' \
                  AND json_extract(data,'$.status') IN ('running','queued') ORDER BY created,rowid",
             )?;
             let rows = statement.query_map([], |r| {
-                Ok(Row { id: r.get(0)?, owner: r.get(1)?, workspace: r.get(2)?, running: r.get(3)? })
+                Ok(Row { id: r.get(0)?, owner: r.get(1)?, workspace: r.get(2)?, running: r.get(3)?, shared: r.get(4)? })
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
@@ -412,6 +414,7 @@ impl Worker {
                     workspace: row.workspace.clone(),
                     owner: row.owner.clone(),
                     job: row.id.clone(),
+                    shared: row.shared,
                     label,
                     ask: *ask,
                     cancel: cancel.clone(),

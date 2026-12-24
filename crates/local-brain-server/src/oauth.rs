@@ -667,7 +667,7 @@ pub(crate) fn may_leave(vault_root: &Path, address: &str) -> Result<(), String> 
     }
     let host = reqwest::Url::parse(address).ok().and_then(|url| url.host_str().map(str::to_owned));
     let host = host.unwrap_or_else(|| "another computer".into());
-    Err(format!("On-device only is on, so nothing was sent to {host}. To connect and sync accounts, {}.", guard::policy::SWITCH))
+    Err(format!("On-device only is on, so nothing was sent to {host}. To connect and sync accounts, {}.", guard::policy::switch()))
 }
 
 /// What the client secret of an app family is sealed for.

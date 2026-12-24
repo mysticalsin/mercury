@@ -1,6 +1,6 @@
 // "Do this for every ...": asking for it from a finished run, the list to tick, the example, and
 // the threads that one request started.
-import {s,action,get,all,mine,needsAction} from './state.js'
+import {s,action,get,all,mine,needsAction,who} from './state.js'
 import {on,h,button,dialog,field,footer,rev} from './ui.js'
 import {icon} from './icons.js'
 
@@ -36,7 +36,7 @@ export function everyCard(j){
     <div class="stack every-list">${rows}</div>
     ${first&&can?`<label class="check"><input type="checkbox" data-every-stop="${h(key)}" ${c.stop?'checked':''}> Stop at the first surprise</label>`:''}
     <small>Anything that sends or pays still asks you, one at a time.</small>
-    ${can?`<div class="flex end wrap" data-answers>${button('No','deny',key,'quiet')}${go}</div>`:`<small>Waiting for ${h(j.owner)}</small>`}
+    ${can?`<div class="flex end wrap" data-answers>${button('No','deny',key,'quiet')}${go}</div>`:`<small>Waiting for ${h(who(j.owner))}</small>`}
   </section>`
 }
 document.addEventListener('change',event=>{

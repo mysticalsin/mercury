@@ -412,13 +412,15 @@ pub struct Run {
     pub workspace: String,
     pub owner: String,
     pub job: String,
+    /// The job is in a room with other people, who read the reply while it is written.
+    pub shared: bool,
     pub label: String,
     pub ask: Ask,
     pub cancel: CancellationToken,
 }
 
 impl Run {
-    /// Streams the reply to the owner's windows. There is no fallback to another model.
+    /// Streams the reply to the windows of those who may read it. There is no fallback to another model.
     pub async fn reply(self) -> std::result::Result<Reply, EngineError> {
         let cancel = self.cancel.clone();
         tokio::select! {
@@ -449,6 +451,7 @@ impl Run {
             workspace: self.workspace,
             owner: self.owner,
             job: self.job,
+            shared: self.shared,
             tools,
             cancel: self.cancel.clone(),
             approved: Arc::new(Mutex::new(match &decision {

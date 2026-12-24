@@ -3,7 +3,7 @@ import {$,$$,on,h,dialog,footer,rev,disabled,button,segment} from './ui.js'
 import {icon} from './icons.js'
 import {findModels} from './models.js'
 import {offers,outUntil,limitLines,when} from './model-card.js'
-import {runsTheCompany} from '../place.ts'
+import {onServer,runsTheCompany} from '../place.ts'
 
 const BUILT_IN='Local tools'
 const GROUPS=[['mac','On this Mac'],['key','Your key'],['plan','Your plan'],['server','Another computer'],['other','Other models']]
@@ -18,7 +18,7 @@ export function describe(label){
   if(label===BUILT_IN)return 'No AI model. Searches your notes and runs commands that start with /.'
   const provider=label.split(' · ')[0], offer=offers()[label]
   const where={
-    mac:'Runs on this Mac through '+provider+'.',
+    mac:'Runs on '+(onServer()?'this server':'this Mac')+' through '+provider+'.',
     key:'Sent to '+provider+' and billed to your key.',
     plan:'Runs through '+provider+', which sends it to its maker and counts it against your plan.',
     server:'Sent to '+provider+' on another computer.',

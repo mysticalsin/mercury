@@ -30,7 +30,7 @@ import {proposalCard,setupCard,roomIntro} from './teams.js'
 import {activeSkill,slug,selectedSkill} from './skills.js'
 import {installOptions,availableRecipients,localCommands} from './composer-options.js'
 import {icon,face} from './icons.js'
-import {s,all,action,get,mine,jobs,draft,draw,deferred,afterDraw,refresh,asleep} from './state.js'
+import {s,all,action,get,mine,jobs,draft,draw,deferred,afterDraw,refresh,asleep,who} from './state.js'
 import {api,upload} from './api.js'
 import {$,$$,on,fire,h,ib,button,menu,row,dialog,dismiss,field,date,clock,disabled,rev,guard,toast} from './ui.js'
 
@@ -134,7 +134,7 @@ function intro(target,thread) {
   const isRoom=target.kind==='room'
   return `<div class="intro">${isRoom?icon('UsersRound',44):face(target,48)}
     <h2>${h(target.name)}</h2><p>${h((isRoom?target.goal:target.purpose)||'A room for your agents and team.')}</p>
-    <small>Made by ${mine(target)?'You':h(target.owner)}, ${date(target.created)}</small></div>
+    <small>Made by ${mine(target)?'You':h(who(target.owner))}, ${date(target.created)}</small></div>
     <div class="day">${dayLabel(target.created)}</div>
     ${isRoom?`<div class="bubble">${h(target.name)} was created with ${target.agents.map(id=>h(get(id)?.name||'a former agent')).join(', ')}.</div>${roomIntro(target)}`:
       `<div class="bubble">${h(greeting(target))}</div>`}`
@@ -228,7 +228,7 @@ function progress(j){
 function asked(j){
   const every=get(j.planJob)?.batch
   const by=j.handedBy||(j.boardRun?'The board':j.planJob?get(get(j.planJob)?.agent)?.name||'A plan':'')
-  if(!by)return `${j.room?`<small class="sender">${h(mine(j)?'You':j.owner)}</small>`:''}
+  if(!by)return `${j.room?`<small class="sender">${h(mine(j)?'You':who(j.owner))}</small>`:''}
     ${j.written?'':`<div class="bubble sent" title="${h(clock(j.created))}">${h(j.prompt)}</div>`}`
   return `<small class="sender">${h(every?'For every one · '+j.batchItem:by===j.agentName&&!j.beside?'From '+by+'’s plan':j.beside&&by===j.agentName?'From '+by:by+' asked '+j.agentName)}</small>
     <div class="bubble" title="${h(clock(j.created))}">${h(j.prompt)}</div>`

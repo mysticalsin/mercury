@@ -1,6 +1,6 @@
 // Render the same versioned decision in a turn, the dock, or a schedule.
 // Never substitute a newer job version when processing an older visible card.
-import {s,action,get,mine,afterDraw,needsAction} from './state.js'
+import {s,action,get,mine,afterDraw,needsAction,who} from './state.js'
 import {confirmRoomDeletion} from './room-review.js'
 import {browserQuestion} from './browser-run.js'
 import {signInCard} from './agent-browser.js'
@@ -45,7 +45,7 @@ export function requestCard(j,full=false,queue=false) {
   const change=review(j)
   const submit=change?.verdict || verdict(j)
   const more=can&&c&&!j.toolCall&&!change?.stale?ib('Ellipsis','More options for this request','request-menu',key,'',17,'aria-haspopup="menu"'):''
-  const extra=j.toolCall?'<p>Only these arguments go to the local tool. The result stays in this chat. Check that the service and inputs are safe.</p>':room?`<p>${h(j.owner)} · ${h(j.agentName)} · ${h(j.model)}. This allows one run. Any proposed write still requires its own decision.</p>`:''
+  const extra=j.toolCall?'<p>Only these arguments go to the local tool. The result stays in this chat. Check that the service and inputs are safe.</p>':room?`<p>${h(who(j.owner))} · ${h(j.agentName)} · ${h(j.model)}. This allows one run. Any proposed write still requires its own decision.</p>`:''
   const text=change?change.text:c?.text || (room?j.prompt:'')
   const laid=!change&&c?.view
   const prompt=c?`<p class="muted">${h(j.agentName)} · ${j.room?'Room':'Private'} · ${h(j.modelCall?c.name:change?.operation||'Local '+c.tool)}</p>`:''
@@ -71,7 +71,7 @@ export function requestCard(j,full=false,queue=false) {
     ${until}
     ${can?`<small data-scroll-hint hidden>Read to the end to enable ${h(submit)}.</small>
       <div class="flex end wrap" data-answers>${buttons}</div>`:
-      `<small>Waiting for ${room?'the room owner':h(j.owner)}</small>`}
+      `<small>Waiting for ${room?'the room owner':h(who(j.owner))}</small>`}
   </section>`
 }
 

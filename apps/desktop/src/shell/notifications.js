@@ -5,7 +5,7 @@ import {minutes,tomorrowAtNine,dayKey} from './time.js'
 import {icon} from './icons.js'
 import {on,h,ib,button,menu,row,guard,toast,choices,clock,date,fire} from './ui.js'
 import {block,setting,open,toggle,selectPref,choicesPref,change} from './settings-ui.js'
-import {offered} from '../place.ts'
+import {offered,productName} from '../place.ts'
 
 export const forever=9999999999999
 const levels=['Everything','Needs you','Nothing']
@@ -136,7 +136,7 @@ function banner(job,message){
   if(!canShowBanner())return
   const wid=s.ws.id
   try{
-    const notice=new Notification('Mercury Local',{body:message,tag:wid+'-'+job.id,silent:true})
+    const notice=new Notification(productName(),{body:message,tag:wid+'-'+job.id,silent:true})
     notices.set(job.id,notice)
     notice.onclick=guard(async()=>{
       if(s.ws?.id===wid&&get(job.id)){
@@ -189,7 +189,7 @@ afterDraw(()=>{
   clearTimeout(expiry)
   if(!s.ws||window.mercuryCompanion)return
   const n=waiting().length,p=s.ws.personal
-  document.title=(p.count&&n?'('+n+') ':'')+s.ws.name+' · Mercury Local'
+  document.title=(p.count&&n?'('+n+') ':'')+s.ws.name+' · '+productName()
   for(const id of notices.keys())if(!get(id)||!shouldNotify(get(id))||!canShowBanner())closeNotice(id)
   scheduleQuestion()
   // An action may advance to queued, completed, or revoked before 4.2s.

@@ -1,6 +1,6 @@
 // An agent's own browser: the controls beside its chat, the sign-in card and the sites that keep
 // cookies. Only the Mac app has these windows, so everything here is hidden without them.
-import {s,get,runs,active,action,agents,mine,needsAction,draw,afterDraw} from './state.js'
+import {s,get,runs,active,action,agents,mine,needsAction,draw,afterDraw,who} from './state.js'
 import {icon} from './icons.js'
 import {$,on,h,ib,button,disabled,fields,guard,confirmAction,toast} from './ui.js'
 import {block,setting} from './settings-ui.js'
@@ -52,7 +52,7 @@ export function signInCard(j){
     <pre tabindex="0" aria-label="What is needed" dir="auto">${h(j.proposal.text)}</pre>
     ${needsAction(j)?`<div class="flex end wrap">
       ${button('Open browser','own-open',j.agent,'btn')}${button('Go on without','own-without',key,'quiet')}
-      ${button('Continue','own-continue',key,'primary')}</div>`:`<small>Waiting for ${h(j.owner)}</small>`}
+      ${button('Continue','own-continue',key,'primary')}</div>`:`<small>Waiting for ${h(who(j.owner))}</small>`}
   </section>`
 }
 

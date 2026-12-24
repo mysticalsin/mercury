@@ -1,4 +1,4 @@
-//! `GET /api/events`: tells open windows what changed, and streams a running job to its owner.
+//! `GET /api/events`: tells open windows what changed, and streams a running job to those who may read it.
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -31,9 +31,13 @@ fn revision(workspace: &str) -> Frame {
 /// What this member's windows may learn from an event. Refused once the session is over.
 async fn frame(state: &CrewState, event: Event) -> Reply<Option<Frame>> {
     match event {
-        Event::Delta { workspace, owner, job, thinking, text } => {
+        Event::Delta { workspace, owner, job, shared, thinking, text } => {
             let data = json!({"workspace": workspace, "job": job, "thinking": thinking, "text": text});
-            Ok((owner == state.actor).then(|| Frame::default().event("delta").data(data.to_string())))
+            // What the model thinks stays with the person who asked. Asked each time, because
+            // somebody can be taken out of the room while it writes.
+            let reads = owner == state.actor
+                || shared && !thinking && state.view(workspace, move |ctx| ctx.find(&job)).await.is_ok();
+            Ok(reads.then(|| Frame::default().event("delta").data(data.to_string())))
         }
         Event::Talk { owner, state: shown } => Ok((owner == state.actor).then(|| Frame::default().event("talk").data(shown))),
         Event::Hover { owner } => Ok((owner == state.actor).then(|| Frame::default().event("hover").data("{}"))),

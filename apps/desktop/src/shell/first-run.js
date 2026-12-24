@@ -11,7 +11,7 @@ import {appMeta} from './apps.js'
 import {enabledSite} from './websites.js'
 import {companyProfile,readCompany,keepShown,saveTyped,typed,restoreTyped,facts} from './company.js'
 import {$,$$,button,h,on,dialog,dismiss,field,area,checkbox,checked,guard,announce,searchField} from './ui.js'
-import {offered,onServer,runsTheCompany} from '../place.ts'
+import {here,offered,onServer,runsTheCompany} from '../place.ts'
 
 const stages={
   you:['About you',aboutYou,'I am Mercury. First, who am I working for?'],
@@ -213,7 +213,7 @@ function learned(){
     companyProfile(visit.readWith??chosenModel())
 }
 function apps(){
-  return `<p>Which apps do you use? I’ll use your choices to suggest agents. No account will be connected.</p>
+  return `<p>I’ll use your choices to suggest agents. No account will be connected.</p>
     ${searchField('Find an app','autofocus')}
     <div class="first-scroll first-apps">
     ${s.catalog.apps.map(app=>`<label class="first-choice" data-app="${h(app.name.toLowerCase())}">
@@ -228,7 +228,7 @@ function recommendations(){
   const choices=available.map(spec=>({spec,uses:spec.apps.filter(app=>visit.apps.has(app)),fits:visit.work.has(spec.group)}))
     .sort((a,b)=>b.fits-a.fits||b.uses.length-a.uses.length)
   return `<p>${choices.some(x=>x.fits)?'Agents for your kinds of work appear first.':choices.some(x=>x.uses.length)?'Agents that work with your apps appear first.':'These are starting points from Marketplace.'}
-    Choose up to five private agents to join you. They can use your local files and Brain. They cannot use your apps until you allow it.</p>
+    Choose up to five private agents to join you. They can use ${offered('folders')?'your local files and Brain':'your Brain'}. They cannot use your apps until you allow it.</p>
     ${kindsOfWork()}
     <div class="first-scroll" role="group" aria-label="Suggested agents">${choices.map(({spec,uses,fits})=>`
       <label class="first-choice">
@@ -288,7 +288,7 @@ function bind(box,key){
     if(read)api('privacy').then(privacy=>{
       if(privacy.modelMode!=='on_device_only')return
       offline=privacy.managed?'Your organisation set on-device only, so its pages cannot be read. Only the link will be saved.':
-        '“Only use models on this computer” is on, so its pages cannot be read yet. Only the link will be saved. To read it later, switch that off under Mind, Connections, Models, then use Add knowledge in Brain.'
+        '“Only use models on '+here()+'” is on, so its pages cannot be read yet. Only the link will be saved. To read it later, switch that off under Mind, Connections, Models, then use Add knowledge in Brain.'
       check()
     }).catch(()=>{})
     const check=()=>{
@@ -358,7 +358,7 @@ async function describe(box){
   api('privacy').then(privacy=>{
     if(privacy.modelMode!=='on_device_only')return
     const out=$('[data-offline]',box)
-    out.textContent='“Only use models on this computer” is on, so agents cannot browse or read websites until you allow it. '+
+    out.textContent='“Only use models on '+here()+'” is on, so agents cannot browse or read websites until you allow it. '+
       (privacy.managed?'Your organisation set this, and only your administrator can change it.':
         'A page you open yourself asks you first. You can switch it off after setup, under Mind, Connections, Models.')
     out.hidden=false

@@ -347,6 +347,8 @@ pub struct Host {
     pub model: Option<crate::delegation::Model>,
     /// Stands before the steps of a helper.
     pub prefix: String,
+    /// The job is in a room with other people.
+    pub shared: bool,
 }
 
 impl Host {
@@ -641,7 +643,7 @@ impl ToolHost for Host {
         }
         let (workspace, owner, job) = (self.workspace.clone(), self.owner.clone(), self.job.clone());
         // Nobody has to be watching.
-        let _ = self.store.events.send(Event::Delta { workspace, owner, job, thinking, text });
+        let _ = self.store.events.send(Event::Delta { workspace, owner, job, shared: self.shared, thinking, text });
     }
 }
 

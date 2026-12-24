@@ -48,6 +48,9 @@ export const onServer = (): Server | null => server;
 /** The address this person signed in with, for password managers. */
 export const signedInAs = (): string => address;
 export const offered = (_control: keyof typeof DESK): boolean => desk;
+/** Where Mercury itself runs, as the words of the interface say it. */
+export const here = (): string => (server ? "this server" : "this computer");
+export const productName = (): string => (server ? "Mercury" : "Mercury Local");
 /** Models, privacy and backups belong to the whole server, so only its owner changes them there. */
 export const runsTheCompany = (): boolean => !server || server.owner;
 

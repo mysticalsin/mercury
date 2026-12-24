@@ -31,8 +31,9 @@ pub enum Event {
     Hover { owner: String },
     /// Where the spoken conversation of its owner stands, as the windows show it. Never stored.
     Talk { owner: String, state: String },
-    /// Live text or reasoning of a running job. Never stored as is.
-    Delta { workspace: String, owner: String, job: String, thinking: bool, text: String },
+    /// Live text or reasoning of a running job. Never stored as is. `shared` when the job is in a
+    /// room, where other people may read it too.
+    Delta { workspace: String, owner: String, job: String, shared: bool, thinking: bool, text: String },
 }
 
 /// Set once at start by the trusted host process. Never writable through an action.

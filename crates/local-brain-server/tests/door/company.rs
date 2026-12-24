@@ -7,7 +7,7 @@ use agent_engine::{Kind, ProviderInput, Registry};
 use local_brain_server::crew::models::Providers;
 use serde_json::{Value, json};
 
-use crate::case::{Browser, Case, OWNER, Start, refused};
+use crate::case::{Browser, Case, Feed, MEMBER, OWNER, Start, refused};
 
 const MODEL: &str = "Office · m1";
 
@@ -62,8 +62,8 @@ async fn chat_on_the_model(browser: &Browser, wid: &str) -> (String, String) {
     (lead.as_str().unwrap().into(), thread["id"].as_str().unwrap().into())
 }
 
-#[tokio::test]
-async fn a_schedule_runs_with_nobody_connected_and_is_counted_until_a_limit_stops_it() {
+/// A server whose model is the pretend one. The folder keeps its settings.
+async fn office() -> (tempfile::TempDir, Case) {
     let folder = tempfile::tempdir().unwrap();
     let registry = Arc::new(Registry::open_with(folder.path(), Arc::new(|| false), vec![]).unwrap());
     let endpoint = provider().await;
@@ -77,7 +77,39 @@ async fn a_schedule_runs_with_nobody_connected_and_is_counted_until_a_limit_stop
     registry.save(saved).await.unwrap();
     let kept = registry.clone();
     let providers = Providers::new(move || Ok((None, kept.clone())));
-    let case = Case::with(Start { providers: Some(providers), ..Start::default() }).await;
+    (folder, Case::with(Start { providers: Some(providers), ..Start::default() }).await)
+}
+
+#[tokio::test]
+async fn an_answer_in_a_shared_room_reaches_its_people_while_it_is_written() {
+    let (_folder, case) = office().await;
+    let (owner, member, wid) = case.two().await;
+    let (_, private) = chat_on_the_model(&owner, &wid).await;
+    let agent = owner.act(&wid, "agent.hire", json!({"name": "Planner", "purpose": "Plan", "model": MODEL})).await;
+    let shared = json!([{"id": agent["id"], "version": agent["version"]}]);
+    let room = json!({"name": "Launch", "agents": [agent["id"]], "members": [MEMBER], "shareAgents": shared});
+    let room = owner.act(&wid, "room.save", room).await;
+    let state = owner.get(&format!("/api/w/{wid}")).await;
+    let entries = state["entries"].as_array().unwrap();
+    let thread = entries.iter().find(|e| e["kind"] == "thread" && e["target"] == room["id"]).unwrap()["id"].clone();
+
+    for (thread, reads) in [(json!(private), false), (thread, true)] {
+        let mut feed = Feed::open(&member).await;
+        let sent = owner.act(&wid, "job.send", json!({"thread": thread, "prompt": "Say something."})).await;
+        let job = ended(&case, "SELECT data FROM entries WHERE id=?", sent["id"].as_str().unwrap()).await;
+        assert_eq!((job["status"].as_str(), job["result"].as_str()), (Some("completed"), Some("Done.")), "{job}");
+        let mut heard = false;
+        // Everything the run sent is on its way by now.
+        while let Ok(Some(name)) = tokio::time::timeout(Duration::from_secs(1), feed.next()).await {
+            heard |= name == "delta";
+        }
+        assert_eq!(heard, reads, "{job}");
+    }
+}
+
+#[tokio::test]
+async fn a_schedule_runs_with_nobody_connected_and_is_counted_until_a_limit_stops_it() {
+    let (_folder, case) = office().await;
     let (owner, member, wid) = case.two().await;
 
     // A member sees nothing of it and changes nothing.

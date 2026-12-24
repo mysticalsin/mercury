@@ -6,7 +6,7 @@ import {api} from './api.js'
 import {icon,face} from './icons.js'
 import {$,on,h,button,dialog,dismiss,field,area,select,footer,confirmAction,toast,fail,fire,searchField} from './ui.js'
 import {block,setting,open} from './settings-ui.js'
-import {offered} from '../place.ts'
+import {here,offered} from '../place.ts'
 import {atHiring,levelBody,levelSelect,levelOf} from './levels.js'
 
 let connected=null, directory=null, loading=false, failure='', query='', wanted=''
@@ -47,7 +47,7 @@ window.addEventListener('workspace-changing',()=>{
 
 const statusText={connected:'Connected',needs_sign_in:'Needs sign in',unreachable:'Can’t reach'}
 const status=c=>c.forbidden?'Set by your organisation':c.blocked?'Blocked by On-device only':statusText[c.status]||c.status
-const offText='On-device only is on, so online apps, your own servers on other computers and connected programs are off. To use them, turn off “Only use models on this computer” under Mind, Connections, Models.'
+const offText=()=>'On-device only is on, so online apps, your own servers on other computers and connected programs are off. To use them, turn off “Only use models on '+here()+'” under Mind, Connections, Models.'
 
 /** Not working for a reason the person can put right from here. */
 const broken=c=>!c.forbidden&&!c.blocked&&c.status!=='connected'
@@ -92,7 +92,7 @@ export function appDirectory(){
   // Broken ones come first. The rest keep their order.
   const rows=[...connected.connections].sort((a,b)=>broken(b)-broken(a)).map(row).join('')+connected.pending.map(pendingRow).join('')+(connected.damaged||[]).map(damagedRow).join('')
   return block('Apps',
-    (connected.onDeviceOnly?setting('On-device only',offText,open('Open','go','mind/connections/models',true),'','Shield'):'')+
+    (connected.onDeviceOnly?setting('On-device only',offText(),open('Open','go','mind/connections/models',true),'','Shield'):'')+
     (rows||setting('No app yet','Connect one below. No agent can use it until you allow that agent.'))+
     setting('Add your own MCP server',connected.noCustomServers?'Set by your organisation.':'Connect a server by its address.',connected.noCustomServers?button('Add server','own-server','','btn','disabled'):open('Add server','own-server'),'','Plus')+
     (offered('localTools')?setting('Run an MCP program',connected.noPrograms?'Set by your organisation.':'A server that runs as a program on this computer.',connected.noPrograms?button('Add program','own-program','','btn','disabled'):open('Add program','own-program'),'','Terminal'):''),
@@ -182,7 +182,7 @@ on('app-page',name=>{
   const form=dialog(app.name,`<small>${h(app.category)}</small>
     ${app.methods.length>1?select('method','How to connect',app.methods.map(m=>[m.id,m.label]),method.id):''}
     <div class="way stack">${way(method)}</div>
-    <p class="dialog-hint">The connection is yours alone. Keys and sign-ins are kept in this computer’s protected storage, and no agent can use the app until you allow it.</p>
+    <p class="dialog-hint">The connection is yours alone. Keys and sign-ins are kept in ${here()}’s protected storage, and no agent can use the app until you allow it.</p>
     ${footer('Connect')}`,{width:480,submit:async data=>{
       await began(await api('connections',{app:app.name,method:method.id,values:values(data,method.fields)}),app.name)
       return false
@@ -252,7 +252,7 @@ function connectionPage(data,focus=''){
       ${t.state&&t.on?button('Accept','conn-accept',t.name,'btn',`aria-label="Accept ${h(t.tool)}"`):''}</div></div>`).join('')
   const box=dialog(c.name,`
     <div class="line"><span class="pill" role="status">${h(status(c))}</span><small>${h(c.account||c.where||'')}</small></div>
-    ${c.blocked?`<p>${h(offText)}</p>`:''}
+    ${c.blocked?`<p>${h(offText())}</p>`:''}
     ${trouble?`<p role="alert">${h(trouble)}</p>`:''}
     ${c.sendOnly?`<p>This sign-in can only send. ${button('Add reading','conn-again','','link')}</p>`:''}
     ${c.accounts>1?(c.isDefault?`<p class="dialog-hint">Agents use this account unless you name another.</p>`:

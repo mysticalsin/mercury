@@ -169,3 +169,39 @@ it("holds an agent lower in a room made from a plan", async () => {
   await waitFor(() => expect(posted.map(([op]) => op)).toContain("room.save"));
   expect(posted.find(([op]) => op === "room.save")![1].access).toEqual({ nora: "Read only" });
 });
+
+it("offers the people of the workspace in a new room, by name, and asks about private agents first", async () => {
+  data.members = [...fixture.workspace.members.filter((m) => m.address === me), { address: "sam@example.com", name: "Sam Reed" }];
+  const together = room({ members: ["sam@example.com"], shared: true });
+  await go([together]);
+  expect(q('.roster-row[data-key="r1"]').textContent).toContain("2 agents · 2 people");
+  await go([together, run("theirs", "completed", { owner: "sam@example.com", prompt: "Hello" })]);
+  expect(q('.turn[data-job="theirs"] .sender').textContent).toBe("Sam Reed");
+
+  posted.length = 0;
+  const { fire } = await import("../shell/ui.js") as any;
+  await fire("room-form", "");
+  const save = q<HTMLButtonElement>("#dialog [type=submit]");
+  q<HTMLInputElement>('#dialog input[name="name"]').value = "Autumn";
+  const sam = q<HTMLInputElement>('#dialog input[name="members"][value="sam@example.com"]');
+  expect(sam.closest("label")!.textContent).toContain("Sam Reed");
+  fireEvent.click(sam);
+  fireEvent.input(sam);
+  // Mercury is the person's own, so it cannot stand in a room with others.
+  expect([save.disabled, q('#dialog [data-private="mercury"]').hidden]).toEqual([true, false]);
+  fireEvent.click(q('#dialog [data-take-out="mercury"]'));
+  const nora = q<HTMLInputElement>('#dialog input[name="agents"][value="nora"]');
+  fireEvent.click(nora);
+  fireEvent.input(nora);
+  const share = q<HTMLInputElement>('#dialog input[name="shareAgents"][value="nora"]');
+  if (share) {
+    expect(save.disabled).toBe(true);
+    fireEvent.click(share);
+    fireEvent.input(share);
+  }
+  expect(save.disabled).toBe(false);
+  q<HTMLFormElement>("#dialog form").requestSubmit();
+  await waitFor(() => expect(posted.map(([op]) => op)).toContain("room.save"));
+  const saved = posted.find(([op]) => op === "room.save")![1];
+  expect([saved.members, saved.shared, saved.agents]).toEqual([["sam@example.com"], true, ["nora"]]);
+});

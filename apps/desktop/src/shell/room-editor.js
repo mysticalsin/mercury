@@ -1,6 +1,6 @@
 import {s,all,get,mine,lead,action,navigate} from './state.js'
 import {byActivity} from './roster.js'
-import {face} from './icons.js'
+import {face,icon} from './icons.js'
 import {$,$$,h,rev,on,dialog,area,footer,select,choices,checkbox,checked} from './ui.js'
 
 on('room-form',key=>{
@@ -10,11 +10,17 @@ on('room-form',key=>{
   const roster=new Map(agentsList.map(a=>[a.id,a]))
   let order=initial.filter(key=>roster.has(key))
   const list=agentsList.map(a=>`<label class="participant">${face(a,28)}<span class="fill">${h(a.name)}<small>Agent</small></span><input type="checkbox" name="agents" value="${a.id}" ${checked(initial.includes(a.id))}></label>`).join('')
-  const team=s.ws.members.filter(m=>m.address!==s.ws.actor)
+  const team=s.ws.members.filter(m=>m.address!==s.ws.actor).map(m=>`<label class="participant">${icon('UserRound',22)}<span class="fill">${h(m.name)}<small>${h(m.address)}</small></span><input type="checkbox" name="members" value="${h(m.address)}" ${checked(r?.members.includes(m.address))}></label>`).join('')
   // Outside agents are the owner's own, and only the owner invites them.
   const guests=r&&mine(r)?all('outside'):[]
   dialog(r?'Room settings':'New room',`<input type="text" name="name" required maxlength="100" value="${h(r?.name||plan?.roomPlan)}" aria-label="Room name" placeholder="What’s it for? e.g. Larkspur deal" autofocus>
-    <div><small>Who’s in it</small><div class="participant-list">${list}</div></div>
+    <div><small>Who’s in it</small><div class="participant-list">${list}${team}</div></div>
+    ${team?`<p class="dialog-hint" data-people hidden>People you add can read the room’s history and files. Changes to the roster or access settings stop pending work.</p>
+      <div class="room-checks stack" hidden>
+        <strong>Private agents</strong>
+        <p class="dialog-hint">Take out private agents before sharing, or review a specialist’s settings to share it with your entire workspace.</p>
+        ${agentsList.filter(a=>a.scope==='private').map(review).join('')}
+      </div>`:''}
     <small class="room-capacity" role="status" hidden></small>
     ${r||plan?`${select('lead','Lead',order.map(key=>[key,roster.get(key).name]),r?.lead||order[0])}
       <div class="field-row">
@@ -31,17 +37,10 @@ on('room-form',key=>{
         ${guests.map(a=>checkbox('guests',h(a.name+' · '+a.endpoint),r.guests?.some(g=>g.id===a.id),a.id)).join('')}</div>`:''}
       ${area('goal','Goal',r?.goal,'maxlength="4000"')}${area('rules','Rules',r?.rules,'maxlength="10000"')}
       ${select('reports','Reports to',[['','No manager'],...s.ws.members.map(m=>[m.address,m.name])],r?.reports)}
-      ${checkbox('shared','People in the workspace you add',r?.shared)}
-      <p class="dialog-hint">People you add can read the room’s history and files. Changes to the roster or access settings stop pending work.</p>
-      <div class="room-checks stack" hidden>
-        <strong>Private agents</strong>
-        <p class="dialog-hint">Take out private agents before sharing, or review a specialist’s settings to share it with your entire workspace.</p>
-        ${agentsList.filter(a=>a.scope==='private').map(review).join('')}
-      </div>
-      ${team.map(m=>checkbox('members',h(m.name+' · '+m.address),r?.members.includes(m.address),m.address)).join('')}`:''}
+`:''}
     ${footer(r?'Save':'Create room')}`,{
     cls:'room-form',width:522,init:box=>{
-      const shared=box.elements.shared, moderator=box.elements.lead
+      const moderator=box.elements.lead
       const options=$$('input[name=agents]',box)
       const people=$$('input[name=members]',box)
       const update=()=>{
@@ -62,17 +61,19 @@ on('room-form',key=>{
         status.hidden=!limit
         if(limit)status.textContent=order.length>=12?'A room can have up to 12 agents.':'A room can have up to 50 people and agents, including you.'
         let blocked=false
-        if(shared){
+        if(people.length){
+          const shared=people.some(el=>el.checked)
           const list=$('.room-checks',box)
           const access=box.elements.permission
-          const automatic=$('option[value="Just do it"]',access)
+          const automatic=access&&$('option[value="Just do it"]',access)
           if(automatic){
-            automatic.disabled=shared.checked
-            if(shared.checked&&access.value===automatic.value)access.value='Ask me first'
+            automatic.disabled=shared
+            if(shared&&access.value===automatic.value)access.value='Ask me first'
           }
+          $('[data-people]',box).hidden=!shared
           list.hidden=true
           for(const item of $$('[data-private]',list)){
-            const visible=shared.checked&&order.includes(item.dataset.private)
+            const visible=shared&&order.includes(item.dataset.private)
             const allow=$('input',item)
             item.hidden=!visible
             if(visible){
@@ -83,12 +84,7 @@ on('room-form',key=>{
         }
         $('[type=submit]',box).disabled=blocked||!box.elements.name.value.trim()||!order.length||total>50
       }
-      box.oninput=event=>{
-        const el=event.target
-        if(el.name==='members'&&el.checked)shared.checked=true
-        if(el===shared&&!shared.checked)people.forEach(person=>person.checked=false)
-        update()
-      }
+      box.oninput=update
       box.onclick=event=>{
         const remove=event.target.closest('[data-take-out]')
         if(!remove)return
@@ -109,7 +105,7 @@ on('room-form',key=>{
         delete data[name]
       }
       delete data.guests
-      const saved=await action('room.save',{...data,...(r||plan?{access}:{}),...(guests.length?{guests:input.getAll('guests')}:{}),agents:order,shareAgents,members:input.getAll('members'),shared:!!data.shared,plan:plan?.id||'',
+      const saved=await action('room.save',{...data,...(r||plan?{access}:{}),...(guests.length?{guests:input.getAll('guests')}:{}),agents:order,shareAgents,members:input.getAll('members'),shared:!!input.getAll('members').length,plan:plan?.id||'',
         lead:order.includes(data.lead)?data.lead:order[0],...(r?rev(r):{})})
       navigate('agents/'+saved.id)
     }

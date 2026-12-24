@@ -6,7 +6,7 @@ import {modelOffer} from './model-offer.js'
 import {$,h,button,on,dialog,footer,toast,guard,confirmAction} from './ui.js'
 import {icon} from './icons.js'
 import {block,setting,open,muted} from './settings-ui.js'
-import {offered} from '../place.ts'
+import {here,offered} from '../place.ts'
 import {companyLimits} from './server-limits.js'
 
 // What the server last said. Asked once per visit to the workspace, and again after a change or
@@ -63,7 +63,7 @@ export function plans(){
   if(!asked)load()
   const failure=failed?`<p class="form-error" role="alert">${h(failed)}</p>`:''
   const waiting=text=>`<p class="dialog-hint" role="status">${h(text)}</p>`
-  const lock=setup?.onDeviceOnly?line('“Only use models on this computer” is on. Programs and keys that send to another computer are not used while it is.'):''
+  const lock=setup?.onDeviceOnly?line('“Only use models on '+here()+'” is on. Programs and keys that send to another computer are not used while it is.'):''
   const models=(s.session.capabilities.models||[]).filter(m=>m!=='Local tools')
   return failure+lock+modelOffer()+
     (offered('localModels')?block('Your plans',programs?programs.map(programRow).join(''):waiting('Looking for programs on this Mac…'),

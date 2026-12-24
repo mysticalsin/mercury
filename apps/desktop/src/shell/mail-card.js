@@ -1,6 +1,6 @@
 // A mail card: the message the way it arrives, who it goes from, and what is known about its sending.
 // Nothing leaves without a press here.
-import {s,action,get,mine,needsAction} from './state.js'
+import {s,action,get,mine,needsAction,who} from './state.js'
 import {icon} from './icons.js'
 import {h,on,button,ib,option,rev,toast,date,clock} from './ui.js'
 
@@ -78,7 +78,7 @@ export function mailCard(j,full,queue) {
     ${said(j)?`<p role="status">${h(said(j))}</p>`:''}
     ${can&&!busy?`<small>${h(note)}</small>${chosen&&(!chosen.draft||!chosen.look)?button('Reconnect to add drafts','go','settings/connections','link'):''}`:''}
     ${can?`<small data-scroll-hint hidden>Read to the end to enable the button.</small>
-      <div class="flex end wrap" data-answers>${buttons}</div>`:`<small>Waiting for ${h(j.owner)}</small>`}
+      <div class="flex end wrap" data-answers>${buttons}</div>`:`<small>Waiting for ${h(who(j.owner))}</small>`}
   </section>`
 }
 

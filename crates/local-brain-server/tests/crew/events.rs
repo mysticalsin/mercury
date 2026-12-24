@@ -44,7 +44,7 @@ impl Feed {
 }
 
 fn delta(wid: &str, owner: &str, text: &str) -> Event {
-    Event::Delta { workspace: wid.into(), owner: owner.into(), job: "job-1".into(), thinking: false, text: text.into() }
+    Event::Delta { workspace: wid.into(), owner: owner.into(), job: "job-1".into(), shared: false, thinking: false, text: text.into() }
 }
 
 #[tokio::test]
