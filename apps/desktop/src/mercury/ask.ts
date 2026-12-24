@@ -5,22 +5,30 @@ export function askOnce(question: string): Promise<boolean> {
   return new Promise((answered) => {
     const box = document.createElement("dialog");
     box.setAttribute("aria-label", "Allow this once");
-    box.style.maxWidth = "460px";
-    const words = document.createElement("p");
-    words.textContent = question;
+    box.style.width = "460px";
+    const part = (tag: string, name: string, text = "") => {
+      const made = document.createElement(tag);
+      made.className = name;
+      made.textContent = text;
+      return made;
+    };
+    const title = part("div", "dialog-title");
+    title.append(part("h2", "", "Allow this once"));
+    const words = part("p", "dialog-hint", question);
     words.style.overflowWrap = "anywhere";
     // No form: the shell cancels every form, and the box would stay open.
-    const row = document.createElement("div");
-    row.style.cssText = "display:flex;gap:8px;justify-content:flex-end";
-    for (const [value, label] of [["no", "Cancel"], ["yes", "Allow once"]]) {
+    const row = part("footer", "form-end");
+    for (const [value, label, look] of [["no", "Cancel", "btn"], ["yes", "Allow once", "primary"]]) {
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "btn";
+      button.className = look;
       button.textContent = label;
       button.addEventListener("click", () => box.close(value));
       row.append(button);
     }
-    box.append(words, row);
+    const body = part("div", "dialog-body");
+    body.append(title, words, row);
+    box.append(body);
     box.addEventListener("close", () => {
       box.remove();
       answered(box.returnValue === "yes");

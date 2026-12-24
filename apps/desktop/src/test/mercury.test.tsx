@@ -977,7 +977,7 @@ describe("Mercury section", () => {
 
   it("keeps the on-device lock and the model in Connections", async () => {
     const host = open("connections/models");
-    const lock = await screen.findByRole("switch", { name: /Only use models on this computer/ });
+    const lock = await screen.findByRole("switch", { name: /^On-device only/ });
     expect(lock).toBeChecked();
     fireEvent.click(lock);
     await waitFor(() => expect(lock).not.toBeChecked());
@@ -1910,14 +1910,14 @@ describe("Mercury section", () => {
 
     it("changes only the model switch, on top of what the server has now", async () => {
       const host = open("connections/models");
-      const lock = await screen.findByRole("switch", { name: /Only use models on this computer/ });
+      const lock = await screen.findByRole("switch", { name: /^On-device only/ });
       now = { ...SERVER, mcpSafeAppendOnly: false };
       fireEvent.click(lock);
       await waitFor(() => expect(posted()).toEqual([{ ...now, modelMode: "on_device_only" }]));
 
       readable = false;
       vi.mocked(globalThis.fetch).mockClear();
-      fireEvent.click(screen.getByRole("switch", { name: /Only use models on this computer/ }));
+      fireEvent.click(screen.getByRole("switch", { name: /^On-device only/ }));
       await waitFor(() => expect(host.say).toHaveBeenLastCalledWith(expect.stringMatching(/nothing was changed/)));
       expect(posted()).toEqual([]);
     });

@@ -39,7 +39,7 @@ const pageShown={
 }
 export const shownSettings=()=>Object.fromEntries(Object.entries(settingsMap).map(([group,items])=>
   [group,Object.fromEntries(Object.entries(items).filter(([key])=>pageShown[key]?.()??true))]))
-const defaultAccent={Graphite:'#f5f5f4',Dusk:'#c0b7f2',Light:'#242424',Harbor:'#a4c2ec',Umber:'#ece0d0'}
+export const defaultAccent={Graphite:'#f5f5f4',Dusk:'#c0b7f2',Light:'#242424',Harbor:'#a4c2ec',Umber:'#ece0d0'}
 export function applyTheme(prefs) {
   const html=document.documentElement
   html.dataset.look=prefs.look
@@ -72,7 +72,7 @@ function phoneButtons() {
     ib('Camera','Quick capture','phone-capture','','phone-only',18)
 }
 function top(listed) {
-  return `<header class="top" data-tauri-drag-region="deep">${listButton(listed)}${workspaceButton()}${button(`${icon('Search',14)}<span>Search or ask Mercury</span><kbd>⌘K</kbd>`,'search','','omni','aria-keyshortcuts="Meta+k Control+k"')}${s.offline?button(icon('WifiOff')+' Offline · Retry','retry','','btn danger'):''}${phoneButtons()}</header>`
+  return `<header class="top" data-tauri-drag-region="deep">${listButton(listed)}${workspaceButton()}${button(`${icon('Search',14)}<span class="clip">Search or ask Mercury</span><kbd>⌘K</kbd>`,'search','','omni','aria-keyshortcuts="Meta+k Control+k"')}${s.offline?button(icon('WifiOff')+' Offline · Retry','retry','','btn danger'):''}${phoneButtons()}</header>`
 }
 function navigation() {
   return `<nav class="nav-rail" aria-label="Main">

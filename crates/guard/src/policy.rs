@@ -13,9 +13,9 @@ use workspace_core::privacy::load_privacy_settings;
 /// Where the person's own setting is, for a refusal to say how to change it.
 pub fn switch() -> &'static str {
     if on_server() {
-        "the owner of this server can switch off \"Only use models on this server\" under Mind, Connections, Models"
+        "the owner of this server can switch off On-device only under Settings, Models and keys"
     } else {
-        "switch off \"Only use models on this computer\" under Mind, Connections, Models"
+        "switch off On-device only under Settings, Models and keys"
     }
 }
 

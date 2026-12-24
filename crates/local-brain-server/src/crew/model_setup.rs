@@ -88,7 +88,7 @@ async fn setup(State(state): State<CrewState>) -> Reply {
     Ok(Json(json!({
         "keys": keys, "others": others,
         "onDeviceOnly": ::guard::policy::on_device_only(Some(&vault)),
-        "models": config.models(),
+        "models": config.listed_models(),
     })))
 }
 
@@ -159,6 +159,10 @@ async fn save_key(
     let address = if custom { p.address.trim().trim_end_matches('/') } else { p.kind.defaults().1 }.to_string();
     if address.is_empty() {
         return Err(refused("Enter the address of the server."));
+    }
+    let web = url::Url::parse(&address).is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host());
+    if !web {
+        return Err(refused("That is not an address. Enter one that starts with http:// or https://."));
     }
     let known = registry.list().into_iter().find(|view| {
         if custom { view.id == p.id } else { view.kind == p.kind && ::guard::secrets::same_origin(&view.endpoint, &address) }

@@ -63,7 +63,7 @@ button.setting-row {width:100%;border-radius:0}
 .colours .setting-box {padding-bottom:20px}
 .swatches {display:flex;align-items:center}
 .accent-swatch {width:30px;height:30px;border-radius:50%}
-.accent-swatch i {border-radius:50%;width:20px;height:20px;display:block}
+.accent-swatch i {border-radius:50%;width:20px;height:20px;display:block;box-shadow:0 0 0 1px var(--border)}
 .accent-swatch.active i {outline:2px solid var(--text);outline-offset:2px}
 .icon-swatch {width:48px;height:48px}
 .icon-swatch.active .mark {outline-offset:4px}
@@ -94,6 +94,7 @@ button.setting-row {width:100%;border-radius:0}
 @media(max-width:760px){.settings-page {width:calc(100% - 28px);padding-top:28px}.settings-list{width:142px;padding-right:4px}.setting-link{font-size:.85rem;gap:4px;padding:4px}.settings-menu kbd{display:none}.setting-box{padding:0 12px}.setting-link>.ico{display:none}}
 
 .settings-menu .setting-results {padding:12px 0}
+.setting-scroll .model-offer {margin-block:16px}
 .setting-results p {padding:14px}
 .setting-results .menu-item {align-items:center;min-height:48px;white-space:normal}
 .setting-results .menu-item span {flex:1;overflow-wrap:anywhere}

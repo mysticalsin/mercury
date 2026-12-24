@@ -15,7 +15,7 @@ import {block,setting,open,muted,imageInput,ownersOnly} from './settings-ui.js'
 
 function person(m) {
   const manage=s.ws.role==='owner' && m.address!==s.ws.actor || s.ws.role==='admin' && m.role==='member'
-  return `<div class="setting-row"><span class="avatar">${h(m.name[0]?.toUpperCase())}</span>
+  return `<div class="setting-row">${m.address===s.ws.actor&&s.ws.personal.photo?`<img class="avatar" src="${h(s.ws.personal.photo)}" alt="">`:`<span class="avatar">${h(m.name[0]?.toUpperCase())}</span>`}
     <div class="fill"><h4>${h(m.name)}${m.address===s.ws.actor?' (you)':''}</h4><p>${h(m.address)}</p></div>
     <span class="pill">${h(m.role)}</span>${manage?ib('Ellipsis','Manage '+m.name,'manage-person',m.address):''}</div>`
 }

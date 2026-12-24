@@ -290,7 +290,7 @@ function bind(box,key){
     if(read)api('privacy').then(privacy=>{
       if(privacy.modelMode!=='on_device_only')return
       offline=privacy.managed?'Your organisation set on-device only, so its pages cannot be read. Only the link will be saved.':
-        '“Only use models on '+here()+'” is on, so its pages cannot be read yet. Only the link will be saved. To read it later, switch that off under Mind, Connections, Models, then use Add knowledge in Brain.'
+        'On-device only is on, so its pages cannot be read yet. Only the link will be saved. To read it later, switch that off under Settings, Models and keys, then use Add knowledge in Brain.'
       check()
     }).catch(()=>{})
     const check=()=>{
@@ -362,9 +362,9 @@ async function describe(box){
   api('privacy').then(privacy=>{
     if(privacy.modelMode!=='on_device_only')return
     const out=$('[data-offline]',box)
-    out.textContent='“Only use models on '+here()+'” is on, so agents cannot browse or read websites until you allow it. '+
+    out.textContent='On-device only is on, so agents cannot browse or read websites until you allow it. '+
       (privacy.managed?'Your organisation set this, and only your administrator can change it.':
-        'A page you open yourself asks you first. You can switch it off after setup, under Mind, Connections, Models.')
+        'A page you open yourself asks you first. You can switch it off after setup, under Settings, Models and keys.')
     out.hidden=false
   }).catch(()=>{})
   const hover=offered('hover')?await api('hover').catch(()=>null):null

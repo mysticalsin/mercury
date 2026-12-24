@@ -1,17 +1,17 @@
 import {s,draw} from './state.js'
 import {api} from './api.js'
-import {findModels} from './models.js'
+import {findModels,lookOnce} from './models.js'
 import {limitLines} from './model-card.js'
 import {modelOffer} from './model-offer.js'
 import {$,h,button,on,dialog,footer,toast,guard,confirmAction} from './ui.js'
 import {icon} from './icons.js'
 import {block,setting,open,muted} from './settings-ui.js'
-import {here,offered} from '../place.ts'
+import {here,offered,runsTheCompany} from '../place.ts'
 import {companyLimits} from './server-limits.js'
 
 // What the server last said. Asked once per visit to the workspace, and again after a change or
 // Check again, because asking about a program starts it.
-let setup=null,programs=null,asked=false,failed=''
+let setup=null,programs=null,privacy=null,asked=false,failed=''
 export async function load(){
   asked=true
   failed=''
@@ -19,9 +19,11 @@ export async function load(){
     try{keep(await api(path))}catch(error){failed=error.message}
     draw()
   }
+  // Only says who may move the switch, so a refusal here is no error of the page.
+  api('privacy').then(v=>{privacy=v;draw()}).catch(()=>{})
   await Promise.all([got('model-setup',v=>setup=v),offered('localModels')&&got('model-setup/programs',v=>programs=v.programs)])
 }
-window.addEventListener('workspace-changing',()=>{setup=programs=null;asked=false})
+window.addEventListener('workspace-changing',()=>{setup=programs=privacy=null;asked=false})
 // A key can be refused in a chat, so the saved rows are read again. This starts no program.
 const reread=()=>api('model-setup').then(found=>{setup=found;draw()}).catch(()=>{})
 window.addEventListener('hashchange',()=>{if(asked&&location.hash==='#settings/plans')reread()})
@@ -59,13 +61,30 @@ function keyRow(name,kind,saved,note){
 // The key that was just checked or tested and did answer.
 let worked=''
 
+function onDevice(){
+  if(!setup)return ''
+  const on=setup.onDeviceOnly
+  const may=privacy&&!privacy.managed&&runsTheCompany()
+  return block('',setting('On-device only',on?
+      'Nothing is sent to another computer by itself. Programs and keys that send there are not used. Reading a web page or downloading a model asks you first.':
+      'Off. Models, agents and online apps may send to other computers.',
+    may?button('<i></i>','on-device','','switch',`role="switch" data-focus="switch-on-device" aria-label="On-device only" aria-checked="${on}"`):
+      muted(privacy?.managed?'Set by your organisation':on?'On':'Off')))
+}
+on('on-device',async()=>{
+  await api('privacy',{modelMode:setup.onDeviceOnly?'cloud_enabled':'on_device_only'})
+  window.dispatchEvent(new Event('mercury-privacy-chosen'))
+  privacy=null
+  await changed()
+})
+
 export function plans(){
+  lookOnce()
   if(!asked)load()
   const failure=failed?`<p class="form-error" role="alert">${h(failed)}</p>`:''
   const waiting=text=>`<p class="dialog-hint" role="status">${h(text)}</p>`
-  const lock=setup?.onDeviceOnly?line('“Only use models on '+here()+'” is on. Programs and keys that send to another computer are not used while it is.'):''
   const models=(s.session.capabilities.models||[]).filter(m=>m!=='Local tools')
-  return failure+lock+modelOffer()+
+  return failure+onDevice()+modelOffer()+
     (offered('localModels')?block('Your plans',programs?programs.map(programRow).join(''):waiting('Looking for programs on this Mac…'),
       'their own programs on this Mac',open('Check again','check-programs'),'provider-list'):'')+
     block('Your API keys',setup?setup.keys.map(k=>keyRow(k.name,k.kind,k.saved,'No key saved')).join('')+

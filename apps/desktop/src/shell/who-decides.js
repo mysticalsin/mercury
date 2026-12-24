@@ -1,5 +1,6 @@
 // Settings, Who decides: the short rules, when somebody is away, and the card of a colleague's run
 // that a rule gives to this person.
+import {startOfDay} from './time.js'
 import {s,action,get,all,agents,who,afterDraw} from './state.js'
 import {weighed} from './weigh-card.js'
 import {$,on,h,button,dialog,field,footer,select,date,clock,toast,confirmAction,dismiss} from './ui.js'
@@ -60,7 +61,7 @@ on('rule-hint',async id=>{
   toast('Rule added')
 })
 on('away-set',()=>dialog('When are you back?',field('until','Back on','','type="date" required autofocus')+footer('Save'),{submit:v=>{
-  const until=new Date(v.until+'T00:00').getTime()
+  const until=startOfDay(v.until)
   if(!(until>Date.now())){toast('Choose a later day.',true);return false}
   return action('decide.away',{until})
 }}))

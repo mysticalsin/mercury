@@ -708,7 +708,7 @@ export function MindHomeView({
               >
                 <Cpu size={11} />
                 {privacy.modelMode === "on_device_only"
-                  ? `Only models on ${here()}`
+                  ? "On-device only"
                   : "Cloud models allowed"}
               </button>
             </span>

@@ -11,7 +11,7 @@ For IT and security teams. Outside addresses are in [outbound.md](outbound.md).
 
 ## What may leave the Mac
 
-"Only use models on this computer" is on for a new installation. While it is on, agents and schedules send nothing to
+On-device only is on for a new installation. While it is on, agents and schedules send nothing to
 another computer, and Mercury asks before each web page, download or company server that a person asks for. An
 organisation can hold it on and limit providers, models, apps, folders and features ([admin.md](admin.md)). What it
 covers exactly is in [outbound.md](outbound.md).
@@ -46,9 +46,8 @@ folders applies.
 ## The Brain
 
 - Permissions are applied before anything is ranked. The index used to search by meaning is built on this Mac.
-- A picture is sent to a model on another computer only after the person allows it, never while "Only use models on
-  this computer" is on, and a row is recorded before it leaves. The yes covers only pictures added by hand
-  afterwards, never those already waiting or copied from a connected folder.
+- A picture is sent to a model on another computer only after the person allows it, never while On-device only is on, and a row is
+  recorded before it leaves. The yes covers only pictures added by hand afterwards, never those already waiting or copied from a connected folder.
 - A forgotten contact leaves a salted SHA-256 fingerprint so an automatic source does not add them again. It is not
   the name or address, but someone who has the database and guesses an address can check the guess.
 - A deleted shared entry, with its text, stays in the database for 30 days so that it can be restored.
@@ -111,7 +110,7 @@ with the same risk and input.
 
 Off for every account until you switch it on. While it is on, Mercury sends only read requests to that account: the
 headers and first lines of recent mail, mentions and direct messages, unanswered invitations, assigned issues and
-requested reviews. The requests follow your organisation's rules and "Only use models on this computer", and each look
+requested reviews. The requests follow your organisation's rules and On-device only, and each look
 is a row in the record of actions. Mercury keeps the sender, a title, about 200 characters and a link, never the whole
 message. All of it is screened like any other text from outside, and the list your lead agent reads says only what kind
 of thing waits. A model sorts only on this computer, unless you allowed a cloud model for that account. The entries

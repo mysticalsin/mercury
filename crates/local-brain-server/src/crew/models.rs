@@ -33,6 +33,12 @@ impl Providers {
         let stopped = statuses.iter().filter(|status| matches!(status.state, State::WrongKey | State::SignedOut | State::Limited));
         *config.stopped.write().expect("stopped lock") = stopped.map(|status| status.name.clone()).collect();
         let found: Vec<_> = statuses.into_iter().flat_map(|status| status.models).collect();
+        let mut seen = std::collections::HashSet::new();
+        let twins = found.iter().filter(|model| {
+            let provider = providers.iter().find(|provider| provider.name == model.provider);
+            provider.is_some_and(|provider| !seen.insert((service(&provider.endpoint), model.model.clone())))
+        });
+        *config.twins.write().expect("twins lock") = twins.map(|model| model.label.clone()).collect();
         let offers = found.iter().filter_map(|model| {
             let provider = providers.iter().find(|provider| provider.name == model.provider)?;
             Some((model.label.clone(), Offer::new(model, provider)))
@@ -42,6 +48,11 @@ impl Providers {
         *config.models.write().expect("models lock") = labels.collect();
         true
     }
+}
+
+/// An address as the service behind it: `localhost` is this computer's own address.
+fn service(address: &str) -> String {
+    address.trim_end_matches('/').to_lowercase().replacen("//localhost", "//127.0.0.1", 1)
 }
 
 impl Providers {

@@ -8,7 +8,7 @@ packages, and it cannot see an address that is put together while Mercury runs.
 Mercury has no analytics, no crash reporting and no update check. Saved diagnostics stay on the Mac until a person
 shares them.
 
-## What "Only use models on this computer" covers
+## What On-device only covers
 
 The setting is under Mercury's mind, Connections, Models. It is **on** for a new installation. An organisation can
 hold it on with `onDeviceOnly` ([admin.md](admin.md)), and then nothing below is asked: it is refused.

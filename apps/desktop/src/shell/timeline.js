@@ -43,7 +43,10 @@ function day(items){
     <div>${icon('CalendarDays',17)}Meetings</div>${lanes.map(({agent,height})=>
       agent.id?button(face(agent,18)+h(agent.name),'agent',agent.id,'clip',`style="height:${height}px"`):
       `<div style="height:${height}px">${icon('UsersRound',16)}${agent.name}</div>`).join('')}</div>`
-  const ticks=Array.from({length:12},(_,i)=>`<span>${(i+7)%12+1} ${i<4?'am':'pm'}</span>`).join('')
+  // The label of the present time stands in the same row, so the hours under it give way.
+  const [before,after]=pct<5?[3,10]:pct>95?[10,3]:[7,7]
+  const covered=at=>pct>0&&pct<100&&at>pct-before&&at<pct+after
+  const ticks=Array.from({length:12},(_,i)=>`<span${covered(i*100/12)?' style="visibility:hidden"':''}>${(i+7)%12+1} ${i<4?'am':'pm'}</span>`).join('')
   const right=`<div class="timeline-scale" style="--pos:${pct}%">
     <div class="times">${ticks}</div>
     <div class="time-data"><div class="time-row calendar">${button('Connect your calendar','app-detail','Google Calendar','btn')}</div>

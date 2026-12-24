@@ -12,7 +12,7 @@ import {serverPeople} from './server-people.js'
 import {serverBackup} from './server-backup.js'
 import {deciding} from './who-decides.js'
 import {outsideSettings} from './outside-links.js'
-import {working,frame,settingsMap,shownSettings,accents,appIcons} from './shell.js'
+import {working,frame,settingsMap,shownSettings,accents,appIcons,defaultAccent} from './shell.js'
 import {supported as canDetach} from './companion.js'
 import {pins} from './dock.js'
 import {icon,face,mark} from './icons.js'
@@ -24,6 +24,7 @@ import {can} from '../native.ts'
 import './help.js'
 import {workspaceSettings} from './people.js'
 import {plans} from './providers.js'
+import {lookOnce} from './models.js'
 import {connected,connections} from './connections.js'
 import {secrets} from './secrets.js'
 
@@ -91,7 +92,7 @@ function appearance(){
   const looks=[['Graphite','Neutral greys','#101010','#1a1a1a','#cecece'],['Harbor','Cool slate','#0e131a','#171b23','#c7cedb'],['Umber','Warm greys','#14110e','#1c1815','#d2c9bc'],['Dusk','Violet dark','#100f16','#1b1821','#cec8d8'],['Light','Soft whites','#ebeae9','#fafaf9','#353535']]
   const themes=looks.map(([name,subtitle,bg,paper,ink])=>button(`<span class="preview-look" style="--paper:${paper};--frame:${bg};--ink:${ink};--sample:${appIcons[name]||'#333'}"><i></i><i></i><i></i><i></i></span><span>${name}</span><small>${subtitle}</small>`,
     'setting','personal|look|'+name,'look'+selected(p.look===name),`aria-label="${name}" aria-pressed="${name===p.look}"`)).join('')
-  const colors=Object.entries(accents).map(([name,color])=>button(`<i style="background:${color}"></i>`,'setting','personal|accent|'+name,'accent-swatch'+selected(p.accent===name),`aria-label="${name} accent" aria-pressed="${p.accent===name}"`)).join('')
+  const colors=Object.entries(accents).map(([name,color])=>button(`<i style="background:${name==='Default'?defaultAccent[p.look]:color}"></i>`,'setting','personal|accent|'+name,'accent-swatch'+selected(p.accent===name),`aria-label="${name} accent" aria-pressed="${p.accent===name}"`)).join('')
   const icons=Object.entries(appIcons).map(([name,color])=>button(mark(35),'setting','personal|icon|'+name,'icon-swatch'+selected(p.icon===name),`aria-label="${name} app icon" aria-pressed="${p.icon===name}" style="--icon-bg:${color};--icon-fg:${name==='Graphite'?'white':'#111'}"`)).join('')
   return block('Look',`<div class="look-row">${themes}</div>`,'','','looks')+
     block('Colour and text',
@@ -152,6 +153,7 @@ function dockSettings(){
     block('Position on edge',setting('Vertical position','Drag the dock or adjust with the arrow keys.',range('dockY','Position on edge',0,100)))
 }
 function runDefaults(){
+  lookOnce()
   const w=s.ws.workspace, admin=s.ws.admin
   return block('Every new agent',
     setting('Thinks with','New agents start with this model. Change it for an individual agent in its own settings, or choose one just for a chat.',admin?selectPref('model','Thinks with',s.session.capabilities.models,'workspace'):ownersOnly(w.model))+
@@ -200,7 +202,7 @@ function privacy(){
       setting('Analytics cookies','Mercury sets no tracking cookies.',muted('None'))+
       setting('Usage analytics',`Mercury has no analytics service. Your records and activity stay ${onServer()?'on the server':'on this computer'}.`,muted('Off')))+
     block('AI and your data',
-      (runsTheCompany()?setting(onServer()?'Only models on the server':'Only models on this computer','The switch that keeps your words away from cloud models is under Mind, Connections, Models.',open('Open','go','mind/connections/models',true)):'')+
+      (runsTheCompany()?setting('On-device only','The switch that keeps your words away from cloud models is under Models and keys.',open('Open','go','settings/plans',true)):'')+
       (offered('assistants')||onServer()?setting('What your AI tools can read','A tool with a key reads what that key covers, including your notes if you chose them. Locked notes are never read.',open('Open','go','mind/connections/mcp',true)):''))+
     block('Danger zone',setting('Delete your account',onServer()?'Delete your account on this server, its private work and workspaces where you’re the only member.':'Delete this local account, its private work and workspaces where you’re the only member.',button('Delete account…','delete-account','','quiet danger')))
 }
@@ -215,7 +217,7 @@ function mercury(){
       (offered('notch')?setting('Work and decisions','See activity in the notch.',open('Notch','go','settings/notch',true)):''))
 }
 function about(){
-  return block('About',setting('Licences','The open source parts inside Mercury, and their licence texts.',open('Show','licences')))
+  return block('About',setting('Version',__MERCURY_BUILD__?'Build '+__MERCURY_BUILD__:'',muted(__MERCURY_VERSION__))+setting('Licences','The open source parts inside Mercury, and their licence texts.',open('Show','licences')))
 }
 on('licences',async()=>{
   const reply=await fetch('/licences.txt')
