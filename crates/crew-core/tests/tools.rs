@@ -398,6 +398,34 @@ fn a_run_does_not_carry_on_in_another_vault() {
 }
 
 #[test]
+fn a_run_that_waited_through_the_update_still_runs() {
+    let (c, vault, notebook) = with_notebook(OWNER);
+    let garden = vault.load_notes().remove(0);
+    let replies = vec![
+        uses(&[("read_note", json!({"id": garden.id}))]),
+        uses(&[("add_task", json!({"title": "Buy a magnolia"}))]),
+        Reply::Text("Added."),
+    ];
+    let asked = run_with(&c, "Plan the garden", json!({}), replies);
+    // Today's version keeps the state of the folder, and names it on the job, by its path.
+    let (root, id_dir) = (vault.root().to_path_buf(), vault.state_dir().to_path_buf());
+    let real = std::fs::canonicalize(&root).unwrap();
+    let before = workspace_core::format::version_of(real.to_string_lossy().as_bytes());
+    let old = id_dir.with_file_name(&before);
+    std::fs::rename(&id_dir, &old).unwrap();
+    std::fs::remove_file(old.join("paths.txt")).unwrap();
+    let asked = c.change(&c.get(&asked), json!({"vault": before}));
+    // The first start after the update.
+    let updated = WorkspaceVault::open_or_init(&root, "Notes").unwrap();
+    *notebook.write().unwrap() = updated.clone();
+    assert!(!old.exists() && updated.state_dir() == id_dir);
+    c.respond(&asked, "approve", json!({})).unwrap();
+    let ended = c.settle(&asked);
+    assert_eq!(ended.text("status"), "completed", "{}", ended.text("result"));
+    assert_eq!(updated.load_tasks().len(), 1);
+}
+
+#[test]
 fn answers_from_one_vault_are_not_history_in_another() {
     let (c, vault, notebook) = with_notebook(OWNER);
     let read = vec![uses(&[("search_notes", json!({"query": "magnolia"}))]), Reply::Text("Plant it in March.")];

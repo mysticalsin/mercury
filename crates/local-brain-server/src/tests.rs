@@ -296,6 +296,41 @@ async fn a_vault_that_is_away_is_not_started_again() {
 }
 
 #[tokio::test]
+async fn a_folder_edited_elsewhere_is_seen_and_a_new_title_says_what_it_rewrote() {
+    let mercury = Mercury::open().await;
+    let revision = mercury.get("/api/changes").await["revision"].as_u64().unwrap();
+    let root = mercury.vault().root().to_path_buf();
+    fs::create_dir_all(root.join("Projects")).unwrap();
+    fs::write(root.join("Projects/Outside.md"), "See [[Harbour]].\n- [ ] a tamarillo\n").unwrap();
+    let asked = std::time::Instant::now();
+    while mercury.get("/api/changes").await["revision"] == revision {
+        assert!(asked.elapsed().as_secs_f64() < 2.0, "not seen");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let found = mercury.get("/api/notes/matching?words=tamarillo&checklist=true").await;
+    assert_eq!(found["ids"].as_array().unwrap().len(), 1, "{found}");
+
+    let note = mercury.note("Harbour", "x").await;
+    let saved = mercury.post("/api/notes", json!({ "id": note["id"], "title": "Port" })).await;
+    assert_eq!(saved["renamed"]["links"], 1, "{saved}");
+    assert!(fs::read_to_string(root.join("Projects/Outside.md")).unwrap().contains("[[Port]]"));
+}
+
+#[tokio::test]
+async fn a_copy_of_the_folder_is_opened_only_after_the_person_says_which_it_is() {
+    let mercury = Mercury::open().await;
+    let copy = mercury.dir.path().join("copy");
+    fs::create_dir_all(copy.join(".noura")).unwrap();
+    fs::copy(mercury.dir.path().join("vault/.noura/workspace.yaml"), copy.join(".noura/workspace.yaml")).unwrap();
+    let (status, question) = mercury.ask(Method::POST, "/api/vault/switch", json!({ "path": copy })).await;
+    assert_eq!(status, 409, "{question}");
+    assert!(question["twin"].as_str().unwrap().ends_with("vault"), "{question}");
+    assert!(question["detail"].as_str().unwrap().contains("copy"), "{question}");
+    let opened = mercury.post("/api/vault/switch", json!({ "path": copy, "copy": "this" })).await;
+    assert!(opened["overview"]["workspace_path"].as_str().unwrap().ends_with("copy"), "{opened}");
+}
+
+#[tokio::test]
 async fn a_conversation_does_not_keep_the_text_of_a_locked_note() {
     let mercury = Mercury::open().await;
     let asked = mercury.post("/api/agent/ask", json!({ "prompt": "Remember that the harbour gate opens with zephyr-9988" })).await;
