@@ -47,6 +47,9 @@ pub const TABLE: &[Rule] = &[
     rule("/api/onboarding/complete", Who::Never, Who::Member),
     rule("/api/model-setup", Who::Owner, Who::Owner),
     Rule { path: "/api/orbs", read: Who::Member, write: Who::Member, fresh: true, fresh_read: false },
+    rule("/api/models", Who::Member, Who::Never),
+    // Open to members too, so that the route has to hold by itself.
+    rule("/api/limits", Who::Member, Who::Member),
     // The door's own paths stay its own, whatever a table says.
     rule("/api/server", Who::Never, Who::Never),
     rule("/api/{*rest}", Who::Never, Who::Never),
@@ -75,6 +78,8 @@ pub struct Start {
     pub real_rules: bool,
     /// Connected apps with a vendor of the test's own.
     pub apps: Option<Arc<Hub>>,
+    /// The company's models. Without them there are none.
+    pub providers: Option<Arc<Providers>>,
 }
 
 impl Case {
@@ -105,7 +110,7 @@ impl Case {
             visitor_header: start.visitor_header.then(|| "x-forwarded-for".parse().unwrap()),
             ui_dir: Some(ui),
             clock: Arc::new(move || now() + clock.load(Ordering::Relaxed)),
-            providers: Some(Providers::new(|| Err("No models in this test.".into()))),
+            providers: start.providers.or_else(|| Some(Providers::new(|| Err("No models in this test.".into())))),
             apps: start.apps.clone(),
             ..Options::default()
         };

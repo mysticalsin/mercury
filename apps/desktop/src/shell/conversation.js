@@ -219,7 +219,8 @@ function progress(j){
   return ({
     chat:'Waiting for the previous reply in this chat.',
     room:'Waiting for the room to finish its current work.',
-    capacity:'Waiting for a local task to finish.'
+    capacity:'Waiting for a local task to finish.',
+    server:'Waiting for a free place on this server.'
   })[j.queuedFor]||'Waiting for this Mac.'
 }
 // What a plan or another agent asked for was not typed by the person, and is not drawn as if it were.

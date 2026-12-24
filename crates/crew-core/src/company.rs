@@ -391,7 +391,10 @@ impl Reading {
             tokio::time::sleep(Duration::from_millis(700)).await;
         };
         let asked = match models.filter(|_| label != crate::model_status::LOCAL && !pages.is_empty()) {
-            Some(models) => Some(self.ask(&*models, &label, &pages).await),
+            Some(models) => {
+                let asked = self.ask(&*models, &label, &pages);
+                Some(agent_engine::meter::for_person(self.actor.clone(), asked).await)
+            }
             None => None,
         };
         self.keep(|ctx, entry| {

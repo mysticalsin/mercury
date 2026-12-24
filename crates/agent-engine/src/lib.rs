@@ -11,6 +11,7 @@ pub mod anthropic;
 pub mod cli;
 pub mod compat;
 pub mod gemini;
+pub mod meter;
 pub mod ollama;
 pub mod openai;
 pub mod registry;

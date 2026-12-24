@@ -251,7 +251,8 @@ async fn forward(door: Arc<Inner>, rule: &'static Rule, mut request: Request) ->
     }
     let visit = Visit { session: session.id.clone(), owner: person.owner, server: door.host.clone() };
     request.extensions_mut().insert(visit);
-    let response = call(app, request).await;
+    // What the models are asked on the way is counted for this person.
+    let response = agent_engine::meter::for_person(person.address.clone(), call(app, request)).await;
     if removal {
         door.sweep().await;
         if response.status().is_success() {

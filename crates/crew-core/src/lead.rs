@@ -320,12 +320,18 @@ fn model(ctx: &Ctx, wanted: &str) -> Result<String> {
     found.ok_or_else(|| Error::new(422, format!("That model is not set up. Choose one of: {}.", known.join(", "))))
 }
 
-/// The person's time zone. "Automatic" is the zone of this computer.
+/// The person's time zone. "Automatic" is the zone of this computer, and on a server that of the
+/// window the person last used.
 fn zone(ctx: &Ctx) -> Result<Option<String>> {
-    let chosen = settings::personal(ctx)?;
-    let chosen = chosen.get("zone").and_then(Value::as_str).unwrap_or("Automatic");
-    if chosen.parse::<Tz>().is_ok() {
+    let prefs = settings::personal(ctx)?;
+    let none = Value::Null;
+    let chosen = prefs.get("zone").unwrap_or(&none);
+    if let Some(chosen) = chosen.as_str().filter(|zone| zone.parse::<Tz>().is_ok()) {
         return Ok(Some(chosen.into()));
+    }
+    // A server's own clock is nobody's.
+    if ctx.config.desk_person().is_none() {
+        return Ok(settings::own_zone(chosen, prefs.get("here").unwrap_or(&none)).map(String::from));
     }
     let link = std::fs::read_link("/etc/localtime").ok();
     let link = link.and_then(|path| path.to_str().map(String::from));

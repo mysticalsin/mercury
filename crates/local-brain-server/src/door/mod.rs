@@ -218,6 +218,10 @@ impl Door {
                 Providers::new(move || Ok((None, registry.clone())))
             }
         };
+        // Every request to the company's models is counted, and refused over a limit.
+        if let Ok(registry) = providers.registry() {
+            registry.set_meter(Arc::new(crew_core::company_limits::Meter(store.clone())));
+        }
         let accounts = Accounts::with_rounds(store.clone(), options.rounds);
         accounts.set_address(&address)?;
         let inner = Arc::new(Inner {

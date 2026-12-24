@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use async_trait::async_trait;
 use futures::future::join_all;
@@ -18,6 +18,7 @@ use crate::compat::{Compat, Flavor};
 use crate::gemini::Gemini;
 use crate::health::{Health, Records};
 use crate::http::is_loopback;
+use crate::meter::{self, Meter};
 use crate::ollama::Ollama;
 use crate::openai::OpenAi;
 use crate::types::*;
@@ -234,6 +235,8 @@ pub struct Registry {
     /// Kept between requests because each remembers what its models accept.
     built: Mutex<HashMap<String, Arc<dyn Provider>>>,
     health: Arc<Records>,
+    /// Counts and limits every request. Set once, by a server.
+    meter: OnceLock<Arc<dyn Meter>>,
 }
 
 /// Checks the rule at the moment of use. A provider handed out earlier cannot get around it.
@@ -403,6 +406,7 @@ impl Registry {
             places,
             saved: RwLock::new(saved),
             built: Mutex::default(),
+            meter: OnceLock::new(),
         })
     }
 
@@ -747,7 +751,16 @@ impl Registry {
         if entry.kind.needs_key() && entry.key.is_none() {
             return Err(EngineError::NoKey { provider: name.into() });
         }
+        let provider = match self.meter.get() {
+            Some(meter) => meter::metered(provider, meter.clone()),
+            None => provider,
+        };
         Ok((provider, model.into()))
+    }
+
+    /// Every provider handed out from now on asks `meter` first. The first meter stays.
+    pub fn set_meter(&self, meter: Arc<dyn Meter>) {
+        let _ = self.meter.set(meter);
     }
 
     async fn check(&self, entry: &Saved) -> Status {

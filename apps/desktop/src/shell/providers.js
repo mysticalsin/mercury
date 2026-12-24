@@ -7,6 +7,7 @@ import {$,h,button,on,dialog,footer,toast,guard,confirmAction} from './ui.js'
 import {icon} from './icons.js'
 import {block,setting,open,muted} from './settings-ui.js'
 import {offered} from '../place.ts'
+import {companyLimits} from './server-limits.js'
 
 // What the server last said. Asked once per visit to the workspace, and again after a change or
 // Check again, because asking about a program starts it.
@@ -73,7 +74,8 @@ export function plans(){
       'your provider bills you')+
     block('Models',setting('Ready to choose',models.length?models.join(', '):offered('localModels')?'No model found. Start Ollama or LM Studio, add a key or use a plan, then check again.':'No model found. Add a key, then check again.',
       open('Check again','check-programs')))+
-    block('When a model cannot run',setting('Mercury stops and asks','The chat says what happened and offers to try again or choose another model. It never moves by itself.',muted('Always')))
+    block('When a model cannot run',setting('Mercury stops and asks','The chat says what happened and offers to try again or choose another model. It never moves by itself.',muted('Always')))+
+    companyLimits()
 }
 
 async function changed(){

@@ -32,6 +32,10 @@ const people = [
   { address: "di@example.com", name: "Di", owner: false, joined: true, disabled: true, sessions: 0 },
 ];
 
+const limits = { stopped: false, personAtOnce: 0, allAtOnce: 2, personPerDay: 0, allPerDay: 0, personTokens: 50000, allTokens: 0 };
+const used = { limits, runsToday: 3, tokensMonth: 1200,
+  people: [{ address: "cy@example.com", name: "Cy", runsToday: 1, tokensMonth: 200 }] };
+
 function answer(path: string): unknown {
   if (path in answers) return answers[path];
   if (path === "catalog")
@@ -44,6 +48,7 @@ function answer(path: string): unknown {
     return { count: 1, measured: Date.now(), revision: workspace.revision, total: 10, free: 10, sizes: {} };
   if (path === "door/devices") return devices;
   if (path === "door/people") return people;
+  if (path === "limits") return used;
   if (path === "connections") return { connections: [], pending: [], onDeviceOnly: false };
   if (path === "apps") return { apps: [], onDeviceOnly: false };
   if (path === "model-setup") return { keys: [], others: [], onDeviceOnly: false };
@@ -355,6 +360,40 @@ it("asks for the password before a download, when the sign-in is old", async () 
   await waitFor(() => expect(followed).toHaveBeenCalledTimes(1));
   expect((followed.mock.contexts[0] as HTMLAnchorElement).getAttribute("href")).toBe("/api/exports/e1");
   followed.mockRestore();
+});
+
+it("shows the owner what was used, saves the limits and stops every agent", async () => {
+  await go("settings/plans");
+  await waitFor(() => expect(sectionText()).toContain("Tokens per month, for each person"));
+  expect(sectionText()).toContain("50,000");
+  expect(sectionText()).toContain("3 runs today · 1,200 tokens this month");
+  expect(sectionText()).toContain("Cy1 run today · 200 tokens this month");
+
+  // A save answers with what the page shows next.
+  answers.limits = { ...used, limits: { ...limits, personPerDay: 20 } };
+  press("Change limits");
+  let box = await shown();
+  fireEvent.input(box.getByLabelText("Runs per day, for each person"), { target: { value: "20" } });
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(posted("limits")).toEqual([{ ...limits, personPerDay: 20 }]));
+
+  await waitFor(() => expect(modal().open).toBe(false));
+  press("Stop all agents");
+  box = await shown();
+  answers.limits = { ...used, limits: { ...limits, stopped: true } };
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(posted("limits").at(-1)).toEqual({ ...limits, personPerDay: 20, stopped: true }));
+  await waitFor(() => expect(sectionText()).toContain("All agents are stopped"));
+});
+
+it("tells the server which zone this window is in", async () => {
+  const { s, draw } = await import("../shell/state.js" as string);
+  s.ws.personal.here = "";
+  draw();
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  await waitFor(() =>
+    expect(posted("w/studio/action/settings").at(-1)).toMatchObject({ group: "personal", values: { here: zone } }),
+  );
 });
 
 it("remembers where the person was and asks them to sign in when nobody is", async () => {

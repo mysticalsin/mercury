@@ -5,6 +5,7 @@ mod case;
 mod vendor;
 
 mod checks;
+mod company;
 mod isolation;
 mod load;
 mod program;

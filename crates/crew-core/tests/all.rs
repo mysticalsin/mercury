@@ -11,6 +11,7 @@ mod brain_draft;
 mod brain_mcp;
 mod browser_tools;
 mod company;
+mod company_limits;
 mod decisions;
 mod delegation;
 mod first_job;

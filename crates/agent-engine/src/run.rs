@@ -101,7 +101,7 @@ pub async fn run(
         transcript.steps += 1;
         transcript.usage += turn.usage;
         if turn.usage == Usage::default() {
-            transcript.unreported += guess(&request, &turn);
+            transcript.unreported += guess(&request, &turn.blocks);
         }
         host.event(RunEvent::Usage(transcript.usage));
         if let Some(outcome) = take(provider.name(), turn, transcript) {
@@ -111,13 +111,13 @@ pub async fn run(
 }
 
 /// Tokens read and written, at about four bytes each. Pictures do not count by their size.
-fn guess(request: &ChatRequest, turn: &Turn) -> u64 {
+pub(crate) fn guess(request: &ChatRequest, written: &[Block]) -> u64 {
     let size = |blocks: &[Block]| -> usize {
         let written = blocks.iter().filter(|block| !matches!(block, Block::Image { .. }));
         written.map(|block| json!(block).to_string().len()).sum()
     };
     let read: usize = request.messages.iter().map(|message| size(&message.blocks)).sum();
-    let bytes = request.system.len() + json!(request.tools).to_string().len() + read + size(&turn.blocks);
+    let bytes = request.system.len() + json!(request.tools).to_string().len() + read + size(written);
     bytes as u64 / 4
 }
 

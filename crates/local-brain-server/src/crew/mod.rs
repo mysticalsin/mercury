@@ -1,6 +1,7 @@
 //! HTTP for the agent workspace. The local process that starts this server chooses the identity.
 
 pub mod coding_chats;
+mod company_limits;
 mod events;
 pub(crate) mod guard;
 pub mod hover;
@@ -319,6 +320,7 @@ fn workspace_routes() -> Router<CrewState> {
         talk::routes(),
         events::routes(),
         identity::routes(),
+        company_limits::routes(),
     ];
     let router = features.into_iter().fold(routes(), Router::merge).route("/api/{*rest}", axum::routing::any(missing));
     router.method_not_allowed_fallback(|| async { Refusal(Error::new(405, "Method Not Allowed")) })

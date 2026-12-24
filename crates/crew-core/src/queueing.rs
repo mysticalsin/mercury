@@ -6,6 +6,7 @@ use std::sync::Arc;
 use rusqlite::Connection;
 use serde_json::Value;
 
+use crate::company_limits::{self, Limits};
 use crate::{Config, Ctx, Module, Result, jobs, local_tools, now};
 
 /// Running jobs per person across every workspace in the file.
@@ -65,6 +66,7 @@ struct Slots {
     coordinators: HashSet<String>,
     people: HashMap<String, i64>,
     local: HashMap<(String, String), i64>,
+    all: i64,
 }
 
 impl Slots {
@@ -87,13 +89,14 @@ impl Slots {
         if row.phase == "coordinate" || row.phase == "team" {
             self.coordinators.insert(row.id.clone());
         } else {
+            self.all += 1;
             *self.people.entry(row.host.clone()).or_default() += 1;
             *self.local.entry((row.host.clone(), row.workspace.clone())).or_default() += 1;
         }
     }
 
     /// Why a queued job may not start yet, or an empty string.
-    fn reason(&self, row: &Row) -> &'static str {
+    fn reason(&self, row: &Row, company: &Limits) -> &'static str {
         if !row.parent.is_empty() && !self.coordinators.contains(&row.parent) {
             return "stopped";
         }
@@ -102,10 +105,14 @@ impl Slots {
         }
         let here = (row.host.clone(), row.workspace.clone());
         // Respect a lower resource ceiling saved by older local builds.
-        if self.people.get(&row.host).is_some_and(|n| *n >= LIMIT)
+        let mine = if company.person_at_once > 0 { LIMIT.min(company.person_at_once) } else { LIMIT };
+        if self.people.get(&row.host).is_some_and(|n| *n >= mine)
             || self.local.get(&here).copied().unwrap_or(0) >= row.ceiling
         {
             return "capacity";
+        }
+        if company.all_at_once > 0 && self.all >= company.all_at_once {
+            return "server";
         }
         ""
     }
@@ -114,9 +121,11 @@ impl Slots {
 /// Advance queued jobs once, after processing all current completions.
 pub fn start(db: &Connection, config: &Arc<Config>, candidates: &HashSet<String>) -> Result<()> {
     let mut slots = Slots::new(db)?;
+    let company = company_limits::read(db, config)?;
     for row in entries(db, "queued")?.iter().filter(|row| candidates.contains(&row.id)) {
-        let reason = slots.reason(row);
-        if !reason.is_empty() && reason != "stopped" {
+        let reason = slots.reason(row, &company);
+        // With the agents stopped, nothing waits for its turn.
+        if !reason.is_empty() && reason != "stopped" && !company.stopped {
             continue;
         }
         let ctx = Ctx::new(db, &row.workspace, &row.owner, config)?;
@@ -124,11 +133,18 @@ pub fn start(db: &Connection, config: &Arc<Config>, candidates: &HashSet<String>
         if !ctx.visible(&job)? {
             continue;
         }
+        if let Some(why) = company_limits::refusal(db, &company, &row.owner, !job.has("started"))? {
+            jobs::finish(&ctx, &mut job, "failed", &why)?;
+            continue;
+        }
         if reason == "stopped" {
             jobs::finish(&ctx, &mut job, "failed", "The room stopped working on this card.")?;
             continue;
         }
         slots.reserve(row);
+        if !job.has("started") {
+            company_limits::started(db, config, &row.owner)?;
+        }
         let started = if job.has("started") { job.int("started") } else { now() };
         job.set("status", "running").set("started", started);
         let label = match job.text("phase") {
@@ -155,10 +171,11 @@ fn describe(ctx: &Ctx, items: &mut [Value]) -> Result<()> {
         return Ok(());
     }
     let slots = Slots::new(ctx.db)?;
+    let company = company_limits::read(ctx.db, ctx.config)?;
     let reasons: HashMap<String, &str> = entries(ctx.db, "queued")?
         .into_iter()
         .map(|row| {
-            let reason = slots.reason(&row);
+            let reason = slots.reason(&row, &company);
             let elsewhere = reason == "capacity" && row.host != ctx.actor;
             (row.id, if elsewhere { "room" } else { reason })
         })

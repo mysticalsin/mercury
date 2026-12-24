@@ -2,6 +2,7 @@
 
 mod cli;
 mod live;
+mod meter;
 mod mock;
 mod plans;
 mod providers;
