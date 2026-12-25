@@ -542,6 +542,15 @@ fn remove(ctx: &Ctx, p: Remove) -> Result<Value> {
             Err(why) => failed.push(format!("{}: {}", listed["title"].as_str().unwrap_or(""), why.message)),
         }
     }
+    // What was marked as received holds the words of its line.
+    let received: Vec<(i64, String)> = ctx
+        .db
+        .prepare_cached("SELECT rowid,words FROM today_received WHERE workspace=? AND (person=? OR ?)")?
+        .query_map(params![ctx.wid, ctx.actor, wide], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (row, _) in received.iter().filter(|(_, words)| term.found_in(words)) {
+        ctx.db.execute("DELETE FROM today_received WHERE rowid=?", [row])?;
+    }
     // The joins hold the names in plain words.
     let joins: Vec<(i64, String, String)> = ctx
         .db

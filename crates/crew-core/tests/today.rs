@@ -520,3 +520,24 @@ fn my_promise_in_an_uploaded_file_counts_once_i_say_i_wrote_it() {
     let found = c.act("records.list", json!({})).unwrap();
     assert_eq!(found["promises"][0]["speaker"], "You", "{found}");
 }
+
+#[test]
+fn what_was_marked_received_is_not_shown_after_its_note_is_locked_or_forgotten() {
+    let (c, vault) = with_notes();
+    let locked = write(&vault, "Call", &format!("Sofia will send the signed statement by {}.", day(-2)));
+    write(&vault, "Visit", &format!("Marco will send the floor plan by {}.", day(-2)));
+    let read = || c.act("today.read", json!({})).unwrap();
+    for row in read()["theirs"].as_array().unwrap() {
+        c.act("today.received", json!({"key": row["key"], "received": true})).unwrap();
+    }
+    vault.lock_note(&locked, "a long passphrase").unwrap();
+    let page = read();
+    assert!(!page.to_string().contains("signed statement"), "{page}");
+    assert!(page["received"].to_string().contains("floor plan"), "{page}");
+
+    let found = c.act("forget.find", json!({"about": "Marco"})).unwrap();
+    let keys: Vec<Value> = found["places"].as_array().unwrap().iter().map(|p| p["key"].clone()).collect();
+    c.act("forget.remove", json!({"about": "Marco", "keys": keys})).unwrap();
+    let kept = c.store.edit(&c.wid, OWNER, |ctx| Ok(ctx.db.query_row("SELECT count(*) FROM today_received WHERE words LIKE '%Marco%'", [], |r| r.get::<_, i64>(0))?));
+    assert_eq!(kept.unwrap(), 0);
+}

@@ -112,6 +112,8 @@ impl WorkspaceVault {
         let lock = self.lock()?;
         // Before any file arrives, so that nothing is open to agents meanwhile.
         let chosen = self.take_choices(&mut zip, &mut report)?;
+        // The notes that arrive, by the id each says.
+        let mut arrived: Vec<(String, String)> = Vec::new();
         // What is here already, wherever it has been moved since.
         let here: HashMap<String, (String, serde_json::Value)> = self.load_notes().into_iter().map(|n| (n.id.clone(), (n.path.clone(), content_of(&n)))).collect();
         for i in 0..zip.len() {
@@ -167,7 +169,7 @@ impl WorkspaceVault {
                 continue;
             };
             // The same note, moved since it came from here.
-            if let Some((path, known)) = id.and_then(|id| here.get(&id))
+            if let Some((path, known)) = id.as_ref().and_then(|id| here.get(id))
                 && *path != name
                 && *known == content_of(&parse_note(&name, "", &String::from_utf8_lossy(&content), Default::default))
             {
@@ -193,6 +195,7 @@ impl WorkspaceVault {
                 skip(&format!("A different file with this name is here. The one from the archive is saved as {free}."));
             }
             atomic_create(&safe_join(self.root(), &free)?, &content)?;
+            arrived.extend(id.map(|id| (id, free.clone())));
             report.paths.push(free);
             report.imported_files += 1;
         }
@@ -200,6 +203,7 @@ impl WorkspaceVault {
         if let Some(closed) = chosen {
             self.merge_closed(&closed)?;
         }
+        self.close_imported(&arrived)?;
         report.skipped_files = report.problems.iter().filter(|p| !report.paths.iter().any(|path| p.reason.contains(path.as_str()))).count();
         drop(lock);
         self.sync_index()?;
@@ -228,7 +232,9 @@ impl WorkspaceVault {
     /// The whole vault as a zip file. Files that cannot be read are listed, not written empty.
     pub fn export_zip(&self) -> Result<Export, FormatError> {
         let mut reader = Reader::default();
-        let listing = list(self.root(), &[""], &[""], &mut reader);
+        let mut listing = list(self.root(), &[""], &[""], &mut reader);
+        // The export writes these two itself. Ones left from an unzipped export would be there twice.
+        listing.files.retain(|(path, _)| path != LEFT_OUT && path != UNREADABLE);
         let mut problems = listing.problems;
         let mut out = Cursor::new(Vec::new());
         let mut zip = ZipWriter::new(&mut out);

@@ -236,3 +236,53 @@ fn an_export_brought_into_a_new_vault_gives_the_same() {
     assert!(load_smart_folders(to.root()).iter().any(|folder| folder.name == "Mine"));
     assert!(!to.root().join("What is not in this export.txt").exists());
 }
+
+#[test]
+fn a_canvas_left_behind_in_a_closed_folder_stays_closed() {
+    for delete in [true, false] {
+        let (_dir, vault) = vault();
+        note(&vault, "Salary", "Private");
+        fs::write(vault.root().join("Notes/Private/map.canvas"), "{\"nodes\":[],\"edges\":[]}").unwrap();
+        vault.set_folder_closed("Private", true).unwrap();
+        if delete {
+            vault.trash_folder("Private").unwrap();
+        } else {
+            vault.rename_folder("Private", "Archive").unwrap();
+        }
+        assert!(vault.closed().file("Notes/Private/map.canvas"), "delete: {delete}");
+    }
+}
+
+#[test]
+fn deleting_a_folder_takes_only_the_notes_listed_under_that_spelling() {
+    let (_dir, vault) = vault();
+    note(&vault, "Plan", "Work");
+    fs::write(vault.root().join("Notes/Work/Other.md"), "---\nfolder: work\n---\nWritten by another program.\n").unwrap();
+    let listed = vault.load_notes().iter().filter(|n| n.folder == "Work").count();
+    assert_eq!(listed, 1);
+
+    assert_eq!(vault.trash_folder("Work").unwrap(), listed);
+    assert_eq!(titled(&vault, "Other").len(), 1);
+}
+
+#[test]
+fn an_older_copy_of_a_closed_note_comes_in_closed() {
+    let (_dir, vault) = vault();
+    let salary = note(&vault, "Salary", "");
+    vault.set_note_closed(&salary.id, true).unwrap();
+    let export = vault.export_zip().unwrap();
+    vault.save_note(NoteEdit { id: Some(salary.id.clone()), body: Some("Edited since".into()), ..Default::default() }).unwrap();
+
+    vault.import_zip(&export.content).unwrap();
+
+    let both = titled(&vault, "Salary");
+    assert_eq!(both.len(), 2);
+    assert!(both.iter().all(|n| vault.closed().note(n)), "{both:?}");
+}
+
+#[test]
+fn a_folder_that_an_export_was_unzipped_into_can_be_exported_again() {
+    let (_dir, vault) = vault();
+    fs::write(vault.root().join("What is not in this export.txt"), "From an earlier export.").unwrap();
+    vault.export_zip().unwrap();
+}

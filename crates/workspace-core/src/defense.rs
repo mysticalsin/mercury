@@ -173,7 +173,9 @@ fn labelled_password(text: &str, from: usize) -> Option<(usize, usize)> {
         let rest = rest.strip_prefix([':', '='])?.trim_start_matches([' ', '\u{a0}', '*', '`', '"']);
         let start = text.len() - rest.len();
         let value = &rest[..rest.find(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | ',' | ';')).unwrap_or(rest.len())];
-        let real = value.len() >= 6 && !value.starts_with('[') && value.contains(|c: char| c.is_alphabetic()) && value.contains(|c: char| c.is_ascii_digit());
+        // A path, a variable or a piece of code after the label is no password, and a note keeps it.
+        let code = value.starts_with(['[', '/', '~', '$', '<', '{']) || value.contains("env.") || value.contains("environ") || value.contains('(') && value.ends_with(')');
+        let real = value.len() >= 6 && !code && value.contains(|c: char| c.is_alphabetic()) && value.contains(|c: char| c.is_ascii_digit());
         real.then_some((start, start + value.len()))
     })
 }
@@ -393,7 +395,7 @@ mod tests {
             assert!(!found.clean && found.redacted_text.contains("[REDACTED:PASSWORD]"), "{}", found.redacted_text);
             assert!(!scrub_secrets(&found.redacted_text).redacted_text.contains("Abc12345"));
         }
-        for text in ["Les mots de passe sont changés tous les six mois.", "password: see the vault", "The password policy asks for 12 characters.", "password: [REDACTED:PASSWORD]"] {
+        for text in ["Les mots de passe sont changés tous les six mois.", "PWD=/Users/ana/build2", "const password = process.env.DB_PASS2;", "password: $SECRET_V2", "password = sha256(input)", "password: see the vault", "The password policy asks for 12 characters.", "password: [REDACTED:PASSWORD]"] {
             assert!(scrub_secrets(text).clean, "{text}");
         }
     }

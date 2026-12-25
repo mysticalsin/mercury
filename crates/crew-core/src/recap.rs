@@ -161,6 +161,12 @@ fn receive(ctx: &Ctx, p: Received) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// The key of a claim's line. It is kept with what the person chooses for the line, so it holds none
+/// of its words.
+fn claim_key(claim: &Claim) -> String {
+    format!("claim:{}:{}", claim.source, &sha256_hex(fold(said(&claim.text)).as_bytes())[..24])
+}
+
 /// Promises from to-dos and from what the sources say, each once. A note that has a to-do of its
 /// promise is spoken for by the to-do, also once that is handled.
 pub(crate) fn promises(ctx: &Ctx, claims: &[Claim], today: NaiveDate) -> Result<Vec<Promise>> {
@@ -200,7 +206,7 @@ pub(crate) fn promises(ctx: &Ctx, claims: &[Claim], today: NaiveDate) -> Result<
         let text = said(&claim.text);
         let mut line = row(&claim.store, &claim.source, &claim.title, text, &claim.date);
         // The key is kept with what the person chooses for the line, so it holds none of its words.
-        line.key = format!("claim:{}:{}", claim.source, &sha256_hex(fold(text).as_bytes())[..24]);
+        line.key = claim_key(claim);
         if !by_me {
             line.source_title = format!("{} · {}", claim.speaker, claim.title);
         }
@@ -328,7 +334,10 @@ fn page(ctx: &Ctx, local: &dyn Fn(i64) -> NaiveDateTime) -> Result<Value> {
     own.sort_by_key(|t| (t.due.is_empty(), t.due.clone(), fold(&t.title)));
     let theirs: Vec<Row> = promises.iter().filter(|p| !p.by_me).map(|p| p.line.clone()).collect();
     // What the person gave to others and is due. One that is also a promise is listed as the promise.
-    let arrived = received(ctx)?;
+    let mut arrived = received(ctx)?;
+    // Only a line that still stands and may still be seen: not one of a note that is locked or gone.
+    let standing: HashSet<String> = claims.iter().filter(|c| c.state == "kept" && c.kind == "promise").map(claim_key).collect();
+    arrived.retain(|(key, _, _)| standing.contains(key));
     let mut promised: HashSet<(&str, String)> = theirs.iter().map(|t| (t.source.as_str(), without_day(&t.text))).collect();
     promised.extend(arrived.iter().map(|(_, source, words)| (source.as_str(), without_day(words))));
     let mut given: Vec<&Task> = open.iter().copied().filter(|t| !t.owner.is_empty() && t.from != "todo").collect();

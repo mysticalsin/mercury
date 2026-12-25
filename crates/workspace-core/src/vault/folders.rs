@@ -83,10 +83,9 @@ impl WorkspaceVault {
         if name.eq_ignore_ascii_case("Notes") {
             return invalid("The Notes folder cannot be renamed or deleted.");
         }
-        let inside = |folder: &str| {
-            folder.split_at_checked(name.len()).is_some_and(|(head, rest)| head.eq_ignore_ascii_case(name) && (rest.is_empty() || rest.starts_with('/')))
-        };
-        let going: Vec<NoteItem> = {
+        // By the very spelling: the list, and with it what the window counted, tells `work` from `Work`.
+        let inside = |folder: &str| folder.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        let (going, closed): (Vec<NoteItem>, Vec<String>) = {
             let _lock = self.lock()?;
             if !self.list_folders().iter().any(|f| inside(f)) {
                 return Err(missing("folder"));
@@ -95,8 +94,7 @@ impl WorkspaceVault {
             let going: Vec<NoteItem> = self.load_notes().into_iter().filter(|n| inside(&n.folder)).collect();
             // Closed one by one before the folder is forgotten, so a restored note stays closed.
             let closed = self.closed_before_move(name, |_| "Notes".into(), false, &going)?;
-            self.closed_after_move(&closed)?;
-            going
+            (going, closed)
         };
         for note in &going {
             self.delete_note(&note.id)?;
@@ -109,6 +107,8 @@ impl WorkspaceVault {
         left.extend(places::directory(&self.root, name));
         left.sort_by_key(|dir| std::cmp::Reverse(dir.len()));
         left.iter().for_each(|dir| places::prune(&self.root, dir));
+        // Once the folders are cleared away: one that still holds a canvas stays closed.
+        self.closed_after_move(&closed)?;
         Ok(going.len())
     }
 
