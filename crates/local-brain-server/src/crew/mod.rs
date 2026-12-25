@@ -102,6 +102,14 @@ impl CrewState {
         let tenant_pool = TenantStorePool::new(store.clone());
         let (instance, client) = store.write(|db| {
             workspaces::introduce(db, &actor)?;
+            if deployment_mode != DeploymentMode::SaasMultiTenant {
+                let ts = crew_core::now();
+                db.execute(
+                    "INSERT OR IGNORE INTO tenant_memberships(tenant_id, address, role, status, created, updated) \
+                     VALUES(?, ?, 'owner', 'active', ?, ?)",
+                    rusqlite::params![LOCAL_TENANT_ID, &actor, ts, ts],
+                )?;
+            }
             let instance: String =
                 db.query_row("SELECT instance FROM accounts WHERE address=?", [&actor], |r| r.get(0))?;
             Ok((instance, local_sessions::start(db, &actor, port)?))

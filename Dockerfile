@@ -17,7 +17,8 @@ RUN --mount=type=cache,id=mercury-pnpm-store,target=/root/.local/share/pnpm/stor
 
 # ---- Stage 2: Frontend bundle build ----
 FROM ui-deps AS ui-build
-COPY apps/desktop/tsconfig.json apps/desktop/vite.config.ts apps/desktop/index.html ./
+COPY apps/desktop/tsconfig.json apps/desktop/vite.config.ts apps/desktop/pnpm-workspace.yaml ./
+COPY apps/desktop/index.html apps/desktop/closed.html apps/desktop/signed-out.html ./
 COPY apps/desktop/public ./public
 COPY apps/desktop/src ./src
 RUN --mount=type=cache,id=mercury-pnpm-store,target=/root/.local/share/pnpm/store \
@@ -25,14 +26,14 @@ RUN --mount=type=cache,id=mercury-pnpm-store,target=/root/.local/share/pnpm/stor
     pnpm build
 
 # ---- Stage 3: Rust cargo-chef planner ----
-FROM rust:1.88-slim-bookworm AS chef
+FROM rust:slim-bookworm AS chef
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && cargo install cargo-chef --locked
 WORKDIR /app
 
 FROM chef AS planner
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 RUN cargo chef prepare --recipe-path recipe.json
 
@@ -45,13 +46,14 @@ RUN --mount=type=cache,id=mercury-cargo-registry,target=/usr/local/cargo/registr
       --package local-brain-server --no-default-features --bin local-brain
 
 # ---- Stage 5: Application compilation ----
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 RUN --mount=type=cache,id=mercury-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=mercury-cargo-git,target=/usr/local/cargo/git \
     cargo build --release --locked \
       --package local-brain-server --no-default-features --bin local-brain && \
-    strip target/release/local-brain
+    strip target/release/local-brain && \
+    mkdir -p /var/lib/mercury/vault /var/lib/mercury/state
 
 # ---- Stage 6: Minimal Distroless Non-Root Runtime ----
 FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
@@ -61,6 +63,7 @@ LABEL org.opencontainers.image.title="Mercury by Rain (Enterprise Server)" \
 
 WORKDIR /srv/mercury
 COPY --from=builder --chown=65532:65532 /app/target/release/local-brain /usr/local/bin/local-brain
+COPY --from=builder --chown=65532:65532 /var/lib/mercury /var/lib/mercury
 COPY --from=ui-build --chown=65532:65532 /app/apps/desktop/dist /srv/mercury/ui
 
 ENV MERCURY_MODE="on-prem" \
