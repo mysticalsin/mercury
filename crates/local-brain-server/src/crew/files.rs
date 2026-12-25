@@ -119,6 +119,9 @@ async fn upload(State(state): State<CrewState>, Path(wid): Path<String>, form: M
         })
         .await?;
     drop(reading);
+    let upload_bytes = data.len() as i64;
+    let tid = state.request_tenant_id();
+    let wid_for_usage = wid.clone();
     let saved = state
         .edit(wid, move |ctx| {
             let audience =
@@ -144,6 +147,20 @@ async fn upload(State(state): State<CrewState>, Path(wid): Path<String>, form: M
             Ok(json!({"id": file.id, "knowledge": brain::add(ctx, entry, None)?.id}))
         })
         .await?;
+    if let Some(artifact_id) = saved["id"].as_str() {
+        let store = state.store.clone();
+        let idem = format!("upload:{artifact_id}");
+        tokio::task::spawn_blocking(move || {
+            let _ = crew_core::tenancy::record_usage(
+                &store,
+                &tid,
+                &idem,
+                "storage_upload_bytes",
+                upload_bytes,
+                json!({ "workspace": wid_for_usage }),
+            );
+        });
+    }
     Ok(Json(saved))
 }
 

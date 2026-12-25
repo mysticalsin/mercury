@@ -341,7 +341,24 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
     // The step below says so. The saved reply holds only the model's words.
     let text = if cut { text.rsplit_once("\n\n[").map_or(text.as_str(), |(said, _)| said) } else { &text };
     let reply = clip(text, 100_000);
-    job.set("usage", usage).set("usageAt", now());
+    let ts = now();
+    job.set("usage", usage).set("usageAt", ts);
+    if let Ok(tid) = crate::tenancy::tenant_id_for_workspace(ctx.db, &ctx.wid) {
+        let meta = serde_json::json!({ "workspace": ctx.wid, "job": job.id, "model": model_label }).to_string();
+        let _ = ctx.db.execute(
+            "INSERT OR IGNORE INTO tenant_usage_ledger(tenant_id, idempotency_key, metric, units, metadata_json, recorded_at) \
+             VALUES(?, ?, 'agent_runs', 1, ?, ?)",
+            rusqlite::params![tid, format!("job:{}:step:{}:run", job.id, transcript.steps), meta, ts],
+        );
+        let total_tokens = transcript.usage.input.saturating_add(transcript.usage.output);
+        if total_tokens > 0 {
+            let _ = ctx.db.execute(
+                "INSERT OR IGNORE INTO tenant_usage_ledger(tenant_id, idempotency_key, metric, units, metadata_json, recorded_at) \
+                 VALUES(?, ?, 'llm_tokens', ?, ?, ?)",
+                rusqlite::params![tid, format!("job:{}:step:{}:tokens", job.id, transcript.steps), total_tokens as i64, meta, ts],
+            );
+        }
+    }
     step(job, "Received a reply", &tool);
     if cut {
         step(job, "The reply stopped at its length limit", &tool);

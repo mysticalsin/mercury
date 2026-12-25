@@ -963,6 +963,15 @@ export const client = {
       `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/offboard`,
       { method: "POST", body: JSON.stringify({ reason }) },
     ),
+  rotateTenantKey: (tenantId: string, rewrapExisting = true) =>
+    apiReq<{ ok: boolean; rotation: EnterpriseKeyRotationReport }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/rotate-key`,
+      { method: "POST", body: JSON.stringify({ rewrapExisting }) },
+    ),
+  tenantUsage: (tenantId: string) =>
+    apiReq<{ ok: boolean; usage: EnterpriseUsageSummary }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/usage`,
+    ),
   gatewayRules: () => apiReq<{ rules: DepartmentRoutingRule[] }>("/api/gateway/rules"),
   createGatewayRule: (body: {
     name: string;
@@ -1554,6 +1563,19 @@ export interface OnboardTenantResponse {
     idempotentReplay: boolean;
   };
   initialOwnerToken?: string | null;
+}
+
+export interface EnterpriseKeyRotationReport {
+  tenantId: string;
+  previousVersion: number;
+  newVersion: number;
+  rewrappedBlobs: number;
+}
+
+export interface EnterpriseUsageSummary {
+  tenantId: string;
+  totalsByMetric: Record<string, number>;
+  eventCount: number;
 }
 
 export interface EnterprisePosture {

@@ -58,6 +58,46 @@ enum Commands {
         #[arg(long, env = "MERCURY_HEALTH_URL", default_value = "http://127.0.0.1:47200/healthz")]
         url: String,
     },
+    /// Verify cryptographic SHA-256 WORM audit chain integrity for a tenant (exits non-zero if tampered)
+    AuditVerify {
+        #[arg(long)]
+        db: Option<PathBuf>,
+        #[arg(long, default_value = "tnt_local")]
+        tenant: String,
+    },
+    /// Export a tenant's WORM compliance audit ledger as NDJSON or CSV for SIEM ingestion
+    AuditExport {
+        #[arg(long)]
+        db: Option<PathBuf>,
+        #[arg(long, default_value = "tnt_local")]
+        tenant: String,
+        #[arg(long, default_value = "jsonl")]
+        format: String,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Export a SHA-256 checksummed selective single-tenant backup snapshot (Pooled, Bridged, or Silo)
+    TenantBackup {
+        #[arg(long)]
+        db: Option<PathBuf>,
+        #[arg(long, default_value = "tnt_local")]
+        tenant: String,
+        #[arg(long, default_value = crew_core::workspaces::LOCAL)]
+        actor: String,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Verify checksum and selectively restore one tenant from a backup snapshot without touching other tenants
+    TenantRestore {
+        #[arg(long)]
+        db: Option<PathBuf>,
+        #[arg(long, default_value = "tnt_local")]
+        tenant: String,
+        #[arg(long, default_value = crew_core::workspaces::LOCAL)]
+        actor: String,
+        #[arg(long)]
+        input: PathBuf,
+    },
     /// Start the agent workspace on loopback. Prints one JSON line with the address to open
     Crew(launch::Flags),
     /// Start the native stdio MCP server for Claude Desktop, Claude Code, Cursor, or Windsurf
@@ -122,6 +162,89 @@ async fn main() -> launch::Outcome {
             if !resp.status().is_success() {
                 return Err(format!("healthcheck failed: HTTP {}", resp.status()).into());
             }
+        }
+        Commands::AuditVerify { db, tenant } => {
+            let db_path = db.unwrap_or_else(|| workspace_core::state::base_dir().join("workspace.sqlite"));
+            let store = crew_core::Store::open(db_path, std::sync::Arc::new(crew_core::Config::default()))
+                .map_err(|e| e.message)?;
+            let verification = crew_core::tenancy::verify_audit_chain(&store, &tenant).map_err(|e| e.message)?;
+            println!("{}", serde_json::to_string_pretty(&verification)?);
+            if !verification.valid {
+                return Err(format!(
+                    "WORM audit chain verification FAILED for tenant {tenant}: {:?}",
+                    verification.failure_reason
+                )
+                .into());
+            }
+        }
+        Commands::AuditExport { db, tenant, format, output } => {
+            let db_path = db.unwrap_or_else(|| workspace_core::state::base_dir().join("workspace.sqlite"));
+            let store = crew_core::Store::open(db_path, std::sync::Arc::new(crew_core::Config::default()))
+                .map_err(|e| e.message)?;
+            let mut body = match format.to_ascii_lowercase().as_str() {
+                "csv" => crew_core::tenancy::export_audit_csv(&store, &tenant).map_err(|e| e.message)?,
+                _ => crew_core::tenancy::export_audit_jsonl(&store, &tenant).map_err(|e| e.message)?,
+            };
+            if !body.is_empty() && !body.ends_with('\n') {
+                body.push('\n');
+            }
+            if let Some(path) = output {
+                workspace_core::write_private(&path, body.as_bytes())?;
+            } else {
+                print!("{body}");
+            }
+        }
+        Commands::TenantBackup { db, tenant, actor, output } => {
+            let db_path = db.unwrap_or_else(|| workspace_core::state::base_dir().join("workspace.sqlite"));
+            let store = crew_core::Store::open(db_path, std::sync::Arc::new(crew_core::Config::default()))
+                .map_err(|e| e.message)?;
+            let pool = crew_core::tenant_pool::TenantStorePool::new(store.clone());
+            let mode = std::env::var("MERCURY_MODE")
+                .ok()
+                .and_then(|m| DeploymentMode::parse(&m).ok())
+                .unwrap_or(DeploymentMode::LocalDesktop);
+            let ctx = crew_core::tenancy::resolve_tenant_context(&store, &tenant, &actor, mode, "cli-backup")
+                .map_err(|e| e.message)?;
+            let data_store = pool.store_for_tenant(ctx.tenant_id().as_str()).unwrap_or_else(|_| store.clone());
+            let snap = crew_core::tenancy::export_tenant_snapshot_with_data_store(&store, &data_store, &ctx)
+                .map_err(|e| e.message)?;
+            let json_bytes = serde_json::to_vec_pretty(&snap)?;
+            workspace_core::write_private(&output, &json_bytes)?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "ok": true,
+                    "tenantId": snap.tenant.id,
+                    "workspaces": snap.workspaces.len(),
+                    "checksumSha256": snap.checksum_sha256,
+                    "output": output.display().to_string(),
+                })
+            );
+        }
+        Commands::TenantRestore { db, tenant, actor, input } => {
+            let db_path = db.unwrap_or_else(|| workspace_core::state::base_dir().join("workspace.sqlite"));
+            let store = crew_core::Store::open(db_path, std::sync::Arc::new(crew_core::Config::default()))
+                .map_err(|e| e.message)?;
+            let pool = crew_core::tenant_pool::TenantStorePool::new(store.clone());
+            let mode = std::env::var("MERCURY_MODE")
+                .ok()
+                .and_then(|m| DeploymentMode::parse(&m).ok())
+                .unwrap_or(DeploymentMode::LocalDesktop);
+            let ctx = crew_core::tenancy::resolve_tenant_context(&store, &tenant, &actor, mode, "cli-restore")
+                .map_err(|e| e.message)?;
+            let data_store = pool.store_for_tenant(ctx.tenant_id().as_str()).unwrap_or_else(|_| store.clone());
+            let raw = std::fs::read(&input)?;
+            let snap: crew_core::tenancy::TenantSnapshot = serde_json::from_slice(&raw)?;
+            let restored = crew_core::tenancy::restore_tenant_snapshot_with_data_store(&store, &data_store, &ctx, &snap)
+                .map_err(|e| e.message)?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "ok": true,
+                    "tenantId": tenant,
+                    "restoredEntries": restored,
+                })
+            );
         }
         Commands::Mcp => {
             // Never log to stdout in stdio MCP mode!

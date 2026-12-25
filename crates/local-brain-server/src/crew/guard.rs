@@ -150,7 +150,7 @@ fn check_rate_limit(state: &CrewState, principal: &AuthenticatedPrincipal, path:
     None
 }
 
-/// Authenticates the request and returns the verified `AuthenticatedPrincipal` (Launch Token, `merc_pat_...`, or HS256 JWT).
+/// Authenticates the request and returns the verified `AuthenticatedPrincipal` (Launch Token, `merc_pat_...`, or HS256/RS256/ES256 JWT).
 fn admit(state: &CrewState, request: &Request, entering: bool) -> std::result::Result<AuthenticatedPrincipal, Refusal> {
     let headers = request.headers();
     own_page(headers, state.deployment_mode)?;
@@ -284,10 +284,17 @@ fn enter(state: &CrewState, request: &Request) -> Option<Response> {
     Some((StatusCode::SEE_OTHER, [(header::LOCATION, "/"), (header::SET_COOKIE, &cookie)]).into_response())
 }
 
+fn has_jwt_bearer(state: &CrewState, headers: &HeaderMap) -> bool {
+    auth::extract_presented_token(headers, &cookie_name(state)).is_some_and(|t| t.contains('.'))
+}
+
 pub async fn check(State(state): State<CrewState>, mut request: Request, next: Next) -> Response {
     let immutable_asset = matches!(*request.method(), Method::GET | Method::HEAD)
         && request.uri().path().starts_with("/assets/");
     let path = request.uri().path().to_string();
+    if has_jwt_bearer(&state, request.headers()) {
+        auth::refresh_jwks_if_needed().await;
+    }
     let entering = enter(&state, &request);
     let admitted = admit(&state, &request, entering.is_some()).and_then(|principal| {
         fits(&request)?;
@@ -338,6 +345,9 @@ pub async fn check_vault(State(state): State<CrewState>, mut request: Request, n
         let trace_id = auth::extract_trace_id(request.headers());
         let header_tid = auth::requested_tenant_header(request.headers());
         let presented = auth::extract_presented_token(request.headers(), &cookie_name(&state));
+        if presented.as_deref().is_some_and(|t| t.contains('.')) {
+            auth::refresh_jwks_if_needed().await;
+        }
         if let Ok(Some(principal)) = auth::resolve_principal(
             &state.store,
             &state.actor,
@@ -357,6 +367,9 @@ pub async fn check_vault(State(state): State<CrewState>, mut request: Request, n
         return next.run(request).await;
     }
 
+    if has_jwt_bearer(&state, request.headers()) {
+        auth::refresh_jwks_if_needed().await;
+    }
     let principal = match admit(&state, &request, false) {
         Ok(p) => p,
         Err(refusal) => return refusal.into_response(),

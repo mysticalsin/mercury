@@ -143,3 +143,20 @@ fn a_coordinator_holds_its_chat_for_its_own_cards_without_using_a_slot() {
     assert_eq!(c.get(&cards[3]).text("result"), "The room stopped working on this card.");
     assert_eq!(c.get(&next).text("status"), "running");
 }
+
+#[test]
+fn tenant_concurrent_job_quota_caps_running_across_users_without_dropping_queue() {
+    let c = Crew::new();
+    let peer_thread = c.join();
+    c.sql("UPDATE tenant_quotas SET max_concurrent_jobs=2 WHERE tenant_id='tnt_local'", ());
+    let mut own = vec![today(&c, &c.main)];
+    own.extend(threads(&c, 1).iter().map(|t| today(&c, t)));
+    let peer_res = c.act_as(OTHER, "job.send", json!({"thread": peer_thread.id, "prompt": "/today"})).unwrap();
+    let peer = c.store.view(&c.wid, OTHER, |ctx| ctx.find(peer_res["id"].as_str().unwrap())).unwrap();
+    c.tick();
+    assert_eq!(statuses(&c, &own), ["running", "running"]);
+    assert_eq!(c.get(&peer).text("status"), "queued");
+    c.tick();
+    assert_eq!(statuses(&c, &own), ["completed", "completed"]);
+    assert_eq!(c.get(&peer).text("status"), "running");
+}

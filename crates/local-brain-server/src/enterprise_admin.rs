@@ -35,6 +35,7 @@ pub fn routes() -> Router<CrewState> {
         .route("/api/enterprise/tenants/{tid}/legal-holds/{id}/release", post(release_legal_hold))
         .route("/api/enterprise/tenants/{tid}/backup", post(backup_tenant))
         .route("/api/enterprise/tenants/{tid}/restore", post(restore_tenant))
+        .route("/api/enterprise/tenants/{tid}/rotate-key", post(rotate_key))
         .route("/api/enterprise/tenants/{tid}/usage", get(tenant_usage))
         .route("/api/enterprise/audit", get(list_audit))
         .route("/api/enterprise/audit/verify", get(verify_audit))
@@ -562,7 +563,11 @@ async fn backup_tenant(
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
-            let snapshot = tenancy::export_tenant_snapshot(&s.store, &ctx)?;
+            let data_store = s
+                .tenant_pool
+                .store_for_tenant(ctx.tenant_id().as_str())
+                .unwrap_or_else(|_| s.store.clone());
+            let snapshot = tenancy::export_tenant_snapshot_with_data_store(&s.store, &data_store, &ctx)?;
             Ok(Json(json!({ "ok": true, "snapshot": snapshot })))
         })
         .await
@@ -578,8 +583,44 @@ async fn restore_tenant(
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
-            let restored = tenancy::restore_tenant_snapshot(&s.store, &ctx, &snapshot)?;
+            let data_store = s
+                .tenant_pool
+                .store_for_tenant(ctx.tenant_id().as_str())
+                .unwrap_or_else(|_| s.store.clone());
+            let restored =
+                tenancy::restore_tenant_snapshot_with_data_store(&s.store, &data_store, &ctx, &snapshot)?;
             Ok(Json(json!({ "ok": true, "restoredEntries": restored })))
+        })
+        .await
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+struct RotateKeyReq {
+    #[serde(default = "default_true")]
+    rewrap_existing: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn rotate_key(
+    State(state): State<CrewState>,
+    Path(tid): Path<String>,
+    headers: HeaderMap,
+    Body(req): Body<RotateKeyReq>,
+) -> Reply {
+    let id = capture_identity(&state, &headers);
+    state
+        .run(move |s| {
+            let ctx = resolve_admin_context(s, &tid, &id)?;
+            let data_store = s
+                .tenant_pool
+                .store_for_tenant(ctx.tenant_id().as_str())
+                .unwrap_or_else(|_| s.store.clone());
+            let report = tenancy::rotate_tenant_key(&s.store, &data_store, &ctx, req.rewrap_existing)?;
+            Ok(Json(json!({ "ok": true, "rotation": report })))
         })
         .await
 }
@@ -593,7 +634,16 @@ async fn tenant_usage(
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
-            let summary = tenancy::usage_summary(&s.store, ctx.tenant_id().as_str())?;
+            let mut summary = tenancy::usage_summary(&s.store, ctx.tenant_id().as_str())?;
+            if let Ok(data_store) = s.tenant_pool.store_for_tenant(ctx.tenant_id().as_str())
+                && data_store.path() != s.store.path()
+                && let Ok(extra) = tenancy::usage_summary(&data_store, ctx.tenant_id().as_str())
+            {
+                for (metric, units) in extra.totals_by_metric {
+                    *summary.totals_by_metric.entry(metric).or_insert(0) += units;
+                }
+                summary.event_count += extra.event_count;
+            }
             Ok(Json(json!({ "ok": true, "usage": summary })))
         })
         .await

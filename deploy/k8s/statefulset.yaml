@@ -70,6 +70,42 @@ spec:
                 secretKeyRef:
                   name: mercury-secrets
                   key: launch_token
+            - name: MERCURY_MASTER_KEY_HEX
+              valueFrom:
+                secretKeyRef:
+                  name: mercury-secrets
+                  key: master_key_hex
+                  optional: true
+            - name: MERCURY_OIDC_JWKS_JSON
+              valueFrom:
+                secretKeyRef:
+                  name: mercury-secrets
+                  key: oidc_jwks_json
+                  optional: true
+            - name: MERCURY_OIDC_JWKS_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: mercury-config
+                  key: oidc_jwks_url
+                  optional: true
+            - name: MERCURY_OIDC_ISSUER
+              valueFrom:
+                configMapKeyRef:
+                  name: mercury-config
+                  key: oidc_issuer
+                  optional: true
+            - name: MERCURY_OIDC_AUDIENCE
+              valueFrom:
+                configMapKeyRef:
+                  name: mercury-config
+                  key: oidc_audience
+                  optional: true
+            - name: MERCURY_JWT_HS256_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: mercury-secrets
+                  key: jwt_hs256_secret
+                  optional: true
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

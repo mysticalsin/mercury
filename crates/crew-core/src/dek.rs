@@ -186,6 +186,59 @@ pub fn shred_tenant_deks(db: &Connection, tenant_id: &str) -> Result<usize> {
     Ok(count)
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyRotationReport {
+    pub tenant_id: String,
+    pub previous_version: u32,
+    pub new_version: u32,
+    pub rewrapped_blobs: usize,
+}
+
+/// Rotates `tenant_id`'s active DEK to `key_version + 1` and optionally re-encrypts all existing
+/// `binaries` blobs belonging to `tenant_id` under the new version in place.
+/// Previous key versions remain readable for any non-rewrapped blobs until explicit offboard shred.
+pub fn rotate_tenant_dek(db: &Connection, tenant_id: &str, rewrap_existing: bool) -> Result<KeyRotationReport> {
+    let previous_version: u32 = db
+        .prepare_cached("SELECT key_version FROM tenants WHERE id=?")?
+        .query_row([tenant_id], |r| Ok(r.get::<_, i64>(0)? as u32))
+        .optional()?
+        .ok_or_else(|| Error::new(404, "Tenant not found."))?;
+    let new_version = previous_version.saturating_add(1);
+    db.execute(
+        "UPDATE tenants SET key_version=?, updated=? WHERE id=?",
+        params![new_version as i64, now(), tenant_id],
+    )?;
+    let _ = active_tenant_dek(db, tenant_id)?;
+
+    let mut rewrapped_blobs = 0usize;
+    if rewrap_existing {
+        let mut stmt = db.prepare_cached(
+            "SELECT b.entry, e.workspace, b.content \
+             FROM binaries b \
+             JOIN entries e ON e.id = b.entry \
+             JOIN workspaces w ON w.id = e.workspace \
+             WHERE w.tenant_id = ?",
+        )?;
+        let rows: Vec<(String, String, Vec<u8>)> = stmt
+            .query_map([tenant_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (entry_id, workspace_id, stored) in rows {
+            let plain = decrypt_blob(db, &workspace_id, &entry_id, &stored)?;
+            let fresh = encrypt_blob(db, &workspace_id, &entry_id, &plain)?;
+            db.execute("UPDATE binaries SET content=? WHERE entry=?", params![fresh, entry_id])?;
+            rewrapped_blobs += 1;
+        }
+    }
+
+    Ok(KeyRotationReport {
+        tenant_id: tenant_id.to_string(),
+        previous_version,
+        new_version,
+        rewrapped_blobs,
+    })
+}
+
 /// Encrypts binary artifact content under the owning workspace tenant's active DEK.
 pub fn encrypt_blob(db: &Connection, workspace_id: &str, entry_id: &str, plaintext: &[u8]) -> Result<Vec<u8>> {
     let tenant_id = tenant_for_workspace(db, workspace_id)?;
@@ -225,7 +278,7 @@ mod tests {
     use crate::{Config, Store};
 
     #[test]
-    fn blob_roundtrips_with_aad_and_becomes_unrecoverable_after_crypto_shred() {
+    fn blob_roundtrips_with_aad_rotates_and_becomes_unrecoverable_after_crypto_shred() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("dek.sqlite"), Arc::new(Config::default())).unwrap();
         let wid = "ws_test_1";
@@ -239,20 +292,36 @@ mod tests {
                      VALUES('tnt_dek','dek','DEK Bank','pooled','active','eu','{}',1,'dek1',1,1)",
                     [],
                 )?;
+                db.execute("INSERT INTO accounts(address,name) VALUES('u@e.com','U')", [])?;
                 db.execute("INSERT INTO workspaces(id,name,created,tenant_id) VALUES(?,'Desk',1,'tnt_dek')", [wid])?;
+                db.execute(
+                    "INSERT INTO entries(id,workspace,kind,owner,scope,data,created,updated,version) VALUES(?,?,'artifact','u@e.com','workspace','{}',1,1,1)",
+                    params![eid, wid],
+                )?;
                 let enc = encrypt_blob(db, wid, eid, plain)?;
                 assert!(enc.starts_with(ENVELOPE_MAGIC));
+                assert_eq!(u32::from_be_bytes([enc[6], enc[7], enc[8], enc[9]]), 1);
                 assert!(!enc.windows(plain.len()).any(|w| w == plain));
+                db.execute("INSERT INTO binaries(entry, content) VALUES(?, ?)", params![eid, enc])?;
 
                 // Legitimate decrypt succeeds
                 assert_eq!(decrypt_blob(db, wid, eid, &enc)?, plain);
                 // Wrong entry_id AAD fails closed (ciphertext transplantation blocked!)
                 assert!(decrypt_blob(db, wid, "art_other", &enc).is_err());
 
-                // Crypto-shred tenant DEK -> previously captured ciphertext becomes permanently unreadable!
+                // Live key rotation re-wraps blob from v1 -> v2 while keeping exact plaintext readable
+                let rot = rotate_tenant_dek(db, "tnt_dek", true)?;
+                assert_eq!(rot.previous_version, 1);
+                assert_eq!(rot.new_version, 2);
+                assert_eq!(rot.rewrapped_blobs, 1);
+                let v2_blob: Vec<u8> = db.query_row("SELECT content FROM binaries WHERE entry=?", [eid], |r| r.get(0))?;
+                assert_eq!(u32::from_be_bytes([v2_blob[6], v2_blob[7], v2_blob[8], v2_blob[9]]), 2);
+                assert_eq!(decrypt_blob(db, wid, eid, &v2_blob)?, plain);
+
+                // Crypto-shred tenant DEKs -> previously captured ciphertext becomes permanently unreadable!
                 let shredded = shred_tenant_deks(db, "tnt_dek")?;
-                assert_eq!(shredded, 1);
-                let err = decrypt_blob(db, wid, eid, &enc).unwrap_err();
+                assert_eq!(shredded, 2);
+                let err = decrypt_blob(db, wid, eid, &v2_blob).unwrap_err();
                 assert_eq!(err.status, 410);
                 Ok(())
             })

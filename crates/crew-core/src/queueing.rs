@@ -18,6 +18,7 @@ struct Row {
     id: String,
     owner: String,
     workspace: String,
+    tenant_id: String,
     /// The room, or the thread outside a room. It answers one request at a time.
     place: String,
     in_room: bool,
@@ -25,6 +26,7 @@ struct Row {
     parent: String,
     host: String,
     ceiling: i64,
+    tenant_cap: i64,
 }
 
 /// Avoids loading message bodies just to compute readiness. A shared room explicitly set to
@@ -32,28 +34,32 @@ struct Row {
 /// with the requester and the room's normal decision checks.
 fn entries(db: &Connection, status: &str) -> Result<Vec<Row>> {
     let mut statement = db.prepare_cached(
-        "SELECT j.id, j.owner, j.workspace, COALESCE(json_extract(j.data,'$.thread'),''), \
+        "SELECT j.id, j.owner, j.workspace, w.tenant_id, COALESCE(json_extract(j.data,'$.thread'),''), \
          COALESCE(json_extract(j.data,'$.room'),''), COALESCE(json_extract(j.data,'$.phase'),''), \
          COALESCE(json_extract(j.data,'$.parentJob'),''), \
          CASE WHEN json_extract(r.data,'$.location')='Local' AND json_extract(r.data,'$.shared') \
-         THEN r.owner ELSE j.owner END, COALESCE(json_extract(w.options,'$.parallel'),3) \
+         THEN r.owner ELSE j.owner END, COALESCE(json_extract(w.options,'$.parallel'),3), \
+         COALESCE(q.max_concurrent_jobs, 8) \
          FROM entries j JOIN members m ON m.workspace=j.workspace AND m.address=j.owner \
          JOIN workspaces w ON w.id=j.workspace \
+         LEFT JOIN tenant_quotas q ON q.tenant_id=w.tenant_id \
          LEFT JOIN entries r ON r.id=json_extract(j.data,'$.room') AND r.workspace=j.workspace AND r.kind='room' \
          WHERE j.kind='job' AND json_extract(j.data,'$.status')=? ORDER BY j.created,j.rowid",
     )?;
     let rows = statement.query_map([status], |r| {
-        let (thread, room): (String, String) = (r.get(3)?, r.get(4)?);
+        let (thread, room): (String, String) = (r.get(4)?, r.get(5)?);
         Ok(Row {
             id: r.get(0)?,
             owner: r.get(1)?,
             workspace: r.get(2)?,
+            tenant_id: r.get(3)?,
             in_room: !room.is_empty(),
             place: if room.is_empty() { thread } else { room },
-            phase: r.get(5)?,
-            parent: r.get(6)?,
-            host: r.get(7)?,
-            ceiling: r.get(8)?,
+            phase: r.get(6)?,
+            parent: r.get(7)?,
+            host: r.get(8)?,
+            ceiling: r.get(9)?,
+            tenant_cap: r.get(10)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -65,6 +71,7 @@ struct Slots {
     coordinators: HashSet<String>,
     people: HashMap<String, i64>,
     local: HashMap<(String, String), i64>,
+    tenants: HashMap<String, i64>,
 }
 
 impl Slots {
@@ -86,6 +93,7 @@ impl Slots {
         } else {
             *self.people.entry(row.host.clone()).or_default() += 1;
             *self.local.entry((row.host.clone(), row.workspace.clone())).or_default() += 1;
+            *self.tenants.entry(row.tenant_id.clone()).or_default() += 1;
         }
     }
 
@@ -98,9 +106,10 @@ impl Slots {
             return if row.in_room { "room" } else { "chat" };
         }
         let here = (row.host.clone(), row.workspace.clone());
-        // Respect a lower resource ceiling saved by older local builds.
+        // Respect both per-person/workspace local ceilings and the tenant-wide concurrent job quota.
         if self.people.get(&row.host).is_some_and(|n| *n >= LIMIT)
             || self.local.get(&here).copied().unwrap_or(0) >= row.ceiling
+            || self.tenants.get(&row.tenant_id).copied().unwrap_or(0) >= row.tenant_cap
         {
             return "capacity";
         }

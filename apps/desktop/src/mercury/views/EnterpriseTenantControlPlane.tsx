@@ -1,4 +1,5 @@
 import {
+  Activity,
   AlertTriangle,
   Archive,
   Building2,
@@ -7,6 +8,7 @@ import {
   Database,
   KeyRound,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Shield,
@@ -20,6 +22,7 @@ import {
   client,
   notifyPostureChanged,
   setActiveTenantId,
+  type EnterpriseKeyRotationReport,
   type EnterprisePosture,
   type EnterprisePrincipalToken,
   type EnterpriseTenantConfig,
@@ -28,6 +31,7 @@ import {
   type EnterpriseTenantRecord,
   type EnterpriseTenantRole,
   type EnterpriseTenantSnapshot,
+  type EnterpriseUsageSummary,
 } from "../api/client";
 import { Modal } from "../components/Modal";
 
@@ -52,6 +56,14 @@ const DEFAULT_QUOTAS: EnterpriseTenantQuotas = {
   maxTokensPerDay: 2_000_000,
 };
 
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
 export function EnterpriseTenantControlPlane({
   posture,
   tenants,
@@ -64,11 +76,13 @@ export function EnterpriseTenantControlPlane({
   const tid = posture.tenant.id;
   const isLocalTenant = tid === "tnt_local";
 
-  // Policy & Quotas state
+  // Policy, Quotas & Live Usage Metering state
   const [cfg, setCfg] = useState<EnterpriseTenantConfig>(posture.tenant.config);
   const [quotas, setQuotas] = useState<EnterpriseTenantQuotas>(posture.quotas ?? DEFAULT_QUOTAS);
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [savingQuotas, setSavingQuotas] = useState(false);
+  const [usage, setUsage] = useState<EnterpriseUsageSummary | null>(null);
+  const [usageLoading, setUsageLoading] = useState(false);
 
   // Members & Scoped API Tokens state
   const [members, setMembers] = useState<EnterpriseTenantMember[]>([]);
@@ -84,10 +98,13 @@ export function EnterpriseTenantControlPlane({
   const [copiedSecret, setCopiedSecret] = useState(false);
   const [tokenBusy, setTokenBusy] = useState(false);
 
-  // Selective Backup / Restore & Lifecycle state
+  // Selective Backup / Restore, DEK Rotation & Lifecycle state
   const [snapshot, setSnapshot] = useState<EnterpriseTenantSnapshot | null>(null);
   const [backupBusy, setBackupBusy] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState(false);
+  const [rewrapOnRotate, setRewrapOnRotate] = useState(true);
+  const [rotateBusy, setRotateBusy] = useState(false);
+  const [lastRotation, setLastRotation] = useState<EnterpriseKeyRotationReport | null>(null);
   const [lifecycleModal, setLifecycleModal] = useState<"suspend" | "offboard" | null>(null);
   const [lifecycleReason, setLifecycleReason] = useState("");
   const [lifecycleConfirmSlug, setLifecycleConfirmSlug] = useState("");
@@ -110,7 +127,20 @@ export function EnterpriseTenantControlPlane({
     setNewOwner(posture.actor);
     setSnapshot(null);
     setMintedSecret(null);
+    setLastRotation(null);
   }, [posture.tenant.id, posture.tenant.updated, posture.actor]);
+
+  const loadUsage = async (targetTenantId = tid) => {
+    setUsageLoading(true);
+    try {
+      const res = await client.tenantUsage(targetTenantId);
+      setUsage(res.usage);
+    } catch {
+      setUsage(null);
+    } finally {
+      setUsageLoading(false);
+    }
+  };
 
   const loadAccess = async (targetTenantId = tid) => {
     try {
@@ -129,8 +159,28 @@ export function EnterpriseTenantControlPlane({
   useEffect(() => {
     if (activeTab === "access") {
       void loadAccess(tid);
+    } else if (activeTab === "policy") {
+      void loadUsage(tid);
     }
   }, [activeTab, tid]);
+
+  const runKeyRotation = async () => {
+    if (rotateBusy) return;
+    setRotateBusy(true);
+    try {
+      const res = await client.rotateTenantKey(tid, rewrapOnRotate);
+      setLastRotation(res.rotation);
+      notifyPostureChanged();
+      await onRefreshGovernance();
+      say(
+        `Rotated DEK for ${posture.tenant.name}: v${res.rotation.previousVersion} → v${res.rotation.newVersion} (${res.rotation.rewrappedBlobs} blob(s) re-wrapped).`,
+      );
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Could not rotate tenant encryption key");
+    } finally {
+      setRotateBusy(false);
+    }
+  };
 
   const savePolicy = async () => {
     setSavingPolicy(true);
@@ -509,6 +559,62 @@ export function EnterpriseTenantControlPlane({
               </button>
             </div>
           </div>
+
+          <div
+            className="item-row"
+            style={{ gridColumn: "1 / -1", flexDirection: "column", alignItems: "stretch", gap: 8 }}
+            data-testid="lb-tenant-usage-panel"
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <strong style={{ fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <Activity size={14} /> Live Usage Metering ({posture.tenant.name})
+              </strong>
+              <button
+                type="button"
+                className="btn ghost sm"
+                disabled={usageLoading}
+                onClick={() => void loadUsage(tid)}
+                data-testid="lb-refresh-usage-btn"
+              >
+                <RefreshCw size={12} /> {usageLoading ? "Refreshing…" : "Refresh"}
+              </button>
+            </div>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
+                gap: 8,
+                fontSize: 12,
+              }}
+            >
+              <div className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
+                <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>Metered Events</span>
+                <strong className="tabular-num" style={{ fontSize: 14 }} data-testid="lb-usage-event-count">
+                  {(usage?.eventCount ?? 0).toLocaleString()}
+                </strong>
+              </div>
+              <div className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
+                <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>Agent Runs</span>
+                <strong className="tabular-num" style={{ fontSize: 14 }}>
+                  {(usage?.totalsByMetric.agent_runs ?? 0).toLocaleString()}
+                </strong>
+              </div>
+              <div className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
+                <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>LLM Tokens / Daily Cap</span>
+                <strong className="tabular-num" style={{ fontSize: 14 }}>
+                  {(usage?.totalsByMetric.llm_tokens ?? 0).toLocaleString()} /{" "}
+                  {quotas.maxTokensPerDay.toLocaleString()}
+                </strong>
+              </div>
+              <div className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
+                <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>Uploaded Bytes / Storage Cap</span>
+                <strong className="tabular-num" style={{ fontSize: 14 }} data-testid="lb-usage-upload-bytes">
+                  {formatBytes(usage?.totalsByMetric.storage_upload_bytes ?? 0)} /{" "}
+                  {formatBytes(quotas.maxStorageBytes)}
+                </strong>
+              </div>
+            </div>
+          </div>
         </div>
       ) : null}
 
@@ -662,7 +768,8 @@ export function EnterpriseTenantControlPlane({
             </strong>
             <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
               Exports a SHA-256 checksummed relational snapshot strictly scoped to{" "}
-              <code>{posture.tenant.id}</code> without locking or affecting any other tenant.
+              <code>{posture.tenant.id}</code> (including Bridged SQLite data stores) without locking
+              any other tenant.
             </p>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               <button
@@ -705,7 +812,58 @@ export function EnterpriseTenantControlPlane({
             ) : null}
           </div>
 
-          <div className="item-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+          <div
+            className="item-row"
+            style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}
+            data-testid="lb-key-rotation-panel"
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <strong style={{ fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <KeyRound size={14} /> Per-Tenant DEK Key Rotation
+              </strong>
+              <span className="chip pousse tabular-num" data-testid="lb-current-key-version">
+                Key v{posture.tenant.keyVersion}
+              </span>
+            </div>
+            <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
+              Generates a fresh AES-256-GCM data encryption key wrapped under the tenant KEK, bumps{" "}
+              <code>keyVersion</code>, and logs a WORM <code>tenant.key.rotate</code> receipt.
+            </p>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={rewrapOnRotate}
+                onChange={(e) => setRewrapOnRotate(e.target.checked)}
+                data-testid="lb-rotate-rewrap-checkbox"
+              />
+              <span>Re-encrypt existing binary artifacts in place under new DEK version</span>
+            </label>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn primary sm"
+                disabled={rotateBusy}
+                onClick={() => void runKeyRotation()}
+                data-testid="lb-rotate-key-btn"
+              >
+                <KeyRound size={12} /> {rotateBusy ? "Rotating…" : "Rotate Encryption Key"}
+              </button>
+              {lastRotation ? (
+                <span
+                  style={{ fontSize: 11.5, fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}
+                  data-testid="lb-rotation-report"
+                >
+                  v{lastRotation.previousVersion} → v{lastRotation.newVersion} ({lastRotation.rewrappedBlobs} blob(s)
+                  re-wrapped)
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          <div
+            className="item-row"
+            style={{ gridColumn: "1 / -1", flexDirection: "column", alignItems: "stretch", gap: 8 }}
+          >
             <strong style={{ fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}>
               <AlertTriangle size={14} /> Tenant Lifecycle (Suspend &amp; Crypto-Shred Offboard)
             </strong>

@@ -1345,10 +1345,20 @@ fn snapshot_checksum(
 /// Exports a single tenant's complete relational graph into a checksummed snapshot
 /// without reading or locking any other tenant's data (PlanningRoom Checklist #16).
 pub fn export_tenant_snapshot(store: &Store, ctx: &TenantContext) -> Result<TenantSnapshot> {
+    export_tenant_snapshot_with_data_store(store, store, ctx)
+}
+
+/// Bridged-aware snapshot exporter: reads tenant metadata & WORM audit head from `control_store`
+/// and reads workspace relational rows from `data_store` (`tenants/<tid>.sqlite` when `Bridged`).
+pub fn export_tenant_snapshot_with_data_store(
+    control_store: &Store,
+    data_store: &Store,
+    ctx: &TenantContext,
+) -> Result<TenantSnapshot> {
     allow(ctx.role().can_manage_tenant() || ctx.role() == TenantRole::ComplianceAuditor)?;
     let tid = ctx.tenant_id().as_str();
     let exported_at = now();
-    store.read(|db| {
+    let (tenant, quotas, memberships, audit_head_seq, audit_head_hash) = control_store.read(|db| {
         let tenant = read_tenant(db, tid)?.ok_or_else(|| Error::new(404, "Tenant not found."))?;
         let quotas = read_quotas(db, tid)?;
         let mut m_stmt = db.prepare_cached(
@@ -1367,7 +1377,15 @@ pub fn export_tenant_snapshot(store: &Store, ctx: &TenantContext) -> Result<Tena
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let (audit_head_seq, audit_head_hash): (i64, String) = db
+            .prepare_cached("SELECT seq, entry_hash FROM audit_ledger WHERE tenant_id=? ORDER BY seq DESC LIMIT 1")?
+            .query_row([tid], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?
+            .unwrap_or_else(|| (0, GENESIS_HASH.to_string()));
+        Ok((tenant, quotas, memberships, audit_head_seq, audit_head_hash))
+    })?;
 
+    let workspaces = data_store.read(|db| {
         let mut ws_stmt = db.prepare_cached(
             "SELECT id, name, revision, options, created FROM workspaces WHERE tenant_id=? ORDER BY created, id",
         )?;
@@ -1415,52 +1433,57 @@ pub fn export_tenant_snapshot(store: &Store, ctx: &TenantContext) -> Result<Tena
 
             workspaces.push(SnapshotWorkspace { id, name, revision, options, created, members, entries });
         }
+        Ok(workspaces)
+    })?;
 
-        let (audit_head_seq, audit_head_hash): (i64, String) = db
-            .prepare_cached("SELECT seq, entry_hash FROM audit_ledger WHERE tenant_id=? ORDER BY seq DESC LIMIT 1")?
-            .query_row([tid], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?
-            .unwrap_or_else(|| (0, GENESIS_HASH.to_string()));
-
-        let checksum_sha256 = snapshot_checksum(&tenant, &quotas, &memberships, &workspaces)?;
-        Ok(TenantSnapshot {
-            format_version: 1,
-            exported_at,
-            tenant,
-            quotas,
-            memberships,
-            workspaces,
-            audit_head_seq,
-            audit_head_hash,
-            checksum_sha256,
-        })
-    })
-    .inspect(|snapshot| {
-        record_audit_best_effort(
-            store,
-            AuditEventInput {
-                tenant_id: tid,
-                trace_id: ctx.trace_id(),
-                workspace_id: "",
-                caller_id: ctx.caller().as_str(),
-                subject_id: ctx.caller().as_str(),
-                auth_method: "tenant_admin",
-                action: "tenant.snapshot.export",
-                resource_kind: "tenant",
-                resource_id: tid,
-                decision: "ALLOW",
-                detail: json!({
-                    "workspacesCount": snapshot.workspaces.len(),
-                    "checksumSha256": snapshot.checksum_sha256,
-                }),
-            },
-        );
-    })
+    let checksum_sha256 = snapshot_checksum(&tenant, &quotas, &memberships, &workspaces)?;
+    let snapshot = TenantSnapshot {
+        format_version: 1,
+        exported_at,
+        tenant,
+        quotas,
+        memberships,
+        workspaces,
+        audit_head_seq,
+        audit_head_hash,
+        checksum_sha256,
+    };
+    record_audit_best_effort(
+        control_store,
+        AuditEventInput {
+            tenant_id: tid,
+            trace_id: ctx.trace_id(),
+            workspace_id: "",
+            caller_id: ctx.caller().as_str(),
+            subject_id: ctx.caller().as_str(),
+            auth_method: "tenant_admin",
+            action: "tenant.snapshot.export",
+            resource_kind: "tenant",
+            resource_id: tid,
+            decision: "ALLOW",
+            detail: json!({
+                "workspacesCount": snapshot.workspaces.len(),
+                "checksumSha256": snapshot.checksum_sha256,
+            }),
+        },
+    );
+    Ok(snapshot)
 }
 
 /// Selectively restores ONE tenant's workspaces and entries from a verified `TenantSnapshot`
 /// WITHOUT touching or overwriting ANY other tenant's data in a shared/pooled database!
 pub fn restore_tenant_snapshot(store: &Store, ctx: &TenantContext, snapshot: &TenantSnapshot) -> Result<usize> {
+    restore_tenant_snapshot_with_data_store(store, store, ctx, snapshot)
+}
+
+/// Bridged-aware selective tenant restore: restores workspaces & entries into `data_store`
+/// while recording the immutable compliance receipt in `control_store`.
+pub fn restore_tenant_snapshot_with_data_store(
+    control_store: &Store,
+    data_store: &Store,
+    ctx: &TenantContext,
+    snapshot: &TenantSnapshot,
+) -> Result<usize> {
     allow(ctx.role().can_manage_tenant())?;
     require(
         snapshot.tenant.id == ctx.tenant_id().as_str(),
@@ -1476,7 +1499,7 @@ pub fn restore_tenant_snapshot(store: &Store, ctx: &TenantContext, snapshot: &Te
 
     let tid = ctx.tenant_id().as_str();
     let ts = now();
-    store.write(|db| {
+    let restored_entries = data_store.write(|db| {
         // Refuse restore if any workspace ID in the snapshot belongs to ANOTHER tenant!
         for ws in &snapshot.workspaces {
             let owned_by_other = exists(
@@ -1519,6 +1542,11 @@ pub fn restore_tenant_snapshot(store: &Store, ctx: &TenantContext, snapshot: &Te
             }
         }
         db.execute("UPDATE tenants SET updated=? WHERE id=?", params![ts, tid])?;
+        Ok(restored_entries)
+    })?;
+
+    control_store.write(|db| {
+        db.execute("UPDATE tenants SET updated=? WHERE id=?", params![ts, tid])?;
         record_audit_event(
             db,
             AuditEventInput {
@@ -1539,8 +1567,51 @@ pub fn restore_tenant_snapshot(store: &Store, ctx: &TenantContext, snapshot: &Te
                 }),
             },
         )?;
-        Ok(restored_entries)
-    })
+        Ok(())
+    })?;
+    Ok(restored_entries)
+}
+
+/// Rotates a tenant's AES-256-GCM DEK (`key_version += 1`), optionally re-encrypting all existing
+/// binary artifacts in place (across `control_store` and dedicated `Bridged` `data_store`),
+/// and records an immutable WORM audit receipt.
+pub fn rotate_tenant_key(
+    control_store: &Store,
+    data_store: &Store,
+    ctx: &TenantContext,
+    rewrap_existing: bool,
+) -> Result<crate::dek::KeyRotationReport> {
+    allow(ctx.role().can_manage_tenant())?;
+    let tid = ctx.tenant_id().as_str();
+    let is_bridged = control_store.path() != data_store.path();
+    let mut report = control_store.write(|db| {
+        crate::dek::rotate_tenant_dek(db, tid, !is_bridged && rewrap_existing)
+    })?;
+    if is_bridged {
+        let data_report = data_store.write(|db| crate::dek::rotate_tenant_dek(db, tid, rewrap_existing))?;
+        report.rewrapped_blobs = data_report.rewrapped_blobs;
+    }
+    record_audit_best_effort(
+        control_store,
+        AuditEventInput {
+            tenant_id: tid,
+            trace_id: ctx.trace_id(),
+            workspace_id: "",
+            caller_id: ctx.caller().as_str(),
+            subject_id: ctx.caller().as_str(),
+            auth_method: "tenant_admin",
+            action: "tenant.key.rotate",
+            resource_kind: "tenant_key_ring",
+            resource_id: tid,
+            decision: "ALLOW",
+            detail: json!({
+                "previousVersion": report.previous_version,
+                "newVersion": report.new_version,
+                "rewrappedBlobs": report.rewrapped_blobs,
+            }),
+        },
+    );
+    Ok(report)
 }
 
 /// Resolves the `tenant_id` owning `workspace_id`, defaulting to `tnt_local` if absent.
@@ -1565,10 +1636,12 @@ pub fn enforce_workspace_quota(db: &Connection, tenant_id: &str) -> Result<()> {
     )
 }
 
-/// Enforces `tenant_quotas.max_concurrent_jobs` across all workspaces belonging to `workspace_id`'s tenant.
+/// Enforces a bounded per-tenant active queue backlog on job submission (`max_concurrent_jobs * 16`, min `64`),
+/// while `queueing::start` strictly caps simultaneously executing (`status = 'running'`) jobs at `max_concurrent_jobs`.
 pub fn enforce_concurrent_job_quota(db: &Connection, workspace_id: &str) -> Result<()> {
     let tenant_id = tenant_id_for_workspace(db, workspace_id)?;
     let quotas = read_quotas(db, &tenant_id)?;
+    let backlog_cap = (quotas.max_concurrent_jobs as i64).saturating_mul(16).max(64);
     let active: i64 = db
         .prepare_cached(
             "SELECT count(*) FROM entries e JOIN workspaces w ON w.id = e.workspace \
@@ -1577,12 +1650,9 @@ pub fn enforce_concurrent_job_quota(db: &Connection, workspace_id: &str) -> Resu
         )?
         .query_row([&tenant_id], |r| r.get(0))?;
     require(
-        active < quotas.max_concurrent_jobs as i64,
+        active < backlog_cap,
         429,
-        &format!(
-            "Tenant concurrent job quota exceeded ({active}/{} active jobs).",
-            quotas.max_concurrent_jobs
-        ),
+        &format!("Tenant job queue backlog exceeded ({active}/{backlog_cap} active/queued jobs)."),
     )
 }
 

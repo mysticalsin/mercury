@@ -96,9 +96,16 @@ pub fn extract_presented_token(headers: &HeaderMap, cookie_name: &str) -> Option
         .find_map(|(key, token)| (key == cookie_name && !token.is_empty()).then(|| token.to_string()))
 }
 
+use std::sync::{LazyLock, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use ring::signature;
+
 #[derive(Deserialize)]
 struct JwtHeader {
     alg: String,
+    #[serde(default)]
+    kid: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -113,13 +120,53 @@ struct JwtClaims {
     nbf: Option<i64>,
 }
 
-use std::sync::{LazyLock, RwLock};
+#[derive(Clone, Debug, Deserialize)]
+struct JwkSet {
+    keys: Vec<JwkKey>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct JwkKey {
+    kty: String,
+    #[serde(default)]
+    kid: Option<String>,
+    #[serde(default)]
+    alg: Option<String>,
+    #[serde(default, rename = "use")]
+    key_use: Option<String>,
+    // RSA components (RFC 7518 §6.3)
+    #[serde(default)]
+    n: Option<String>,
+    #[serde(default)]
+    e: Option<String>,
+    // EC P-256 components (RFC 7518 §6.2)
+    #[serde(default)]
+    crv: Option<String>,
+    #[serde(default)]
+    x: Option<String>,
+    #[serde(default)]
+    y: Option<String>,
+}
+
+struct CachedJwks {
+    fetched_at: Instant,
+    keys: Vec<JwkKey>,
+}
+
+const JWKS_CACHE_TTL: Duration = Duration::from_secs(300);
 
 static JWT_SECRET_OVERRIDE: LazyLock<RwLock<Option<String>>> = LazyLock::new(|| RwLock::new(None));
+static JWKS_JSON_OVERRIDE: LazyLock<RwLock<Option<String>>> = LazyLock::new(|| RwLock::new(None));
+static REMOTE_JWKS_CACHE: LazyLock<Mutex<Option<CachedJwks>>> = LazyLock::new(|| Mutex::new(None));
 
 /// Overrides the HS256 JWT verification secret in-process (safe alternative to env mutation for tests).
 pub fn set_jwt_secret_override(secret: Option<String>) {
     *JWT_SECRET_OVERRIDE.write().unwrap_or_else(|e| e.into_inner()) = secret;
+}
+
+/// Overrides the static OIDC JWKS JSON payload in-process (air-gapped/test alternative to `MERCURY_OIDC_JWKS_JSON`).
+pub fn set_jwks_json_override(jwks_json: Option<String>) {
+    *JWKS_JSON_OVERRIDE.write().unwrap_or_else(|e| e.into_inner()) = jwks_json;
 }
 
 fn active_jwt_secret() -> Option<String> {
@@ -136,18 +183,163 @@ fn active_jwt_secret() -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
-/// Verifies an HS256 JWT against `MERCURY_JWT_HS256_SECRET` (plus optional `MERCURY_OIDC_ISSUER` / `MERCURY_OIDC_AUDIENCE`)
+fn static_jwks_keys() -> Option<Vec<JwkKey>> {
+    let raw = JWKS_JSON_OVERRIDE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("MERCURY_OIDC_JWKS_JSON").ok().filter(|s| !s.trim().is_empty()))?;
+    serde_json::from_str::<JwkSet>(&raw).ok().map(|set| set.keys)
+}
+
+fn active_jwks_keys() -> Vec<JwkKey> {
+    if let Some(keys) = static_jwks_keys() {
+        return keys;
+    }
+    REMOTE_JWKS_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|c| c.keys.clone())
+        .unwrap_or_default()
+}
+
+/// Refreshes the cached remote OIDC JWKS keyset (`MERCURY_OIDC_JWKS_URL`) asynchronously
+/// through `guard::net::client_builder()` (honoring SSRF & Air-Gap egress locks) when TTL expires.
+pub async fn refresh_jwks_if_needed() {
+    if static_jwks_keys().is_some() {
+        return;
+    }
+    let Ok(url) = std::env::var("MERCURY_OIDC_JWKS_URL") else {
+        return;
+    };
+    let url = url.trim().to_string();
+    if url.is_empty() {
+        return;
+    }
+    {
+        let cache = REMOTE_JWKS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = cache.as_ref()
+            && c.fetched_at.elapsed() < JWKS_CACHE_TTL
+        {
+            return;
+        }
+    }
+    if guard::net::validate_outbound_url_ssrf(&url, false).await.is_err() {
+        tracing::warn!(url = %url, "Refused MERCURY_OIDC_JWKS_URL due to SSRF/Air-Gap egress policy");
+        return;
+    }
+    let Ok(client) = guard::net::client_builder().timeout(Duration::from_secs(5)).build() else {
+        return;
+    };
+    let Ok(resp) = client.get(&url).send().await else {
+        return;
+    };
+    if !resp.status().is_success() {
+        return;
+    }
+    let Ok(body) = resp.bytes().await else {
+        return;
+    };
+    if body.len() > 256 * 1024 {
+        return;
+    }
+    if let Ok(set) = serde_json::from_slice::<JwkSet>(&body) {
+        let mut cache = REMOTE_JWKS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        *cache = Some(CachedJwks { fetched_at: Instant::now(), keys: set.keys });
+    }
+}
+
+fn verify_rs256_with_jwk(key: &JwkKey, signing_input: &[u8], sig_bytes: &[u8]) -> bool {
+    if key.kty != "RSA" {
+        return false;
+    }
+    if let Some(u) = key.key_use.as_deref()
+        && u != "sig"
+    {
+        return false;
+    }
+    if let Some(a) = key.alg.as_deref()
+        && a != "RS256"
+    {
+        return false;
+    }
+    let (Some(n_b64), Some(e_b64)) = (key.n.as_deref(), key.e.as_deref()) else {
+        return false;
+    };
+    let (Ok(n), Ok(e)) = (URL_SAFE_NO_PAD.decode(n_b64), URL_SAFE_NO_PAD.decode(e_b64)) else {
+        return false;
+    };
+    let rsa_pub = signature::RsaPublicKeyComponents { n, e };
+    rsa_pub
+        .verify(&signature::RSA_PKCS1_2048_8192_SHA256, signing_input, sig_bytes)
+        .is_ok()
+}
+
+fn verify_es256_with_jwk(key: &JwkKey, signing_input: &[u8], sig_bytes: &[u8]) -> bool {
+    if key.kty != "EC" || key.crv.as_deref() != Some("P-256") {
+        return false;
+    }
+    if let Some(u) = key.key_use.as_deref()
+        && u != "sig"
+    {
+        return false;
+    }
+    if let Some(a) = key.alg.as_deref()
+        && a != "ES256"
+    {
+        return false;
+    }
+    let (Some(x_b64), Some(y_b64)) = (key.x.as_deref(), key.y.as_deref()) else {
+        return false;
+    };
+    let (Ok(x), Ok(y)) = (URL_SAFE_NO_PAD.decode(x_b64), URL_SAFE_NO_PAD.decode(y_b64)) else {
+        return false;
+    };
+    if x.len() > 32 || y.len() > 32 {
+        return false;
+    }
+    let mut sec1 = [0u8; 65];
+    sec1[0] = 0x04;
+    sec1[1 + (32 - x.len())..33].copy_from_slice(&x);
+    sec1[33 + (32 - y.len())..65].copy_from_slice(&y);
+    let pub_key = signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_FIXED, &sec1);
+    pub_key.verify(signing_input, sig_bytes).is_ok()
+}
+
+fn verify_jwks_signature(alg: &str, kid: Option<&str>, signing_input: &[u8], sig_bytes: &[u8]) -> Result<bool> {
+    let keys = active_jwks_keys();
+    if keys.is_empty() {
+        return Ok(false);
+    }
+    let candidates: Vec<&JwkKey> = if let Some(target_kid) = kid {
+        keys.iter().filter(|k| k.kid.as_deref() == Some(target_kid)).collect()
+    } else {
+        keys.iter().take(8).collect()
+    };
+    if candidates.is_empty() {
+        return Err(Error::new(401, "Unknown JWT signing key id (kid)."));
+    }
+    let verified = candidates.into_iter().any(|k| match alg {
+        "RS256" => verify_rs256_with_jwk(k, signing_input, sig_bytes),
+        "ES256" => verify_es256_with_jwk(k, signing_input, sig_bytes),
+        _ => false,
+    });
+    require(verified, 401, "Invalid OIDC JWT signature.")?;
+    Ok(true)
+}
+
+/// Verifies a signed JWT (`HS256`, `RS256`, or `ES256`) against `MERCURY_JWT_HS256_SECRET`
+/// or OIDC JWKS (`MERCURY_OIDC_JWKS_JSON` / `MERCURY_OIDC_JWKS_URL`), validates `exp`/`nbf`/`iss`/`aud`,
 /// and checks active membership in `tenant_memberships`.
-pub fn verify_hs256_jwt(
+pub fn verify_jwt(
     store: &Store,
     raw_token: &str,
     header_tenant: Option<&str>,
     mode: DeploymentMode,
     trace_id: &str,
 ) -> Result<Option<AuthenticatedPrincipal>> {
-    let Some(secret) = active_jwt_secret() else {
-        return Ok(None);
-    };
     let parts: Vec<&str> = raw_token.split('.').collect();
     if parts.len() != 3 {
         return Ok(None);
@@ -160,16 +352,35 @@ pub fn verify_hs256_jwt(
         Ok(h) => h,
         Err(_) => return Ok(None),
     };
-    if hdr.alg != "HS256" {
-        return Err(Error::new(401, "Unsupported JWT signature algorithm."));
-    }
     let sig_bytes = URL_SAFE_NO_PAD
         .decode(parts[2])
         .map_err(|_| Error::new(401, "Invalid JWT signature encoding."))?;
     let signing_input = format!("{}.{}", parts[0], parts[1]);
-    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
-    hmac::verify(&key, signing_input.as_bytes(), &sig_bytes)
-        .map_err(|_| Error::new(401, "Invalid JWT signature."))?;
+
+    let auth_method: String = match hdr.alg.as_str() {
+        "HS256" => {
+            let Some(secret) = active_jwt_secret() else {
+                return Ok(None);
+            };
+            let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+            hmac::verify(&key, signing_input.as_bytes(), &sig_bytes)
+                .map_err(|_| Error::new(401, "Invalid JWT signature."))?;
+            "jwt_hs256".into()
+        }
+        "RS256" => {
+            if !verify_jwks_signature("RS256", hdr.kid.as_deref(), signing_input.as_bytes(), &sig_bytes)? {
+                return Ok(None);
+            }
+            "oidc_rs256".into()
+        }
+        "ES256" => {
+            if !verify_jwks_signature("ES256", hdr.kid.as_deref(), signing_input.as_bytes(), &sig_bytes)? {
+                return Ok(None);
+            }
+            "oidc_es256".into()
+        }
+        _ => return Err(Error::new(401, "Unsupported JWT signature algorithm.")),
+    };
 
     let payload_bytes = URL_SAFE_NO_PAD
         .decode(parts[1])
@@ -221,7 +432,7 @@ pub fn verify_hs256_jwt(
         .unwrap_or_else(|| LOCAL_TENANT_ID.to_string());
     let parsed_tid = TenantId::parse(&tid).map_err(|e| Error::new(400, e))?;
 
-    // Also enforce per-tenant configured oidcIssuer if set on the tenant record!
+    // Enforce per-tenant configured oidcIssuer if set on the tenant record.
     let tenant = tenancy::get_tenant(store, parsed_tid.as_str())?;
     if let Some(tenant_iss) = tenant.config.oidc_issuer.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         require(
@@ -236,13 +447,13 @@ pub fn verify_hs256_jwt(
         actor: ctx.caller().as_str().to_string(),
         tenant_id: ctx.tenant_id().as_str().to_string(),
         role: Some(ctx.role()),
-        auth_method: "jwt_hs256".into(),
+        auth_method,
         is_launch_token: false,
         trace_id: trace_id.to_string(),
     }))
 }
 
-/// Resolves a verified `AuthenticatedPrincipal` for any incoming token (launch token, `merc_pat_...`, or HS256 JWT).
+/// Resolves a verified `AuthenticatedPrincipal` for any incoming token (launch token, `merc_pat_...`, or HS256/RS256/ES256 JWT).
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_principal(
     store: &Store,
@@ -304,9 +515,9 @@ pub fn resolve_principal(
         }));
     }
 
-    // 3. Signed HS256 JWT bearer token (if MERCURY_JWT_HS256_SECRET is configured)
+    // 3. Signed JWT bearer token (HS256, RS256, or ES256 via OIDC JWKS)
     if token.contains('.') {
-        return verify_hs256_jwt(store, token, header_tenant, mode, trace_id);
+        return verify_jwt(store, token, header_tenant, mode, trace_id);
     }
 
     Ok(None)
@@ -321,4 +532,200 @@ pub fn sign_hs256_jwt_for_test(claims: &serde_json::Value, secret: &str) -> Stri
     let tag = hmac::sign(&key, signing_input.as_bytes());
     let sig_b64 = URL_SAFE_NO_PAD.encode(tag.as_ref());
     format!("{signing_input}.{sig_b64}")
+}
+
+/// Signs an ES256 (ECDSA P-256) JWT using a `ring` keypair and returns `(jwt, jwk_json)`.
+pub fn generate_es256_jwk_and_sign_for_test(
+    claims: &serde_json::Value,
+    kid: &str,
+) -> (String, serde_json::Value) {
+    use ring::signature::KeyPair;
+    let rng = ring::rand::SystemRandom::new();
+    let pkcs8 = signature::EcdsaKeyPair::generate_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
+        .expect("generate P-256 keypair");
+    let kp = signature::EcdsaKeyPair::from_pkcs8(
+        &signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+        pkcs8.as_ref(),
+        &rng,
+    )
+    .expect("load P-256 keypair");
+    let pub_bytes = kp.public_key().as_ref();
+    assert_eq!(pub_bytes.len(), 65);
+    assert_eq!(pub_bytes[0], 0x04);
+    let jwk = serde_json::json!({
+        "kty": "EC",
+        "crv": "P-256",
+        "use": "sig",
+        "alg": "ES256",
+        "kid": kid,
+        "x": URL_SAFE_NO_PAD.encode(&pub_bytes[1..33]),
+        "y": URL_SAFE_NO_PAD.encode(&pub_bytes[33..65]),
+    });
+    let header_b64 = URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(&serde_json::json!({ "alg": "ES256", "typ": "JWT", "kid": kid })).unwrap(),
+    );
+    let payload_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).unwrap());
+    let signing_input = format!("{header_b64}.{payload_b64}");
+    let sig = kp.sign(&rng, signing_input.as_bytes()).expect("sign ES256");
+    let jwt = format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref()));
+    (jwt, jwk)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn es256_and_rs256_jwks_verify_and_reject_tampering_or_alg_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("jwks.sqlite"), std::sync::Arc::new(crew_core::Config::default())).unwrap();
+        let now_secs = now() / 1000;
+        let claims = serde_json::json!({
+            "sub": "trader@zurich.example",
+            "email": "trader@zurich.example",
+            "tid": "tnt_zurich_jwks",
+            "iss": "https://sso.zurich.example",
+            "exp": now_secs + 3600,
+        });
+        tenancy::onboard_tenant(
+            &store,
+            tenancy::OnboardTenantInput {
+                id: Some("tnt_zurich_jwks".into()),
+                slug: "zurich-jwks".into(),
+                name: "Zurich JWKS Bank".into(),
+                owner_address: "trader@zurich.example".into(),
+                owner_name: Some("Trader".into()),
+                isolation_mode: Some(workspace_core::tenant::IsolationModel::Pooled),
+                data_residency: Some("ch-zurich".into()),
+                initial_workspace_name: Some("FX".into()),
+                onboarding_key: None,
+                config: Some(workspace_core::tenant::TenantConfig {
+                    oidc_issuer: Some("https://sso.zurich.example".into()),
+                    ..Default::default()
+                }),
+                quotas: None,
+            },
+            "jwks-test",
+        )
+        .unwrap();
+
+        // 1. Real ES256 P-256 JWK signature succeeds
+        let (es_jwt, es_jwk) = generate_es256_jwk_and_sign_for_test(&claims, "ec-key-2026");
+        set_jwks_json_override(Some(serde_json::json!({ "keys": [es_jwk] }).to_string()));
+        let verified = verify_jwt(&store, &es_jwt, None, DeploymentMode::SaasMultiTenant, "t1")
+            .unwrap()
+            .expect("ES256 JWT must verify");
+        assert_eq!(verified.actor, "trader@zurich.example");
+        assert_eq!(verified.tenant_id, "tnt_zurich_jwks");
+        assert_eq!(verified.auth_method, "oidc_es256");
+
+        // 2. Tampered signature fails with 401
+        let mut tampered_parts: Vec<&str> = es_jwt.split('.').collect();
+        let bad_sig = URL_SAFE_NO_PAD.encode([0u8; 64]);
+        tampered_parts[2] = &bad_sig;
+        let tampered = tampered_parts.join(".");
+        assert_eq!(
+            verify_jwt(&store, &tampered, None, DeploymentMode::SaasMultiTenant, "t2").unwrap_err().status,
+            401
+        );
+
+        // 3. alg:"none" attack fails closed with 401
+        let alg_none = format!(
+            "{}.{}.",
+            URL_SAFE_NO_PAD.encode(r#"{"alg":"none","typ":"JWT"}"#),
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
+        );
+        assert_eq!(
+            verify_jwt(&store, &alg_none, None, DeploymentMode::SaasMultiTenant, "t3").unwrap_err().status,
+            401
+        );
+
+        // 4. Unknown kid fails closed with 401
+        let (unknown_kid_jwt, _) = generate_es256_jwk_and_sign_for_test(&claims, "rotated-out-kid");
+        assert_eq!(
+            verify_jwt(&store, &unknown_kid_jwt, None, DeploymentMode::SaasMultiTenant, "t4").unwrap_err().status,
+            401
+        );
+
+        // 5. Real RS256 (RSA-2048) JWK signature succeeds (ephemeral keypair via openssl + ring::rsa::KeyPair)
+        fn der_read_tlv(buf: &[u8], expected_tag: u8) -> Option<(&[u8], &[u8])> {
+            if *buf.first()? != expected_tag {
+                return None;
+            }
+            let b1 = *buf.get(1)?;
+            let (len, hdr_len) = if b1 < 0x80 {
+                (b1 as usize, 2usize)
+            } else {
+                let count = (b1 & 0x7f) as usize;
+                if count == 0 || count > 4 || buf.len() < 2 + count {
+                    return None;
+                }
+                let mut len = 0usize;
+                for &b in &buf[2..2 + count] {
+                    len = (len << 8) | (b as usize);
+                }
+                (len, 2 + count)
+            };
+            let end = hdr_len.checked_add(len)?;
+            if end > buf.len() {
+                return None;
+            }
+            Some((&buf[hdr_len..end], &buf[end..]))
+        }
+
+        if let Ok(out) = std::process::Command::new("openssl")
+            .args(["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-outform", "DER"])
+            .output()
+            && out.status.success()
+            && !out.stdout.is_empty()
+        {
+            use ring::signature::KeyPair;
+            let rsa_kp = ring::rsa::KeyPair::from_der(&out.stdout).expect("load ephemeral RSA-2048 DER");
+            let (seq, _) = der_read_tlv(rsa_kp.public_key().as_ref(), 0x30).expect("RSA DER SEQUENCE");
+            let (n_raw, rest) = der_read_tlv(seq, 0x02).expect("RSA DER modulus");
+            let (e_raw, _) = der_read_tlv(rest, 0x02).expect("RSA DER exponent");
+            let n = n_raw.strip_prefix(&[0]).unwrap_or(n_raw);
+            let e = e_raw.strip_prefix(&[0]).unwrap_or(e_raw);
+            let rsa_jwk = serde_json::json!({
+                "kty": "RSA",
+                "use": "sig",
+                "alg": "RS256",
+                "kid": "rsa-key-2026",
+                "n": URL_SAFE_NO_PAD.encode(n),
+                "e": URL_SAFE_NO_PAD.encode(e),
+            });
+            set_jwks_json_override(Some(serde_json::json!({ "keys": [es_jwk, rsa_jwk] }).to_string()));
+            let hdr_b64 = URL_SAFE_NO_PAD.encode(
+                serde_json::to_vec(&serde_json::json!({ "alg": "RS256", "typ": "JWT", "kid": "rsa-key-2026" })).unwrap(),
+            );
+            let pay_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
+            let signing_input = format!("{hdr_b64}.{pay_b64}");
+            let mut sig = vec![0u8; rsa_kp.public().modulus_len()];
+            let rng = ring::rand::SystemRandom::new();
+            rsa_kp
+                .sign(&signature::RSA_PKCS1_SHA256, &rng, signing_input.as_bytes(), &mut sig)
+                .expect("sign RS256");
+            let rs_jwt = format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(&sig));
+
+            let verified_rs = verify_jwt(&store, &rs_jwt, None, DeploymentMode::SaasMultiTenant, "t5")
+                .unwrap()
+                .expect("RS256 JWT must verify");
+            assert_eq!(verified_rs.actor, "trader@zurich.example");
+            assert_eq!(verified_rs.tenant_id, "tnt_zurich_jwks");
+            assert_eq!(verified_rs.auth_method, "oidc_rs256");
+
+            // Tampered RS256 payload fails closed with 401
+            let tampered_rs = format!(
+                "{hdr_b64}.{}.{}",
+                URL_SAFE_NO_PAD.encode(b"{\"sub\":\"evil\"}"),
+                URL_SAFE_NO_PAD.encode(&sig)
+            );
+            assert_eq!(
+                verify_jwt(&store, &tampered_rs, None, DeploymentMode::SaasMultiTenant, "t6").unwrap_err().status,
+                401
+            );
+        }
+
+        set_jwks_json_override(None);
+    }
 }

@@ -14,7 +14,10 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use local_brain_server::auth::{set_jwt_secret_override, sign_hs256_jwt_for_test};
+use local_brain_server::auth::{
+    generate_es256_jwk_and_sign_for_test, set_jwks_json_override, set_jwt_secret_override,
+    sign_hs256_jwt_for_test,
+};
 use local_brain_server::crew::launch::Mercury;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use serde_json::{Value, json};
@@ -606,7 +609,130 @@ async fn saas_live_multi_principal_isolation_quotas_dek_egress_and_worm_audit() 
     assert_eq!(fetched.status().as_u16(), 200);
     assert_eq!(fetched.bytes().await.unwrap().as_ref(), secret_wire);
 
-    // 9. Live max_workspaces quota (429) on Bridged tenant + Offboarding physical file purge & token revocation
+    // 8b. Live Per-Tenant DEK Key Rotation (v1 -> v2) with in-place blob re-encryption + Live Usage Metering
+    let rot_res: Value = http
+        .post(format!("{base}/api/enterprise/tenants/tnt_ubs/rotate-key"))
+        .headers(hdrs(&alice_token, None))
+        .json(&json!({ "rewrapExisting": true }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(rot_res["ok"], true, "Key rotation failed: {rot_res}");
+    assert_eq!(rot_res["rotation"]["previousVersion"], 1);
+    assert_eq!(rot_res["rotation"]["newVersion"], 2);
+    assert_eq!(rot_res["rotation"]["rewrappedBlobs"], 1);
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let raw_v2: Vec<u8> = conn
+            .query_row("SELECT content FROM binaries WHERE entry=?", [&artifact_id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(u32::from_be_bytes([raw_v2[6], raw_v2[7], raw_v2[8], raw_v2[9]]), 2, "Blob must be re-wrapped to DEK v2");
+    }
+    let fetched_after_rot = http
+        .get(format!("{base}/api/w/{ws_ubs}/files/{artifact_id}"))
+        .headers(hdrs(&alice_token, None))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fetched_after_rot.status().as_u16(), 200);
+    assert_eq!(fetched_after_rot.bytes().await.unwrap().as_ref(), secret_wire);
+
+    // Live usage metering recorded Alice's upload automatically
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let usage_res: Value = http
+        .get(format!("{base}/api/enterprise/tenants/tnt_ubs/usage"))
+        .headers(hdrs(&alice_token, None))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        usage_res["usage"]["totalsByMetric"]["storage_upload_bytes"].as_i64().unwrap_or(0) >= secret_wire.len() as i64,
+        "Live upload usage metering missing: {usage_res}"
+    );
+
+    // 8c. Live Asymmetric OIDC ES256 (P-256) JWKS Verification over HTTP
+    let (bob_es256_jwt, bob_es256_jwk) = generate_es256_jwk_and_sign_for_test(
+        &json!({
+            "sub": "bob@jpm.example",
+            "email": "bob@jpm.example",
+            "tid": "tnt_jpm",
+            "iss": "https://idp.jpm.example",
+            "exp": now_secs + 3600
+        }),
+        "jpm-ec-2026",
+    );
+    set_jwks_json_override(Some(json!({ "keys": [bob_es256_jwk] }).to_string()));
+    let bob_es_posture: Value = http
+        .get(format!("{base}/api/enterprise/posture"))
+        .headers(hdrs(&bob_es256_jwt, None))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bob_es_posture["ok"], true, "ES256 JWKS auth failed: {bob_es_posture}");
+    assert_eq!(bob_es_posture["authMethod"], "oidc_es256");
+    assert_eq!(bob_es_posture["actor"], "bob@jpm.example");
+    set_jwks_json_override(None);
+
+    // 9. Live Bridged Selective Backup & Restore + max_workspaces quota (429) + Offboarding physical file purge
+    // Write a real entry into Pictet's Bridged SQLite file, snapshot via HTTP, wipe it, restore via HTTP, and verify!
+    let pictet_upload = reqwest::multipart::Form::new()
+        .part("file", reqwest::multipart::Part::bytes(b"GENEVA_CUSTODY_REPORT".to_vec()).file_name("custody.txt"))
+        .text("metadata", json!({ "title": "custody.txt" }).to_string());
+    assert_eq!(
+        http.post(format!("{base}/api/w/{ws_pictet}/upload"))
+            .headers(hdrs(&claire_token, None))
+            .multipart(pictet_upload)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        200
+    );
+    let pictet_backup: Value = http
+        .post(format!("{base}/api/enterprise/tenants/tnt_pictet/backup"))
+        .headers(hdrs(&claire_token, None))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pictet_backup["ok"], true);
+    let snap = pictet_backup["snapshot"].clone();
+    assert!(
+        !snap["workspaces"][0]["entries"].as_array().unwrap().is_empty(),
+        "Bridged backup MUST capture entries from tenants/tnt_pictet.sqlite: {snap}"
+    );
+    {
+        let conn = rusqlite::Connection::open(&bridged_db).unwrap();
+        conn.execute("DELETE FROM entries WHERE workspace=?", [&ws_pictet]).unwrap();
+    }
+    let pictet_restore: Value = http
+        .post(format!("{base}/api/enterprise/tenants/tnt_pictet/restore"))
+        .headers(hdrs(&claire_token, None))
+        .json(&snap)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        pictet_restore["restoredEntries"].as_u64().unwrap_or(0) >= 1,
+        "Bridged restore MUST recover entries into tenants/tnt_pictet.sqlite: {pictet_restore}"
+    );
+
     http.put(format!("{base}/api/enterprise/tenants/tnt_pictet/quotas"))
         .headers(hdrs(&claire_token, None))
         .json(&json!({
@@ -672,6 +798,7 @@ async fn saas_live_multi_principal_isolation_quotas_dek_egress_and_worm_audit() 
         "token.revoke",
         "tenant.quotas.update",
         "tenant.config.update",
+        "tenant.key.rotate",
         "rate_limit.throttled",
         "note.lock",
         "note.unlock",
