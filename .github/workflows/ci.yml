@@ -8,7 +8,10 @@ on:
 jobs:
   rust:
     name: Rust Workspace Tests & Clippy
-    runs-on: ubuntu-latest
+    # 8-vCPU bare-metal Blacksmith runner + 4x faster colocated cache ($0.016/min).
+    # Prerequisite: transfer repo to a GitHub Organization and install the Blacksmith GitHub App.
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -24,7 +27,8 @@ jobs:
 
   desktop-ui:
     name: Desktop UI Typecheck, Vitest & Vite Build
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: apps/desktop
@@ -38,7 +42,7 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
-      - run: pnpm install
+      - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
