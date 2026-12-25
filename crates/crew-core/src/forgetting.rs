@@ -303,7 +303,10 @@ fn search(ctx: &Ctx, term: &Term) -> Result<Found> {
             continue;
         }
         if elsewhere && !(item.kind == "knowledge" && term.found_in(item.text("title"))) {
-            found.by_hand.push(format!("{} ({})", heading(&item), entry_kind_of(&item)));
+            found.by_hand.push(match item.kind.as_str() {
+                "company" => "Company profile".to_string(),
+                _ => format!("{} ({})", heading(&item), entry_kind_of(&item)),
+            });
         }
         if !(now || before) {
             continue;
@@ -424,12 +427,49 @@ fn term(about: &str) -> Result<Term> {
 #[serde(deny_unknown_fields)]
 struct Find {
     about: Text<0, 200>,
+    /// Joined spellings the person unticked.
+    #[serde(default)]
+    without: Vec<String>,
+}
+
+/// The other names the person joined to the typed one, however many joins lie between.
+fn joined_to(ctx: &Ctx, typed: &Term) -> Result<Vec<String>> {
+    let pairs: Vec<(String, String)> = ctx
+        .db
+        .prepare_cached("SELECT from_key,to_key FROM record_joins WHERE person=? AND same ORDER BY 1,2")?
+        .query_map([&ctx.actor], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut names: Vec<&String> = pairs.iter().flat_map(|(a, b)| [a, b]).filter(|name| typed.found_in(name)).collect();
+    let mut at = 0;
+    while at < names.len() {
+        for (a, b) in &pairs {
+            for (one, other) in [(a, b), (b, a)] {
+                if one == names[at] && !names.contains(&other) {
+                    names.push(other);
+                }
+            }
+        }
+        at += 1;
+    }
+    // One that already holds the typed words is found anyway.
+    Ok(names.into_iter().filter(|name| !typed.found_in(name)).cloned().collect())
+}
+
+/// The typed words with the joined names that stay ticked, and all of those names.
+fn term_of(ctx: &Ctx, about: &str, without: &[String]) -> Result<(Term, Vec<String>)> {
+    let mut term = term(about)?;
+    let also = joined_to(ctx, &term)?;
+    for name in also.iter().filter(|name| !without.contains(name)) {
+        term.also(name);
+    }
+    Ok((term, also))
 }
 
 fn find(ctx: &Ctx, p: Find) -> Result<Value> {
-    let found = search(ctx, &term(&p.about)?)?;
+    let (term, also) = term_of(ctx, &p.about, &p.without)?;
+    let found = search(ctx, &term)?;
     let unreachable = cannot_reach(&found);
-    Ok(json!({"about": p.about, "places": found.places, "cannot": unreachable}))
+    Ok(json!({"about": p.about, "also": also, "without": p.without, "places": found.places, "cannot": unreachable}))
 }
 
 #[derive(Deserialize)]
@@ -437,22 +477,27 @@ fn find(ctx: &Ctx, p: Find) -> Result<Value> {
 struct Remove {
     about: Text<0, 200>,
     keys: List<Line, 1, 500>,
+    #[serde(default)]
+    without: Vec<String>,
 }
 
 fn remove(ctx: &Ctx, p: Remove) -> Result<Value> {
-    let term = term(&p.about)?;
+    let (term, _) = term_of(ctx, &p.about, &p.without)?;
     let found = search(ctx, &term)?;
     let ticked: HashSet<&str> = p.keys.0.iter().map(|key| &**key).collect();
     let listed: Vec<&str> = found.places.iter().filter_map(|p| p["key"].as_str()).collect();
     require(ticked.iter().all(|key| listed.contains(key)), 409, "These places have changed. Look again.")?;
     valid(!ticked.is_empty(), "Tick what should be forgotten.")?;
     let vault = ctx.config.notes_of(&ctx.actor);
-    let mut mark = term.mark();
+    let mut marks = term.marks();
     // What was left unticked stays as it is, also when its source writes it again.
-    mark.kept = left(ctx, &listed, &ticked)?;
+    let kept = left(ctx, &listed, &ticked)?;
+    marks.iter_mut().for_each(|mark| mark.kept.clone_from(&kept));
     // Said first, so that nothing that is removed comes back while the rest is still being done.
     if let Some(vault) = &vault {
-        vault.keep_mark(&mark).map_err(|why| crate::Error::new(500, why.to_string()))?;
+        for mark in &marks {
+            vault.keep_mark(mark).map_err(|why| crate::Error::new(500, why.to_string()))?;
+        }
     }
     // Only a manager forgets something for everybody.
     let wide = ctx.admin
@@ -461,7 +506,9 @@ fn remove(ctx: &Ctx, p: Remove) -> Result<Value> {
             id.is_some_and(|id| ctx.load(id).ok().flatten().is_some_and(|item| item.scope == "workspace"))
         });
     for owner in std::iter::once(ctx.actor.as_str()).chain(wide.then_some("")) {
-        ctx.db.execute("INSERT INTO forgotten_marks VALUES(?,?,?)", params![ctx.wid, owner, mark.line()])?;
+        for mark in &marks {
+            ctx.db.execute("INSERT INTO forgotten_marks VALUES(?,?,?)", params![ctx.wid, owner, mark.line()])?;
+        }
     }
     // Lines are gathered before their sources change.
     let lines = lines_of(ctx, &term)?;
@@ -494,6 +541,15 @@ fn remove(ctx: &Ctx, p: Remove) -> Result<Value> {
             // One place that cannot be changed now does not undo the others.
             Err(why) => failed.push(format!("{}: {}", listed["title"].as_str().unwrap_or(""), why.message)),
         }
+    }
+    // The joins hold the names in plain words.
+    let joins: Vec<(i64, String, String)> = ctx
+        .db
+        .prepare_cached("SELECT rowid,from_key,to_key FROM record_joins WHERE person=?")?
+        .query_map([&ctx.actor], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (row, _, _) in joins.iter().filter(|(_, from, to)| term.found_in(from) || term.found_in(to)) {
+        ctx.db.execute("DELETE FROM record_joins WHERE rowid=?", [row])?;
     }
     ctx.touch()?;
     Ok(json!({"done": done, "failed": failed, "cannot": cannot_reach(&found)}))

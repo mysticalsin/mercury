@@ -213,3 +213,6 @@
 .meaning-line {margin:8px 0 0;text-wrap:pretty}
 .brief-line>div {flex:1}
 .refused-files ul {margin:6px 0 10px;padding-left:18px}
+.forget-list fieldset {border:0;padding:0;min-width:0}
+.forget-list .fill {min-width:0}
+.forget-list .fill>strong,.forget-list .fill>small {display:block}
