@@ -42,3 +42,11 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Compile proc-macros and build scripts with optimizations so clean CI builds spend less time in macro/C codegen.
+[profile.dev.build-override]
+opt-level = 2
+
+# Strip debug symbols from release binaries (~50% smaller artifacts & faster upload/link, full runtime perf).
+[profile.release]
+strip = "symbols"
