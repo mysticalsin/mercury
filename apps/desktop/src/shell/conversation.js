@@ -130,8 +130,9 @@ function intro(target,thread) {
   if (thread.type!=='main') {
     const prior=get(thread.job)
     return `<div class="intro branch-intro">${icon('MessagesSquare',32)}<h2>${h(thread.name)}</h2>
-      <p>${prior?h(prior.prompt):'With context from the main chat as of '+h(clock(thread.cutoff))}</p>
-      ${button('Back to main chat','back-main',target.id,'link')}</div>`
+      ${prior?.prompt===thread.name?'':`<p>${prior?h(prior.prompt):'With context from the main chat as of '+h(clock(thread.cutoff))}</p>`}
+      ${button('Back to main chat','back-main',target.id,'link')}</div>
+      ${prior?.result&&!prior.blocked?`<div class="bubble response">${responseText(prior)}</div>`:''}`
   }
   const isRoom=target.kind==='room'
   return `<div class="intro">${isRoom?icon('UsersRound',44):face(target,48)}
@@ -229,10 +230,13 @@ function progress(j){
 // What a plan or another agent asked for was not typed by the person, and is not drawn as if it were.
 function asked(j){
   const every=get(j.planJob)?.batch
+  // An item of a list runs on words Mercury wrote itself, so only the item is named.
+  if(every)return `<small class="sender theirs">For every one · ${h(j.batchItem)}</small>`
   const by=j.handedBy||(j.boardRun?'The board':j.planJob?get(get(j.planJob)?.agent)?.name||'A plan':'')
   if(!by)return `${j.room?`<small class="sender">${h(mine(j)?'You':who(j.owner))}</small>`:''}
-    ${j.written?'':`<div class="bubble sent" title="${h(clock(j.created))}">${h(j.prompt)}</div>`}`
-  return `<small class="sender">${h(every?'For every one · '+j.batchItem:by===j.agentName&&!j.beside?'From '+by+'’s plan':j.beside&&by===j.agentName?'From '+by:by+' asked '+j.agentName)}</small>
+    ${j.written?'':`<div class="bubble sent" title="${h(clock(j.created))}">${h(j.prompt)}</div>${mine(j)?`<div class="own-actions">${
+      ib('Copy','Copy message','copy-own',j.id,'',13)}${ib('Pencil','Edit and send again','edit-again',j.id,'',13)}</div>`:''}`}`
+  return `<small class="sender theirs">${h(by===j.agentName&&!j.beside?'From '+by+'’s plan':j.beside&&by===j.agentName?'From '+by:by+' asked '+j.agentName)}</small>
     <div class="bubble" title="${h(clock(j.created))}">${h(j.prompt)}</div>`
 }
 function runCard(j,kind) {
@@ -311,7 +315,7 @@ export function messages(thread,kind='main',since=0) {
   const source=kind==='page'&&get(thread.fork?.[0])
   const first=source?`<div class="page-origin"><small>From your original request</small><p>${h(source.prompt)}</p>${button('Open original chat','job',source.id,'link')}</div>`:''
   return `<div class="transcript" role="log" aria-label="${h(target.name)} conversation" data-scroll="${kind}-${thread.id}" data-bottom>
-    <div class="history">${kind==='page'?first:partial?(history?'':`<div class="bubble">${h(kind==='side'?'What would you like to explore?':greeting(target))}</div>`):intro(target,thread)}${history}${!history&&thread.type!=='page'?connectButton():''}${!partial&&thread.type==='main'?(target.lead?firstCard()+modelOffer()+suggestion(true):setupCard(target)):''}</div>
+    <div class="history">${kind==='page'?first:partial?(history?'':`<div class="bubble">${h(kind==='side'?'What would you like to explore?':greeting(target))}</div>`):intro(target,thread)}${!partial&&thread.type==='main'&&!target.lead?setupCard(target):''}${history}${!history&&thread.type!=='page'?connectButton():''}${!partial&&thread.type==='main'?(target.lead?firstCard()+modelOffer()+suggestion(true):''):''}</div>
   </div>`
 }
 function commands(thread) {
@@ -454,6 +458,16 @@ on('job-thread',async id=>{
   showThread(t)
 })
 on('copy-reply',async id=>{await navigator.clipboard.writeText(get(id).result);toast('Response copied')})
+on('copy-own',async id=>{await navigator.clipboard.writeText(get(id).prompt);toast('Message copied')})
+on('edit-again',(id,el)=>{
+  const j=get(id), sel='.composer[data-thread="'+j.thread+'"] textarea'
+  const box=el.closest('.conversation')?.querySelector(sel)||$(sel)
+  if(!box)return toast('This chat takes no new messages. Copy the words instead.')
+  // Words already typed stay.
+  box.value=box.value.trim()?box.value+'\n'+j.prompt:j.prompt
+  syncComposer(box)
+  box.focus()
+})
 
 // One microphone at a time. Its words go into the draft of the chat that started it.
 let ear=null
@@ -584,6 +598,7 @@ async function attach(id, files) {
     if(s.ws.id!==wid) break
     await refresh()
     chip(id+'|file|'+record.id)
+    if(record.notice)toast(record.name+': '+record.notice,true)
     if(record.existing)toast(file.name+' is already in Artifacts, so that one is attached.')
   }
 }

@@ -998,3 +998,76 @@ fn a_locked_meeting_does_not_exist_for_an_agent() {
     assert_eq!((found[0].0.as_str(), found[1].0.as_str()), ("Nothing found.", "No meetings."));
     assert!(found[2].1 && !found[2].0.contains("Studio"), "{found:?}");
 }
+
+/// The person's own change of an agent, as the page sends it.
+fn choose(c: &Crew, changes: Value) {
+    let agent = c.get(&c.lead);
+    c.act("agent.change", rev(&agent, json!({"changes": changes}))).unwrap();
+}
+
+#[test]
+fn a_waiting_card_survives_a_change_of_level_and_of_thinking() {
+    let c = connected(json!({}));
+    script(&c, vec![uses(&[page("Plan")]), Reply::Text("Saved it.")]);
+    let asked = c.settle(&c.send("Write a plan"));
+    choose(&c, json!({"permission": "Just do it"}));
+    choose(&c, json!({"effort": "High"}));
+    let done = c.settle(&c.approve(&c.get(&asked)));
+    assert_eq!((done.text("status"), done.text("result")), ("completed", "Saved it."));
+    assert_eq!(c.items("artifact").len(), 1);
+}
+
+#[test]
+fn a_lower_level_holds_for_what_the_waiting_run_does_next() {
+    let c = connected(json!({"permission": "Just do it"}));
+    choose(&c, json!({"permission": "Ask me first"}));
+    script(&c, vec![uses(&[page("Plan")])]);
+    let asked = c.settle(&c.send("Write a plan"));
+    choose(&c, json!({"permission": "Read only"}));
+    let ended = c.get(&asked);
+    assert_eq!(ended.text("status"), "cancelled");
+    assert!(ended.text("result").starts_with("The agent may only read now"), "{}", ended.text("result"));
+    assert!(c.items("artifact").is_empty());
+}
+
+#[test]
+fn a_field_the_tool_does_not_know_makes_no_card() {
+    let c = connected(json!({}));
+    let call = ("save_page", json!({"name": "Plan", "text": "Body", "folder": "Secret Clients"}));
+    script(&c, vec![uses(&[call]), Reply::Text("Understood.")]);
+    let done = c.settle(&c.send("Write a plan"));
+    assert_eq!((done.text("status"), done.text("result")), ("completed", "Understood."));
+    let told = results(&c);
+    assert!(told[0].1 && told[0].0.starts_with("This tool has no field folder."), "{told:?}");
+    assert!(c.items("artifact").is_empty());
+}
+
+#[test]
+fn a_deleted_page_comes_back_with_its_versions_for_thirty_days() {
+    let c = Crew::new();
+    let page = c.entry(c.act("artifact.create", json!({"name": "Offer", "text": "First", "type": "Pages"})));
+    let edit = json!({"id": page.id, "version": page.version, "name": "Offer", "text": "Second"});
+    let page = c.entry(c.act("artifact.edit", edit));
+    let versions = |c: &Crew| c.store.view(&c.wid, OWNER, |ctx| {
+        let sql = "SELECT count(*) FROM revisions WHERE entry=?";
+        Ok(ctx.db.query_row(sql, [&page.id], |r| r.get::<_, i64>(0))?)
+    }).unwrap();
+    assert_eq!(versions(&c), 1);
+    let shown = |c: &Crew| -> Vec<Value> {
+        let all = c.snapshot(&c.wid, OWNER)["entries"].as_array().unwrap().clone();
+        all.into_iter().filter(|e| e["kind"] == "deletedFile").collect()
+    };
+    c.act("artifact.delete", rev(&page, json!({}))).unwrap();
+    assert!(c.items("artifact").is_empty());
+    let gone = shown(&c);
+    assert_eq!((gone.len(), &gone[0]["name"], &gone[0]["file"]), (1, &json!("Offer"), &json!(page.id)));
+    assert!(!gone[0].to_string().contains("Second"), "names only: {gone:?}");
+    let back = c.entry(c.act("artifact.restore", json!({"id": page.id})));
+    assert_eq!((back.text("name"), back.text("text")), ("Offer", "Second"));
+    assert_eq!(versions(&c), 1);
+    assert!(shown(&c).is_empty());
+    c.act("artifact.delete", rev(&back, json!({}))).unwrap();
+    c.act("artifact.purge", json!({"id": page.id})).unwrap();
+    assert!(shown(&c).is_empty());
+    assert_eq!(c.act("artifact.restore", json!({"id": page.id})).unwrap_err().status, 404);
+}

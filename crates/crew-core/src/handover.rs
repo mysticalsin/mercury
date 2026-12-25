@@ -252,6 +252,7 @@ fn erase(db: &Connection, wid: &str, address: &str) -> Result<()> {
         private.as_str(),
         "DELETE FROM submissions WHERE workspace=?1 AND actor=?2",
         "DELETE FROM departures WHERE workspace=?1 AND address=?2",
+        "DELETE FROM deleted_files WHERE workspace=?1 AND owner=?2",
     ] {
         db.execute(sql, params![wid, address])?;
     }

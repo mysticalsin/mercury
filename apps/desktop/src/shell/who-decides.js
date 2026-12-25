@@ -14,7 +14,8 @@ const many=kind=>KINDS.find(k=>k[0]===kind)?.[1]||kind
 const upTo=r=>r.limit==null?'':` up to ${r.unit==='%'?r.limit+'%':r.limit+' '+r.unit}`
 const named=r=>r.agent?get(r.agent)?.name||'An agent':who(r.person)
 const sentence=r=>r.agent?`${named(r)} may go ahead without asking.`:
-  `${named(r)} decides.`+(r.backup?` When they are away: ${who(r.backup)}.`:'')
+  (r.person===s.ws.actor?'You decide.':`${named(r)} decides.`)+
+  (r.backup?` When ${r.person===s.ws.actor?'you':'they'} are away: ${who(r.backup)}.`:'')
 const away=person=>all('away').find(a=>a.person===person&&a.until>Date.now())
 
 export function deciding(){

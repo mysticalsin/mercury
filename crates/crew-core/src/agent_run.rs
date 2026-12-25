@@ -565,6 +565,9 @@ impl ToolHost for Host {
             if matches!(verdict, Verdict::Refuse(_)) {
                 return Ok(verdict);
             }
+            if let Some(why) = own_cards::unknown(&tool.spec.name, &tool.spec.input_schema, &input) {
+                return Ok(Verdict::Refuse(why));
+            }
             if let Some(why) = tool.barred.as_ref().and_then(|barred| barred(&input)) {
                 return Ok(Verdict::Refuse(why));
             }

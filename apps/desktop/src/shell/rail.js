@@ -11,7 +11,7 @@ import {skillRail} from './skills.js'
 import {sleepText} from './sleeping.js'
 import {folderFiles,folderRow,folderNote} from './agent-folder.js'
 import {offered,onServer,runsTheCompany,inLine} from '../place.ts'
-import {s,all,get,mine,asleep,needsAction,active,who,agents,current,action,refresh,mainThread,draft,draw,navigate,path} from './state.js'
+import {s,all,get,mine,asleep,needsAction,active,who,agents,current,action,refresh,mainThread,draft,draw,navigate,path,cardWaits} from './state.js'
 import {api} from './api.js'
 import {$,$$,on,h,ib,button,menu,row,dialog,dismiss,field,area,footer,date,disabled,rev,guard,toast,relative,selected,empty,confirmAction,fields,segment} from './ui.js'
 import {icon,face} from './icons.js'
@@ -174,9 +174,9 @@ function side(target){
     ${messages(t,'side')}
     <p class="muted small-copy">Picks up from ${h(target.name)}’s chat as of ${new Date(t.cutoff).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}. Nothing here changes the main chat.${target.shared?' Room members can read this branch.':''}</p>
     ${composer(t,'side')}</div>`
-  const list=all('thread').filter(t=>t.target===target.id && t.type==='side' && !t.closed)
+  const list=all('thread').filter(t=>t.target===target.id && t.type==='side')
   return `<div class="line"><small>Side chats</small>${add('New','new-side',target.id)}</div>`+
-    (list.length?list.map(i=>row('MessageCircle',i.name,'side-branch',i.id,`<small>${relative(i.updated)}</small>`)).join(''):
+    (list.length?list.map(i=>row('MessageCircle',i.name+(i.closed?' · Closed':''),i.closed?'beside-open':'side-branch',i.id,`<small>${relative(i.updated)}</small>`)).join(''):
       empty('MessageCircle','No side chats yet','A throwaway branch of '+target.name+'’s chat for tangents. Nothing in it touches the main chat until you add it.',
           button('Start a side chat','new-side',target.id,'btn round')))
 }
@@ -291,7 +291,7 @@ function settings(a) {
   if(s.pane==='Permission') return `${back(s.pane)}<div class="stack runner-settings">
     <div>${button(h(a.permission)+icon('ChevronDown',13),'permission',a.id,'btn',disabled(!mine(a)))}</div>
     <p>Read only keeps results in chat. Ask me first waits for your approval to save a file, draft or memory.</p>
-    <p>Just do it can save new local items in your private conversation. Inferred memories still need review. Existing files stay intact.</p></div>`
+    <p>Just do it saves new pages, files, notes, tasks, drafts and memory suggestions from your private chats without asking. Changes in connected apps that allow it run too. Paying and deleting still ask.</p></div>`
   function setting(key,value,cmd='subpanel',id=key) {
     const body=`<span>${key}</span><span class="fill">${h(value)}</span>`
     return cmd?button(body+icon('ChevronRight',14),cmd,id,'agent-setting'):`<div class="agent-setting">${body}</div>`
@@ -306,7 +306,7 @@ function settings(a) {
 on('permission',(id,el)=>{
   const agent=get(id)
   const settings=s.rail==='Agent settings' && s.pane==='Permission'
-  const options=[['Ask me first','Review writes one at a time.'],['Read only','Keep results in chat.'],['Just do it','Save new private items automatically.']]
+  const options=[['Ask me first','Review writes one at a time.'],['Read only','Keep results in chat.'],['Just do it','Save new private items without asking.']]
   menu(el,(settings?'':`<small>How ${h(agent.name)} works</small>`)+options.map(([opt,desc])=>
     button(`<span class="fill">${opt}${settings?'':'<small>'+desc+'</small>'}</span>${opt===agent.permission?icon('Check',14):''}`,
       'agent-permission',id+'|'+opt,'menu-item',disabled(opt==='Just do it' && (agent.scope==='workspace'||!!agent.sharedTeam)))).join(''),{width:settings?200:285})
@@ -314,7 +314,8 @@ on('permission',(id,el)=>{
 on('agent-permission',key=>{
   const [id,permission]=key.split('|')
   const apply=()=>action('agent.change',{...rev(get(id)),changes:{permission}})
-  if(permission==='Just do it') return confirmAction('Allow local writes?','New files, drafts and proposed memories can be saved automatically in private chats.','Just do it',apply)
+  if(permission==='Just do it') return confirmAction('Allow local writes?','In private chats, new pages, files, notes, tasks, drafts and memory suggestions are saved without asking. Changes in connected apps that allow it run too. Paying and deleting still ask.','Just do it',apply)
+  if(permission==='Read only' && cardWaits(id)) return confirmAction('A card is waiting',get(id).name+' may only read after this, so what its card asks is dropped and not done.','Change to Read only',apply)
   return apply()
 })
 on('thinking',effort=>{

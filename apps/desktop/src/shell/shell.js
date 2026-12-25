@@ -68,7 +68,7 @@ const listButton=listed=>ib('PanelLeft',listed?'Show the list':'Show the menu','
 // A phone has no status bar and no command key, so these two stand in the header there and nowhere else.
 function phoneButtons() {
   const count=waiting().length
-  return button(icon('Inbox',18)+(count?`<small>${count}</small>`:''),'attention-list','all','ib phone-only phone-needs',`aria-label="${count?count+' need you':'Needs you'}"`)+
+  return button(icon('Inbox',18)+(count?`<small>${count}</small>`:''),'attention-list','all','ib phone-only phone-needs',`aria-label="${count?count+(count===1?' needs you':' need you'):'Needs you'}"`)+
     ib('Camera','Quick capture','phone-capture','','phone-only',18)
 }
 function top(listed) {
@@ -95,7 +95,7 @@ export function working() {
 function statusBar() {
   // Agents, not tasks: one agent with two tasks is one agent at work.
   const work=working(), wait=waiting(), count=new Set(work.map(j=>j.agent)).size+Number(!!reading())+Number(codingReading())
-  return `<footer class="statusbar">${button(`<i class="dot ${count?'busy':''}"></i>${count} working`,'status','','quiet')}${wait.length?button(wait.length+' need you','go','canvas','quiet'):''}<span class="fill"></span>${s.detached?button('Return dock','attach-dock','','quiet'):''}</footer>`
+  return `<footer class="statusbar">${button(`<i class="dot ${count?'busy':''}"></i>${count} working`,'status','','quiet')}${wait.length?button(wait.length+(wait.length===1?' needs you':' need you'),'go','canvas','quiet'):''}<span class="fill"></span>${s.detached?button('Return dock','attach-dock','','quiet'):''}</footer>`
 }
 export const frame=(list,main,cls='')=>`${list?`<aside class="side-list ${cls}-list">${list}</aside>`:''}<main class="frame ${cls}" tabindex="-1" id="page">${main}</main>`
 export function shell(page,dock='') {

@@ -185,7 +185,8 @@ on('file-share',value=>{
 })
 on('delete-file',key=>{
   const f=get(key)
-  confirmAction('Delete '+f.name+'?', 'This removes the file and its saved versions for everyone who has access.','Delete',async()=>{
+  confirmAction('Delete '+f.name+'?', 'This takes the '+noun(f)+' and its saved versions away from everyone who has access, and ends its public link. '+
+    (mine(f)?'You':'Its owner')+' can restore it from Recently deleted on the Artifacts page for 30 days.','Delete',async()=>{
     await action('artifact.delete',rev(f))
     if(s.page==='pages'&&s.id===key)navigate('artifacts')
     toast('Deleted')

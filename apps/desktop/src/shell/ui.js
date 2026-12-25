@@ -239,7 +239,7 @@ function showTip(el) {
   tip.hidden=true
   if (!el || $('#popover') || $('#dialog[open]')) return
   tipTimer=setTimeout(()=>{
-    if (!el.isConnected) return
+    if (!el.isConnected || $('#popover') || $('#dialog[open]')) return
     tip.textContent=el.dataset.tip
     tip.hidden=false
     const b=el.getBoundingClientRect(), w=tip.offsetWidth

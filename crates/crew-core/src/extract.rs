@@ -207,7 +207,7 @@ pub fn inspect(name: &str, data: &[u8], purpose: Purpose) -> Result<Details> {
         found.notice = "Only the first 250,000 characters are searchable.".into();
     }
     if found.kind == "Documents" && found.text.is_empty() && found.unreadable.is_none() {
-        found.notice = "No readable text. Download the file or add a note.".into();
+        found.notice = "No readable text. Download the file to open it.".into();
     }
     Ok(found)
 }

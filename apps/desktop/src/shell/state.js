@@ -35,6 +35,8 @@ export const waiting=()=>s.ws?.inbox.ids.map(get).filter(item=>item&&needsAction
 export const jobs=id=>runs().filter(j=>j.thread===id)
 export const deferred=j=>j?.decision==='deferred'
 export const active=j=>['queued','running','waiting'].includes(j?.status)
+// An approval card of this agent, or of work it gave away, that waits for the person.
+export const cardWaits=id=>all('job').some(j=>j.status==='waiting'&&j.wait==='approval'&&[j.agent,j.delegatedBy].includes(id))
 export const taskTarget=j=>get(j?.thread)?.target || j?.agent
 export const current=()=>get(s.id) || lead()
 export const who=address=>s.ws.members.find(m=>m.address===address)?.name || address.split('@')[0]

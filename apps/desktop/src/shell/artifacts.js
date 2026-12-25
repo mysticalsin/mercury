@@ -1,7 +1,7 @@
 import {ValidationError} from './validation.js'
 import {s,get,all,who,mine,draw,path,navigate,action,preference,refresh} from './state.js'
 import {api,upload,resource} from './api.js'
-import {$,$$,on,fire,h,ib,button,menu,row,dialog,dismiss,field,footer,guard,toast,relative,selected,empty,segment,searchField} from './ui.js'
+import {$,$$,on,fire,h,ib,button,menu,row,dialog,dismiss,field,footer,guard,toast,relative,selected,empty,segment,searchField,date,confirmAction} from './ui.js'
 import {icon,face} from './icons.js'
 import {frame} from './shell.js'
 import {audience,wireAudience,readAudience,scopeLabel} from './records.js'
@@ -72,10 +72,28 @@ function content(){
   return filtered ? empty('FileSearch','No matching files','Try a different search or clear your filters.',button('Clear filters','file-reset','','btn')) :
     empty('Shapes','Nothing here yet','Files you upload, documents you write and everything your agents make land here.')
 }
+// The person's own deleted files. They are on no other list.
+function deleted(){
+  const gone=all('deletedFile')
+  if(!gone.length)return ''
+  return `<section class="recently-deleted" aria-label="Recently deleted"><h4>Recently deleted · ${gone.length}</h4>
+    <p class="muted">Kept for 30 days. A public link does not come back.</p>
+    ${gone.map(f=>`<div class="line"><span class="fill"><b class="clip">${h(f.name)}</b><small>${h(f.type)} · until ${date(f.until)}</small></span>
+      ${button('Restore','file-restore',f.file,'btn')}${button('Delete for good','file-purge',f.file,'quiet')}</div>`).join('')}</section>`
+}
+on('file-restore',async id=>{
+  await action('artifact.restore',{id})
+  toast('Restored')
+})
+on('file-purge',id=>{
+  const f=all('deletedFile').find(f=>f.file===id)
+  if(!f)return
+  confirmAction('Delete '+f.name+' for good?','It cannot be restored after this.','Delete for good',()=>action('artifact.purge',{id}),true)
+})
 export function artifactPage(){
   const head=`<header class="library-title"><h1>Artifacts</h1></header>`
   return frame(categories(),head+`<div class="library-body" data-scroll="library">
-    <div class="file-region">${bar()}<div aria-live="polite" class="file-contents">${content()}</div></div>
+    <div class="file-region">${bar()}<div aria-live="polite" class="file-contents">${content()}</div>${deleted()}</div>
     <div class="drop-hint" hidden>Drop files to upload</div></div>`,'library')
 }
 on('file-kind',kind=>{

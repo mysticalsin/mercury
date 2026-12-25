@@ -3,7 +3,7 @@ import {can} from '../native.ts'
 import {briefingFields,readBriefing,levels} from './briefing.js'
 import {agentConnections,editLevels,saveLevels} from './levels.js'
 import {clean} from './import-reader.js'
-import {s,all,action,get,mine,agents,navigate,mainThread,path} from './state.js'
+import {s,all,action,get,mine,agents,navigate,mainThread,path,cardWaits} from './state.js'
 import {findSchedule,cadence} from './schedule-language.js'
 import {scheduleEditor} from './schedules.js'
 import {face} from './icons.js'
@@ -88,6 +88,7 @@ function agentForm(spec,edit,schedule) {
     ${area('purpose','Job',spec.purpose,'maxlength="1800" required rows="3"')}
     <div class="field-row">${select('model','Model',s.session.capabilities.models,spec.model||s.ws.member.ownModel||s.ws.workspace.model)}</div>
     <div class="field-row">${select('effort','Thinking',efforts,spec.effort||s.ws.workspace.effort)}${select('permission','Permission',spec.sharedTeam?permissions.filter(p=>p!=='Just do it'):permissions,spec.permission)}</div>
+    <p class="dialog-hint card-dropped" role="status" hidden>A card is waiting. With Read only, what it asks is dropped and not done.</p>
     ${!lead&&canShare?select('scope','Who can use it',[['private','Just me'],['workspace','Workspace']],spec.scope):''}
     ${select('reports','Reports to',[['','No manager'],...s.ws.members.map(m=>[m.address,m.name])],spec.reports)}
     <small>Owner · ${h(spec.owner||s.ws.actor)}. Sharing exposes instructions and rules to workspace members. Conversations stay separate.</small>
@@ -114,7 +115,11 @@ function privateOnly(form) {
 export function editor(spec={},template='',schedule) {
   const edit=!!spec.id
   const box=dialog(edit?'Edit '+spec.name:'Hire an agent',agentForm(spec,edit,schedule),{
-    width:576,cls:'side-sheet',init:privateOnly,
+    width:576,cls:'side-sheet',init:form=>{
+      privateOnly(form)
+      const level=form.elements.permission,hint=form.querySelector('.card-dropped')
+      level?.addEventListener('change',()=>{hint.hidden=!(level.value==='Read only'&&edit&&spec.permission!=='Read only'&&cardWaits(spec.id))})
+    },
     submit:async(values,form)=>{
       values.tools=new FormData(form).getAll('tools')
       const review=values.schedule&&schedule

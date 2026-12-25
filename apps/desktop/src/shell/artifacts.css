@@ -100,3 +100,5 @@ a.btn {display:inline-flex;gap:6px;align-items:center;text-decoration:none}
   .library-body {padding:16px}
   .file-preview .dialog-body {max-height:none}
 }
+.recently-deleted {margin-top:28px}
+.recently-deleted .line .fill {display:grid}

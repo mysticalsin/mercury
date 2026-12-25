@@ -270,3 +270,15 @@ async fn a_request_that_is_never_answered_ends_the_test_instead_of_hanging_it() 
     let ended = tokio::time::timeout(Duration::from_secs(40), request).await.expect("the client has no time limit");
     assert!(ended.unwrap_err().is_timeout());
 }
+
+#[tokio::test]
+async fn an_outside_agent_that_is_switched_off_is_said_to_be_unreachable() {
+    let case = Case::new();
+    let (_, wid) = case.studio().await;
+    // A port that nothing listens on.
+    let origin = format!("http://{}", TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap());
+    let me = case.serve_with(Config { agent_origins: vec![origin.clone()], ..config(OWNER) }, 0, None).await;
+    let card = json!({"url": format!("{origin}/card.json")});
+    let message = refused(me.try_post(&format!("/api/w/{wid}/outside"), card).await, 422).await;
+    assert!(message.starts_with("Could not reach the outside agent."), "{message}");
+}

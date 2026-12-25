@@ -27,7 +27,7 @@ function greetings(){
   const n=waiting().length,w=working().length,t=handled().length
   return `<section class="greetings">
     <h1>Good ${hour<12?'morning':hour<18?'afternoon':'evening'}${nickname==='You'?'':', '+h(nickname)}. <span>${n?'You have decisions.':w?'Work is underway.':t?'Here’s what changed.':'Quiet so far.'}</span></h1>
-    <div class="flex counters">${button(`<i></i><span>${n}</span> need you`,'canvas-focus','Needs you')}
+    <div class="flex counters">${button(`<i></i><span>${n}</span> need${n===1?'s':''} you`,'canvas-focus','Needs you')}
       ${button(`<i></i><span>${w}</span> working`,'canvas-focus','Working now')}
       ${button(`<span>${t}</span> handled today`,'canvas-focus','Handled')}</div></section>`
 }

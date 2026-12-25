@@ -11,6 +11,18 @@ pub struct Card {
     pub fields: Vec<[String; 2]>,
 }
 
+/// What to tell the model when a call of one of these tools has a field the tool does not know.
+/// Such a field would stand on the card although nothing uses it.
+pub fn unknown(tool: &str, schema: &Value, input: &Value) -> Option<String> {
+    card(tool, input)?;
+    let known = schema["properties"].as_object()?;
+    let extra: Vec<&str> = input.as_object()?.keys().filter(|key| !known.contains_key(*key)).map(String::as_str).collect();
+    let names: Vec<&str> = known.keys().map(String::as_str).collect();
+    (!extra.is_empty()).then(|| {
+        format!("This tool has no field {}. Send the call again with only: {}.", extra.join(", "), names.join(", "))
+    })
+}
+
 /// `input` is what will be shown, with secrets already hidden. `None` for a tool that is not one of these.
 pub fn card(tool: &str, input: &Value) -> Option<Card> {
     let (title, body, before, after): (&str, &str, &str, &str) = match tool {
