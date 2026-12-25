@@ -659,7 +659,7 @@ async fn a_sign_in_someone_waits_for_can_still_be_cancelled_or_replaced() {
             .unwrap(),
     );
     let ended = first.await.unwrap().unwrap_err();
-    assert!(ended.to_string().contains("cancelled"), "{ended}");
+    assert!(ended.to_string().contains("canceled"), "{ended}");
     let waiting = wait(&second);
     tokio::task::yield_now().await;
     // Another app with the same port under its other name.
