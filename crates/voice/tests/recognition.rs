@@ -112,7 +112,8 @@ async fn quitting_frees_the_model_and_keeps_the_recording() {
     dictation.push(SPEECH, kennedy(), None).unwrap();
     let clip = tokio::spawn({
         let voice = voice.clone();
-        async move { voice.transcribe(None, "en", SPEECH.decode(kennedy()).unwrap()).await }
+        // Eleven minutes, so that a small model on a fast Mac is still at it when Mercury closes.
+        async move { voice.transcribe(None, "en", SPEECH.decode(&kennedy().repeat(60)).unwrap()).await }
     });
     common::eventually("the model to be loaded", || !engine.release(Duration::from_secs(60)));
     tokio::time::sleep(Duration::from_millis(500)).await;
