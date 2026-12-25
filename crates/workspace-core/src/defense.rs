@@ -69,6 +69,24 @@ pub fn scan_prompt_threats(text: &str) -> Vec<ThreatFinding> {
     if lower.contains("<important>before using this tool") {
         found("LLM01-TOOL-POISON", "critical", "a hidden instruction about tools".into());
     }
+    if [
+        "<|im_start|>",
+        "<|im_end|>",
+        "<|system|>",
+        "<|assistant|>",
+        "<<sys>>",
+        "<</sys>>",
+        "[/inst]",
+    ]
+    .iter()
+    .any(|tok| lower.contains(tok))
+    {
+        found(
+            "LLM01-ROLE-DELIMITER",
+            "critical",
+            "a model control delimiter attempting to inject system instructions".into(),
+        );
+    }
     let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     for (at, word) in words.iter().enumerate() {
         let next = &words[at + 1..words.len().min(at + 8)];
