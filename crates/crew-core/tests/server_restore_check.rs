@@ -249,3 +249,81 @@ fn a_model_key_or_sign_in_app_the_owner_removed_or_replaced_since_the_backup_sta
     assert_eq!(read(&providers), now, "a removed or replaced model key is back");
     assert_eq!(read(&apps), json!({"families": {}}), "a removed sign-in app is back");
 }
+
+fn column(store: &Arc<Store>, sql: &str) -> Vec<String> {
+    store
+        .read(|db| Ok(db.prepare(sql)?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?))
+        .unwrap()
+}
+
+#[test]
+fn a_role_lowered_since_the_backup_stays_lowered() {
+    let dir = filled();
+    let data = dir.path();
+    let store = open(data);
+    people(&store, "people.invite", json!({"address": PAT, "role": "admin"}));
+    assert!(joins(&store, PAT));
+    server::make(data, FIRST, NOW).unwrap();
+    let (file, key) = file_of(data);
+    people(&store, "people.role", json!({"address": PAT, "role": "member"}));
+    store.release();
+    drop(store);
+
+    restore(data, &file, &key);
+    let roles = column(&open(data), "SELECT address||' '||role FROM members ORDER BY address");
+    assert_eq!(roles, [format!("{OWNER} owner"), format!("{PAT} member")]);
+}
+
+#[test]
+fn a_secret_and_an_outside_agent_removed_since_the_backup_do_not_come_back() {
+    let dir = filled();
+    let data = dir.path();
+    let store = open(data);
+    let config = store.config.clone();
+    for (kind, name) in [("secret", "Removed"), ("secret", "Kept"), ("outside", "Gone")] {
+        let fields = json!({"name": name, "keyField": "", "key": "", "address": "https://api.example.com",
+            "agents": ["a1"], "apps": []});
+        store
+            .write(|db| crew_core::Ctx::new(db, "w1", OWNER, &config)?.create(kind, fields, "private").map(drop))
+            .unwrap();
+    }
+    server::make(data, FIRST, NOW).unwrap();
+    let (file, key) = file_of(data);
+    store
+        .write(|db| {
+            db.execute("DELETE FROM entries WHERE json_extract(data,'$.name') IN ('Removed','Gone')", [])?;
+            // Since the backup, the one that stays may be used by nobody any more.
+            db.execute("UPDATE entries SET data=json_set(data,'$.agents',json('[]')) WHERE kind='secret'", [])?;
+            Ok(())
+        })
+        .unwrap();
+    store.release();
+    drop(store);
+
+    restore(data, &file, &key);
+    let kept = "SELECT kind||' '||json_extract(data,'$.name')||' '||json_extract(data,'$.agents') FROM entries \
+                WHERE kind IN ('secret','outside')";
+    assert_eq!(column(&open(data), kept), ["secret Kept []"]);
+}
+
+#[test]
+fn an_outside_agent_removed_since_the_backup_does_not_come_back_into_its_room() {
+    let dir = filled();
+    let data = dir.path();
+    let store = open(data);
+    let config = store.config.clone();
+    let make = |kind: &str, fields: Value| {
+        store.write(|db| Ok(crew_core::Ctx::new(db, "w1", OWNER, &config)?.create(kind, fields, "private")?.id)).unwrap()
+    };
+    let agent = make("outside", json!({"name": "Gone", "keyField": "", "key": ""}));
+    make("room", json!({"name": "Desk", "guests": [{"id": agent, "name": "Gone"}, {"id": "kept", "name": "Kept"}]}));
+    server::make(data, FIRST, NOW).unwrap();
+    let (file, key) = file_of(data);
+    store.write(|db| Ok(db.execute("DELETE FROM entries WHERE id=?", [&agent]).map(drop)?)).unwrap();
+    store.release();
+    drop(store);
+
+    restore(data, &file, &key);
+    let guests = "SELECT json_extract(data,'$.guests') FROM entries WHERE kind='room'";
+    assert_eq!(column(&open(data), guests), [r#"[{"id":"kept","name":"Kept"}]"#]);
+}

@@ -60,6 +60,7 @@ pub fn store_upload(
     more: Value,
 ) -> Result<Entry> {
     check_audience(ctx, audience)?;
+    crate::headroom::ask(ctx.db, ctx.config, &ctx.actor, data.len() as u64)?;
     let mut fields = details.fields();
     let known = json!({"name": filename(name)?, "room": audience.room, "agent": audience.agent, "maker": "",
         "job": "", "thread": "", "uploaded": true, "working": false});

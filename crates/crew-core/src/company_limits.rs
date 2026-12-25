@@ -44,6 +44,8 @@ pub struct Limits {
     pub all_per_day: i64,
     pub person_tokens: i64,
     pub all_tokens: i64,
+    /// Bytes each person may keep on the server.
+    pub person_room: i64,
 }
 
 fn server(config: &Config) -> bool {
@@ -196,6 +198,7 @@ pub struct Change {
     pub all_per_day: Option<i64>,
     pub person_tokens: Option<i64>,
     pub all_tokens: Option<i64>,
+    pub person_room: Option<i64>,
 }
 
 pub fn change(db: &Connection, config: &Arc<Config>, actor: &str, asked: Change) -> Result<()> {
@@ -207,6 +210,7 @@ pub fn change(db: &Connection, config: &Arc<Config>, actor: &str, asked: Change)
         asked.all_per_day,
         asked.person_tokens,
         asked.all_tokens,
+        asked.person_room,
     ];
     let only_stops = asked.stopped == Some(true) && numbers.iter().all(Option::is_none);
     if asked.version != Some(before.version) && !only_stops {
@@ -221,6 +225,7 @@ pub fn change(db: &Connection, config: &Arc<Config>, actor: &str, asked: Change)
         all_per_day: asked.all_per_day.unwrap_or(before.all_per_day),
         person_tokens: asked.person_tokens.unwrap_or(before.person_tokens),
         all_tokens: asked.all_tokens.unwrap_or(before.all_tokens),
+        person_room: asked.person_room.unwrap_or(before.person_room),
     };
     save(db, config, actor, chosen)
 }
@@ -236,6 +241,7 @@ pub fn save(db: &Connection, config: &Arc<Config>, actor: &str, chosen: Limits) 
         chosen.all_per_day,
         chosen.person_tokens,
         chosen.all_tokens,
+        chosen.person_room,
     ];
     valid(numbers.iter().all(|n| (0..=1_000_000_000_000).contains(n)), "Use whole numbers from 0 to a trillion.")?;
     let before = read(db, config)?;
@@ -292,7 +298,20 @@ pub fn report(db: &Connection, config: &Config) -> Result<Value> {
             "runsToday": since(db, today, Some(&instance))?.0,
             "tokensMonth": since(db, month, Some(&instance))?.1}));
     }
-    Ok(json!({"limits": read(db, config)?, "runsToday": since(db, today, None)?.0,
+    let data = crate::headroom::folder_of(db);
+    let sql = "SELECT address, name FROM accounts WHERE address NOT IN (?,?) ORDER BY address";
+    let everybody = db
+        .prepare(sql)?
+        .query_map([crate::workspaces::LOCAL, crate::account_removal::DELETED], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut room = Vec::new();
+    for (address, name) in everybody {
+        let bytes = crate::headroom::used(db, data, &address)?;
+        room.push(json!({"address": address, "name": name, "bytes": bytes}));
+    }
+    Ok(json!({"room": room, "limits": read(db, config)?, "runsToday": since(db, today, None)?.0,
         "tokensMonth": since(db, month, None)?.1, "people": people}))
 }
 

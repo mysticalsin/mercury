@@ -28,6 +28,9 @@ impl std::error::Error for Error {}
 impl From<rusqlite::Error> for Error {
     fn from(error: rusqlite::Error) -> Self {
         tracing::error!("database: {error}");
+        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+            return Self::new(507, crate::headroom::FULL);
+        }
         Self::new(500, "The local database could not complete this request.")
     }
 }

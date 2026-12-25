@@ -30,6 +30,10 @@ export async function api(path, data, nonce, allowed, proved) {
     throw new ApiError(refused,response.status)
   }
   if(response.status===403&&result.ask&&!allowed&&await askOnce(result.detail))return api(path,data,nonce,result.ask,proved)
+  // A disk that is all but full is said once, at the top, until a change goes through again.
+  // An action that has nothing to say answers with null.
+  if(result?.full)diskBanner(result.detail)
+  else if(response.ok&&data!==undefined)diskBanner('')
   if (!response.ok) throw new ApiError(result.detail || 'Couldn’t finish that action.',response.status)
   if(path==='session'){
     learn(result)
@@ -37,6 +41,19 @@ export async function api(path, data, nonce, allowed, proved) {
     sessionEpoch=result.local.epoch
   }
   return result
+}
+function diskBanner(words){
+  if(!globalThis.document?.body)return
+  let bar=document.getElementById('disk-full')
+  if(!words)return bar?.remove()
+  if(!bar){
+    bar=document.createElement('p')
+    bar.id='disk-full'
+    bar.className='disk-full'
+    bar.setAttribute('role','alert')
+    document.body.prepend(bar)
+  }
+  bar.textContent=words
 }
 export const root = wid=>'w/'+wid
 export const resource = (wid,key,fmt='original',inline=true)=>

@@ -271,6 +271,17 @@ fn copy_from(source: &Connection, path: &Path, kind: Kind) -> Result<String> {
     Ok(file)
 }
 
+/// On a server the sealed backups take the place of the open copies. Once one has passed its check,
+/// they go, all but the newest from before an update.
+pub(crate) fn clear_open(path: &Path) {
+    let all = list(path);
+    let daily = all.iter().filter(|copy| copy.kind == Kind::Daily.name());
+    let older = all.iter().filter(|copy| copy.kind == Kind::Upgrade.name()).skip(1);
+    for old in daily.chain(older) {
+        let _ = fs::remove_file(folder(path).join(&old.file));
+    }
+}
+
 /// Keeps the file as it is now under the name of a copy from before an update, without reading it.
 /// Only for a file that nothing writes to any more. Older copies beyond [`KEEP`] go.
 pub(crate) fn set_aside(path: &Path, from: &Path) -> Result<PathBuf> {

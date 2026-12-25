@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 
 use crate::entry::Entry;
 use crate::error::Result;
-use crate::store::{Ctx, now};
+use crate::headroom;
+use crate::store::{Ctx, exists, now};
 
 fn group(kind: &str) -> &'static str {
     match kind {
@@ -72,7 +73,11 @@ pub fn measure(ctx: &Ctx, database: &Path) -> Result<Value> {
         count += 1;
     }
     let total: i64 = sizes.as_object().into_iter().flat_map(|s| s.values()).filter_map(Value::as_i64).sum();
-    let free = database.parent().and_then(free_space);
+    // On a server only the owner is told how much room the disk has left.
+    let owner = "SELECT 1 FROM server_settings s JOIN accounts a ON a.instance=s.value \
+                 WHERE s.key='owner' AND a.address=?";
+    let sees = ctx.config.desk_person().is_some() || exists(ctx.db, owner, [&ctx.actor])?;
+    let free = database.parent().filter(|_| sees).and_then(|data| headroom::free(ctx.config, data));
     Ok(json!({
         "sizes": sizes, "count": count, "total": total, "free": free, "revision": ctx.revision, "measured": now(),
     }))
@@ -81,6 +86,7 @@ pub fn measure(ctx: &Ctx, database: &Path) -> Result<Value> {
 /// What this account's records take up, and what may still be copied before this Mac is nearly full.
 pub fn room(ctx: &Ctx, database: &Path) -> Result<Value> {
     let measured = measure(ctx, database)?;
-    let left = measured["free"].as_u64().map(|free| free.saturating_sub(ctx.config.keep_free));
+    let free = database.parent().and_then(|data| headroom::free(ctx.config, data));
+    let left = free.map(|free| free.saturating_sub(ctx.config.keep_free));
     Ok(json!({"used": measured["total"], "left": left}))
 }

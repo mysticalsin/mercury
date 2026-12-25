@@ -3,7 +3,7 @@
 ## I cannot reach the server
 
 1. Look at the page of the host. Does it say the service runs? If not, restart it there and read the last lines of its log: a start that is refused says why, in a sentence.
-2. Is the disk full? Mercury says so under Settings, This server, before it is too late. Make the disk bigger at the host.
+2. Is the disk full? See "The disk is running full" below.
 3. Nothing helps: go to "The server is gone".
 
 ## I forgot my password
@@ -37,6 +37,19 @@ Settings, Models and keys, **Change limits**. Ask your model provider for a mont
 3. Make new keys at your model providers and connected services, and take back the old ones there.
 4. Keep the log of the host and a backup from before and after. Do not delete anything yet.
 5. Tell the person who looks after data protection the same day. In many countries there is a deadline of 72 hours.
+
+## The disk is running full
+
+Mercury keeps room for the next backup and 500 MB more. When a file would not leave that room free, it is refused and nothing else changes. With less than 200 MB free, nobody can add or change anything, and every page says so at the top. Signing in, deleting and emptying the trash still work.
+
+1. Make the disk bigger at the host. That always helps.
+2. Or delete files and empty the trash. Settings, Models and keys, **Room used** shows the owner how much each person takes, and **Change limits** can set the most for each person.
+
+Settings, This server, says early when the next update would have no room for the backup it makes first. Make the disk bigger before you press Deploy.
+
+**To be told without looking:** set `MERCURY_ALERT_URL` at the host, where the other settings are, to an address that takes a message (most chat and monitoring tools give one). Mercury sends it one short line when a backup or its check fails, and when room runs short, at most once a day each. The line holds no names and nothing of what is kept.
+
+`/healthz` keeps answering while the disk is full, with "ok, disk low", so a host does not restart the server again and again.
 
 ## The last backup is old, or its check failed
 

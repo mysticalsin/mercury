@@ -188,7 +188,13 @@ async fn delete_note(State(app): App, Path(id): Path<String>) -> Answer {
 }
 
 async fn duplicate_note(State(app): App, Path(id): Path<String>) -> Reply {
-    created(true, json!({ "ok": true, "note": app.work(move |v| Ok(v.duplicate_note(&id)?)).await? }))
+    let asked = app.clone();
+    let note = app.work(move |v| {
+        let note = v.note(&id)?;
+        asked.room(note.body.len() as u64 + note.attachments.iter().map(|file| file.size_bytes).sum::<u64>())?;
+        Ok(v.duplicate_note(&id)?)
+    });
+    created(true, json!({ "ok": true, "note": note.await? }))
 }
 
 async fn export_note(State(app): App, Path(id): Path<String>) -> Reply {

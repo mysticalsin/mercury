@@ -105,7 +105,8 @@ pub(crate) struct Opened {
 
 pub(crate) fn open_database(db: PathBuf, config: Config) -> Result<Opened> {
     connect_apps(&db, &config)?;
-    let existed = db.is_file();
+    // A server has its sealed backups instead of open copies.
+    let existed = db.is_file() && config.desk_person().is_some();
     let store = Store::open(db, Arc::new(config))?;
     // A workspace made just now has nothing to keep yet.
     let unsaved = existed.then(|| backup::daily(store.path()).err()).flatten();
@@ -391,7 +392,12 @@ impl From<Error> for Refusal {
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
         let status = StatusCode::from_u16(self.0.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        let mut response = (status, Json(json!({"detail": self.0.message}))).into_response();
+        let mut body = json!({"detail": self.0.message});
+        // A window shows this one as a banner.
+        if self.0.message == crew_core::headroom::FULL {
+            body["full"] = true.into();
+        }
+        let mut response = (status, Json(body)).into_response();
         if let Some(ended) = self.0.ended {
             response.headers_mut().insert("x-session-ended", ended.parse().expect("header"));
         }

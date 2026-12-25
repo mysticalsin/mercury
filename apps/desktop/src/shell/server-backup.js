@@ -33,7 +33,10 @@ export function serverBackup(){
   const {newest,checked,problem,keyShown}=report.backup
   const checkedNewest=checked&&newest&&checked.name===newest.name
   const missing=[...new Set([...(newest?.missing||[]),...(checked?.missing||[])])]
-  const rows=(problem?`<p role="alert" class="danger">${h(problem)}</p>`:'')+
+  const room=report.room||{}
+  const short=room.update===false?'The next update of Mercury would not start: there is too little free room for the backup it makes first. Make the disk larger.':
+    room.short?'The disk is running out of room, so new files are refused. Make the disk larger or delete files.':''
+  const rows=(short?`<p role="alert" class="danger">${short}</p>`:'')+(problem?`<p role="alert" class="danger">${h(problem)}</p>`:'')+
     (missing.length?`<div role="alert" class="danger"><p>Not in the backup:</p><ul>${missing.map(line=>`<li>${h(line)}</li>`).join('')}</ul></div>`:'')+
     setting('Last backup',newest?when(newest.made)+' · '+size(newest.size)+' · '+held(newest.counts):'None yet. The first one is made by itself in a moment.',
       button('Back up now','backup-now','','quiet'))+

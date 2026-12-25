@@ -143,6 +143,15 @@ impl AppState {
         self.company_settings.get().cloned().unwrap_or_else(|| vault.root().to_owned())
     }
 
+    /// Whether `new` bytes may come into these notes: the disk has room, and so has the person.
+    pub(crate) fn room(&self, new: u64) -> Result<(), Fault> {
+        let Some((store, person)) = self.person.get() else { return Ok(()) };
+        store.read(|db| crew_core::headroom::ask(db, &store.config, person, new)).map_err(|error| {
+            let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            Fault::new(status, error.message)
+        })
+    }
+
     /// Lets keys that cover the company Brain reach this workspace, as `actor`.
     pub fn share_workspace(&self, store: Arc<crew_core::Store>, actor: &str) {
         self.answer_for(store.clone(), actor);

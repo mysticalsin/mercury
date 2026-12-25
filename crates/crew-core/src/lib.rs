@@ -100,6 +100,7 @@ pub mod retrieval;
 pub mod received;
 mod recap;
 pub mod revenue;
+pub mod headroom;
 pub mod room_changes;
 pub mod room_keys;
 pub mod room_requests;

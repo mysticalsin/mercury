@@ -656,11 +656,14 @@ impl Accounts {
             let (_, account, since, used) = found.ok_or_else(|| Error::new(401, SIGNED_OUT))?;
             Ok((Session { id: id.into(), person: person(db, &account)?, since }, used))
         })?;
-        if now - used >= NOTED_EVERY {
-            self.quietly(|db| {
+        // Noting the use is best effort: a disk that is full signs nobody out.
+        if now - used >= NOTED_EVERY
+            && let Err(error) = self.quietly(|db| {
                 db.execute("UPDATE sessions SET used=? WHERE id=?", params![now, session.id])?;
                 Ok(())
-            })?;
+            })
+        {
+            tracing::warn!("the last use of a sign-in was not noted: {}", error.message);
         }
         Ok(session)
     }

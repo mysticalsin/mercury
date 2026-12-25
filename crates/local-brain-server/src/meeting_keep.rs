@@ -241,6 +241,11 @@ pub(crate) mod sound {
             return Ok(());
         }
         let meetings = app_voice.meetings.root();
+        // With no room the recording stays where it is and is put away later.
+        let files = std::fs::read_dir(meetings.join(recording)).into_iter().flatten().flatten();
+        let size = files.filter_map(|file| file.metadata().ok()).map(|file| file.len()).sum();
+        crew_core::headroom::desk(vault.root(), size)
+            .map_err(|error| Fault::new(StatusCode::INSUFFICIENT_STORAGE, error.message))?;
         let until = now() + days * 86_400_000;
         kept::keep(&meetings.with_file_name("kept"), vault.root(), meeting, &meetings.join(recording), until).map_err(fault)
     }

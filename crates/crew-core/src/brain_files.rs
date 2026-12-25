@@ -595,6 +595,10 @@ impl<'a> Pass<'a> {
         let Some(data) = inside.then(|| self.open.vault.brain_bytes(path).ok()).flatten() else { return Ok(None) };
         let name = path.rsplit('/').next().unwrap_or(path);
         let Ok(details) = crate::extract::inspect(name, &data, crate::extract::Purpose::Library) else { return Ok(None) };
+        // With no room for it the file stays in the folder only.
+        if crate::headroom::ask(ctx.db, ctx.config, &ctx.actor, data.len() as u64).is_err() {
+            return Ok(None);
+        }
         let id = if id.is_empty() || taken(self.db, id)? { uid() } else { id.to_string() };
         let mut fields = details.fields();
         let more = json!({"name": name, "room": "", "agent": "", "maker": "", "job": "", "thread": "", "uploaded": true,

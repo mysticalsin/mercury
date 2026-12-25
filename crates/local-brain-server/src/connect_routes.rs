@@ -304,8 +304,12 @@ async fn mcp(State(app): App, stands: Option<Extension<Stands>>, headers: Header
     let stands = stands.map_or_else(|| Stands(Arc::new(|| true)), |Extension(stands)| stands);
     let over = Over::default();
     let (stop, still) = (over.0.clone(), stands.clone());
+    let asked = app.clone();
     let work = app.work(move |v| {
         let company = company.get().map(|c| c as &dyn Company);
+        if mcp_server::writes(company, &body) {
+            asked.room(body.len() as u64)?;
+        }
         let header = |name: &str| headers.get(name)?.to_str().ok().map(str::to_string);
         let go = || !stop.load(Ordering::Relaxed) && (still.0)();
         Ok(handle_http_while(v, company, header, &body, &go))

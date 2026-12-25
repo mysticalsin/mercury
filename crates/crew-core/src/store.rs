@@ -76,6 +76,8 @@ pub struct Config {
     pub meaning: Option<fn() -> Option<Arc<workspace_core::embed::Model>>>,
     /// Bytes this Mac keeps free: copying a connected folder pauses before it would take them.
     pub keep_free: u64,
+    /// The free room of the disk as a test says it is. Unset, the disk is asked.
+    pub disk: std::sync::OnceLock<crate::headroom::Disk>,
     /// The agents' own browser windows. Set once by a host that has them.
     pub browser: std::sync::OnceLock<crate::browser_tools::Browser>,
     /// The other apps of this Mac. Set once by a host that can reach them.
@@ -320,7 +322,7 @@ impl Store {
         }
         let db = Connection::open(&self.path)?;
         db.busy_timeout(WAIT)?;
-        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;")?;
+        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit=16777216;")?;
         Ok(db)
     }
 
@@ -377,6 +379,14 @@ impl Store {
         Ok(())
     }
 
+    /// A large write that failed leaves what it wrote beside the database. That room is given back.
+    fn give_back(&self, db: &Connection) {
+        if fs::metadata(suffixed(&self.path, "-wal")).is_ok_and(|wal| wal.len() > 16_777_216) {
+            // Refused while somebody reads; the next checkpoint does it then.
+            let _ = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        }
+    }
+
     fn transaction<T>(&self, begin: &str, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let db = self.connect()?;
         db.execute_batch(begin)?;
@@ -384,8 +394,11 @@ impl Store {
             db.execute_batch("COMMIT")?;
             Ok(value)
         });
-        if result.is_err() && !db.is_autocommit() {
-            db.execute_batch("ROLLBACK")?;
+        if result.is_err() {
+            if !db.is_autocommit() {
+                db.execute_batch("ROLLBACK")?;
+            }
+            self.give_back(&db);
         }
         crate::actions::ended(&db, result.is_ok());
         self.pool.lock().expect("pool").push(db);

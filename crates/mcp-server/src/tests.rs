@@ -498,3 +498,35 @@ fn a_tool_takes_texts_of_a_sensible_length() {
     let titles: Vec<String> = vault.load_notes().into_iter().map(|note| note.title).collect();
     assert!(titles.contains(&"Long".into()) && !titles.contains(&"T".into()), "{titles:?}");
 }
+
+/// Tools of a company, as far as asking for room goes: one reads and counts, one writes.
+struct Shares;
+
+impl Company for Shares {
+    fn definitions(&self, _: &Client) -> Vec<Value> {
+        Vec::new()
+    }
+    fn call(&self, _: &Client, _: &str, _: &Value) -> Option<Result<Value, String>> {
+        None
+    }
+    fn counts_as(&self, name: &str) -> Option<&'static str> {
+        match name {
+            "room_read" => Some("room reads"),
+            "room_write" => Some(""),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn what_adds_asks_for_room_also_in_a_list_and_what_only_reads_does_not() {
+    let call = |name: &str| json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name}});
+    let asks = |message: Value| writes(Some(&Shares), message.to_string().as_bytes());
+    assert!(asks(call("create_task")));
+    assert!(asks(json!([call("search_notes"), call("create_task")])));
+    assert!(asks(call("room_write")));
+    assert!(!asks(call("room_read")));
+    assert!(!asks(json!([call("search_notes"), call("room_read")])));
+    // Too many values are refused before anything reads them all.
+    assert!(!asks(Value::Array(vec![call("create_task"); 100_000])));
+}
