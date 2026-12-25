@@ -752,6 +752,9 @@ fn alerts_now(app: &AppState, vault: &WorkspaceVault) -> Value {
     let hindsight = vault.hindsight_graph();
     let accounts = list_oauth_providers(vault.root(), &app.public_url, &app.pending_oauth);
     let errors = accounts.iter().filter_map(|a| Some((a.id.clone(), a.name.clone(), a.last_error.clone().filter(|e| !e.trim().is_empty())?)));
+    // A server has no apps of a computer to bring in, and its first sign-ins belong to its owner,
+    // so there nobody is asked to connect anything.
+    let served = usize::from(guard::policy::on_server());
     json!(evaluate_proactive_alerts_on(
         vault.today(),
         vault.root(),
@@ -761,8 +764,8 @@ fn alerts_now(app: &AppState, vault: &WorkspaceVault) -> Value {
             meetings: &overview.meetings,
             unlinked_mentions: &overview.unlinked_mentions,
             mental_models: &hindsight.mental_models,
-            connected_oauth_count: accounts.iter().filter(|a| a.connected).count(),
-            connected_mac_count: list_connectors(vault).iter().filter(|c| c.enabled || c.synced_count > 0).count(),
+            connected_oauth_count: accounts.iter().filter(|a| a.connected).count() + served,
+            connected_mac_count: list_connectors(vault).iter().filter(|c| c.enabled || c.synced_count > 0).count() + served,
             oauth_errors: &errors.collect::<Vec<_>>(),
             old_key_file: crate::keychain::vault_key_left(vault.root()),
             unfinished: &vault.unfinished_locks(),

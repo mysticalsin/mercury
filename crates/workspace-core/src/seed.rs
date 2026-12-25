@@ -10,7 +10,7 @@ use crate::format::{FormatError, atomic_write};
 
 pub const FOLDERS: [&str; 7] = ["Notes", "Tasks", "Meetings", "Orbs", "Skills", "Views", "Attachments"];
 
-const WELCOME: &str = "Mercury keeps notes, tasks and meetings as plain Markdown files in this folder. Any editor can open them.
+const WELCOME: &str = "Mercury keeps notes, tasks and meetings as plain Markdown, so they stay readable in any editor.
 
 - Type a note's title between double square brackets to link to it.
 - Search covers notes, tasks, meetings and skills.
