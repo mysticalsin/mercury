@@ -204,6 +204,20 @@ it("one sentence proposes a schedule with a reason for each part, and all of it 
   for (const key of ["describe", "lookPage", "lookKnowledge"]) expect(action("schedule.save")[0]).not.toHaveProperty(key);
 });
 
+it("a one-time schedule runs late rather than never, unless the person says otherwise", async () => {
+  const { fire } = await import("../shell/ui.js" as string);
+  await fire("schedule-new", "");
+  const field = (name: string) => dialog().querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+  fireEvent.change(field("frequency"), { target: { value: "Once" } });
+  expect(field("away").value).toBe("Wait");
+  fireEvent.change(field("frequency"), { target: { value: "Daily" } });
+  expect(field("away").value).toBe("Skip");
+  fireEvent.input(field("describe"), { target: { value: "Once on 2030-01-05 at 9 remind me to call" } });
+  press("Fill in", dialog());
+  await waitFor(() => expect(field("frequency").value).toBe("Once"));
+  expect(field("away").value).toBe("Wait");
+});
+
 it("the calendar address is shown once, with who can read it", async () => {
   await go("#settings/general");
   const { fire } = await import("../shell/ui.js" as string);

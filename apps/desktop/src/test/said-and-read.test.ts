@@ -36,3 +36,11 @@ it("names the two things a schedule does about a missed time by what they do", a
   expect(awayWords("Skip")).toBe("Wait until the next time is due");
   expect(awayWords("Wait")).toBe("Run it once when Mercury is back");
 });
+
+it("a zone after a time in the middle of the sentence is not passed over", async () => {
+  for (const sentence of ["check the mail every day at 9 CET", "review the pipeline every Monday at 9 Eastern time",
+    "check the mail every 2 hours UTC",
+    "check the mail every day at 9 eastern time"]) {
+    expect((await propose(sentence)).time).toContain("I could not read the time zone");
+  }
+});

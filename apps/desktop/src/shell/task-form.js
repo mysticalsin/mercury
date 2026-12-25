@@ -26,7 +26,12 @@ export function taskForm(task,saved){
     ${field('assignee','Owner',kept.assignee,'placeholder="Yourself"')}
     <small>A change is saved when you leave its field or press Enter.</small>
     <footer class="form-end"><button class="primary" type="submit">Done</button></footer>`,
-    {submit:()=>{saveAll();return queue}})
+    {submit:async()=>{
+      saveAll()
+      await queue
+      // A refused save keeps the window open, so that what was typed is not lost.
+      return names.every(name=>form.elements[name].value.trim()===kept[name])?undefined:false
+    }})
   form.addEventListener('focusout',event=>{if(names.includes(event.target.name))save(event.target.name)})
   form.addEventListener('keydown',event=>{
     if(event.key!=='Enter'||event.isComposing||!names.includes(event.target.name))return

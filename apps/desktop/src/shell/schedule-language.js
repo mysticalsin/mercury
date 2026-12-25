@@ -81,13 +81,18 @@ export function parseSchedule(input){
 }
 // A cadence anywhere in a sentence, for a proposal the person reviews. The rest is the task.
 export function findSchedule(sentence){
+  const found=anywhere(sentence)
+  return found&&{settings:found.settings,task:found.task}
+}
+// The same, with the words that followed the time, where a zone for it would stand.
+function anywhere(sentence){
   const text=sentence.replace(/\b([ap])\.m\.?/gi,'$1m')
     .replace(/(\bat\s+\d{1,2}(?::\d{2})?(?:\s*[ap]m)?)[.!?;]+(?=\s|$)/gi,'$1')
   for(const {index} of text.matchAll(/\b(every|on the|once on)\b/gi)){
     const found=parseSchedule(text.slice(index))
     if(!found)continue
     const task=[text.slice(0,index),found.prompt].map(part=>part.replace(/^[\s,.;:]+|[\s,;:]+$/g,'')).filter(Boolean).join(' ')
-    return {settings:found.settings,task:task.charAt(0).toUpperCase()+task.slice(1)}
+    return {settings:found.settings,task:task.charAt(0).toUpperCase()+task.slice(1),after:found.prompt}
   }
 }
 export function changeRequest(text){
@@ -106,8 +111,9 @@ export const runsADay=plan=>plan.frequency!=='Hourly'?1:
 /** A whole schedule from one sentence, each part with the reason for it. Every part can be changed. */
 export function propose(sentence,{agent,agents,models,folders,zone}){
   const text=sentence.trim().replace(/^Set up a schedule to /i,'')
-  const start=parseSchedule(text), found=start?{settings:start.settings,task:start.prompt}:findSchedule(text)
+  const start=parseSchedule(text), found=start?{settings:start.settings,task:start.prompt,after:start.prompt}:anywhere(text)
   const task=(found?.task||text).trim()
+  const after=found?.after||''
   const timing={frequency:'Daily',at:'07:00',interval:1,endHour:20,...found?.settings}
   const named=agents.find(a=>!a.lead&&names(text,a.name))
   const worker=named||agent
@@ -122,7 +128,7 @@ export function propose(sentence,{agent,agents,models,folders,zone}){
   const values={zone,...timing,name:task.split(/\s+/).slice(0,7).join(' ').replace(/[.,;:!?]+$/,'').slice(0,80),prompt:task,
     agent:worker.id,model,look,sources,ask,perDay:0}
   // Words that speak of a time or a place for it, and were not read, are never passed over in silence.
-  const unreadZone=found&&!found.settings.zone&&(/^\(?[\p{Lu}][\p{L}/_]*( [\p{Lu}][\p{L}]*)? time\b/u.test(task)||/^\(?(CET|CEST|EST|EDT|PST|PDT|GMT|UTC|BST)\b/.test(task))
+  const unreadZone=found&&!found.settings.zone&&(/^\(?[\p{Lu}][\p{L}/_]*( [\p{Lu}][\p{L}]*)? time\b/u.test(after)||/^\(?(CET|CEST|EST|EDT|PST|PDT|GMT|UTC|BST)\b/.test(after)||/^\(?(eastern|central|pacific|mountain) time\b/i.test(after))
   const unreadTime=!found&&/\b(every|daily|weekly|monthly|tous les|toutes les|chaque|tomorrow|demain|noon|midnight)\b|\bat \d|\b\d{1,2}\s*(h\d{0,2}|am|pm)\b|\b\d{1,2}:\d{2}\b/i.test(text)
   const when=unreadTime?'I could not read the time in your sentence, so this is a starting point. Choose it below.':
     !found?'You named no time, so this is a starting point.':
