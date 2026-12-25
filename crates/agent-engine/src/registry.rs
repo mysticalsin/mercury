@@ -47,13 +47,15 @@ pub enum Kind {
     GeminiCli,
     #[serde(rename = "opencode")]
     OpenCode,
+    GrokBuild,
+    AntigravityCli,
 }
 
 impl Kind {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::Ollama, Self::LmStudio, Self::Anthropic, Self::OpenAi, Self::Gemini, Self::OpenRouter, Self::Xai,
         Self::Groq, Self::DeepSeek, Self::Mistral, Self::Custom, Self::ClaudeCode, Self::Codex, Self::GeminiCli,
-        Self::OpenCode,
+        Self::OpenCode, Self::GrokBuild, Self::AntigravityCli,
     ];
 
     /// The name people see and its usual address.
@@ -74,6 +76,8 @@ impl Kind {
             Self::Codex => ("Codex", ""),
             Self::GeminiCli => ("Gemini CLI", ""),
             Self::OpenCode => ("OpenCode", ""),
+            Self::GrokBuild => ("Grok Build", ""),
+            Self::AntigravityCli => ("Antigravity CLI", ""),
         }
     }
 
@@ -83,6 +87,8 @@ impl Kind {
             Self::Codex => Some(Program::Codex),
             Self::GeminiCli => Some(Program::GeminiCli),
             Self::OpenCode => Some(Program::OpenCode),
+            Self::GrokBuild => Some(Program::GrokBuild),
+            Self::AntigravityCli => Some(Program::AntigravityCli),
             _ => None,
         }
     }
@@ -504,7 +510,12 @@ impl Registry {
             Kind::Xai | Kind::Groq | Kind::DeepSeek | Kind::Mistral | Kind::Custom => {
                 Arc::new(Compat::new(name, base, key, Flavor::Plain)?)
             }
-            Kind::ClaudeCode | Kind::Codex | Kind::GeminiCli | Kind::OpenCode => {
+            Kind::ClaudeCode
+            | Kind::Codex
+            | Kind::GeminiCli
+            | Kind::OpenCode
+            | Kind::GrokBuild
+            | Kind::AntigravityCli => {
                 let program = entry.kind.program().expect("a program");
                 let cli = Cli::new(name, program, self.places.clone(), &self.root.join(".rain/runs"));
                 Arc::new(cli.ok_or_else(|| EngineError::NotConfigured { label: name.into() })?)

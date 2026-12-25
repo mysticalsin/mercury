@@ -503,3 +503,71 @@ async fn tidy_folders_http_preview_apply_and_undo_work_end_to_end() {
     assert!(root.join("Notes/LegacyPlan.md").exists());
     assert!(!root.join("Notes/Work").exists());
 }
+
+#[tokio::test]
+async fn models_providers_and_command_secrets_vault_seal_and_never_leak_values() {
+    let mercury = Mercury::open().await;
+    let root = mercury.vault().root().to_path_buf();
+
+    // 1. Providers listing exposes defaults, installed CLIs, curated recommendations, and honest usage status.
+    let listed = mercury.get("/api/models/providers").await;
+    assert_eq!(listed["usageStatus"], "Usage not available yet");
+    assert!(listed["providers"].as_array().unwrap().len() >= 2);
+    assert!(listed["recommendedModels"]["grok-build"].as_array().unwrap().iter().any(|m| m == "grok-4"));
+    assert!(listed["recommendedModels"]["antigravity-cli"].as_array().unwrap().iter().any(|m| m == "gemini-2.5-pro"));
+
+    // 2. Saving a local custom provider with a key seals it and never echoes the raw key.
+    let fake_key = "sk-local-vault-test-key-4455667788";
+    let (status, saved) = mercury
+        .ask(
+            Method::POST,
+            "/api/models/providers",
+            json!({
+                "kind": "custom",
+                "name": "Local Proxy",
+                "endpoint": "http://127.0.0.1:18080/v1",
+                "key": fake_key
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["provider"]["hasKey"], true);
+    assert!(!saved.to_string().contains(fake_key));
+    let on_disk = std::fs::read_to_string(root.join(".rain/providers.json")).unwrap();
+    assert!(!on_disk.contains(fake_key));
+    let id = saved["provider"]["id"].as_str().unwrap().to_string();
+
+    let (del_status, del_body) = mercury.ask(Method::DELETE, &format!("/api/models/providers/{id}"), Value::Null).await;
+    assert_eq!(del_status, StatusCode::OK, "{del_body}");
+    assert_eq!(del_body["deleted"], id);
+
+    // 3. Command Secrets Vault seals values, hides them from GET/POST/disk, rejects bad names, and deletes cleanly.
+    let secret_val = "ghp_command_vault_secret_123456789";
+    let (st_add, added) = mercury
+        .ask(
+            Method::POST,
+            "/api/vault/command-secrets",
+            json!({ "name": "GITHUB_TEST_TOKEN", "value": secret_val, "description": "CI helper" }),
+        )
+        .await;
+    assert_eq!(st_add, StatusCode::CREATED, "{added}");
+    assert_eq!(added["secret"]["name"], "GITHUB_TEST_TOKEN");
+    assert!(!added.to_string().contains(secret_val));
+
+    let vault_disk = std::fs::read_to_string(root.join(".rain/command-vault.json")).unwrap();
+    assert!(!vault_disk.contains(secret_val));
+
+    let secrets = mercury.get("/api/vault/command-secrets").await;
+    assert_eq!(secrets["secrets"].as_array().unwrap().len(), 1);
+    assert!(!secrets.to_string().contains(secret_val));
+
+    let (st_bad, _) = mercury
+        .ask(Method::POST, "/api/vault/command-secrets", json!({ "name": "PATH", "value": "/evil" }))
+        .await;
+    assert_eq!(st_bad, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (st_del, deleted) = mercury.ask(Method::DELETE, "/api/vault/command-secrets/GITHUB_TEST_TOKEN", Value::Null).await;
+    assert_eq!(st_del, StatusCode::OK, "{deleted}");
+    assert!(mercury.get("/api/vault/command-secrets").await["secrets"].as_array().unwrap().is_empty());
+}
+

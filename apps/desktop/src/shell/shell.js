@@ -21,7 +21,7 @@ export const mindViews={
   enterprise:{icon:'Building2',label:'Enterprise'}
 }
 export const settingsMap={
-  'You':{profile:'Profile',appearance:'Appearance',notifications:'Notifications',devices:'Devices',privacy:'Privacy'},
+  'You':{profile:'Profile',appearance:'Appearance',notifications:'Notifications',devices:'Devices',privacy:'Privacy',vault:'Vault'},
   'Agents':{mercury:'Mercury',notch:'Notch',plans:'Plans and keys',run:'How agents run',connected:'Connected agents',dock:'Agent dock'},
   'Workspace':{workspace:'Workspace',billing:'Billing',connections:'Connections'}
 }

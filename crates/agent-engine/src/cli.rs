@@ -29,9 +29,10 @@ const DAY: Duration = Duration::from_secs(24 * 3600);
 
 /// What a program may know about the person's setup: where its own sign-in lives and how to reach
 /// the network. API keys and everything else in Mercury's environment stay out.
-const PASSED: [&str; 28] = [
+const PASSED: [&str; 30] = [
     "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
     "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME",
+    "GROK_HOME", "ANTIGRAVITY_HOME",
     "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy",
     "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "CODEX_CA_CERTIFICATE", "NIX_SSL_CERT_FILE",
 ];
@@ -43,17 +44,28 @@ pub enum Program {
     Codex,
     GeminiCli,
     OpenCode,
+    GrokBuild,
+    AntigravityCli,
 }
 
 impl Program {
-    pub const ALL: [Self; 4] = [Self::ClaudeCode, Self::Codex, Self::GeminiCli, Self::OpenCode];
+    pub const ALL: [Self; 6] = [
+        Self::ClaudeCode,
+        Self::Codex,
+        Self::GeminiCli,
+        Self::OpenCode,
+        Self::GrokBuild,
+        Self::AntigravityCli,
+    ];
 
-    fn command(self) -> &'static str {
+    fn commands(self) -> &'static [&'static str] {
         match self {
-            Self::ClaudeCode => "claude",
-            Self::Codex => "codex",
-            Self::GeminiCli => "gemini",
-            Self::OpenCode => "opencode",
+            Self::ClaudeCode => &["claude"],
+            Self::Codex => &["codex"],
+            Self::GeminiCli => &["gemini"],
+            Self::OpenCode => &["opencode"],
+            Self::GrokBuild => &["grok"],
+            Self::AntigravityCli => &["agy", "antigravity"],
         }
     }
 
@@ -63,6 +75,8 @@ impl Program {
             Self::Codex => "codex login",
             Self::GeminiCli => "gemini",
             Self::OpenCode => "opencode auth login",
+            Self::GrokBuild => "grok auth login",
+            Self::AntigravityCli => "agy auth login",
         }
     }
 }
@@ -73,8 +87,8 @@ pub fn search_path() -> Vec<PathBuf> {
         std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         let places = [
-            ".local/bin", ".claude/local", ".npm-global/bin", ".bun/bin", ".opencode/bin", ".volta/bin",
-            "Library/pnpm", ".local/share/pnpm",
+            ".local/bin", ".claude/local", ".npm-global/bin", ".bun/bin", ".opencode/bin", ".grok/bin",
+            ".antigravity/bin", ".volta/bin", "Library/pnpm", ".local/share/pnpm",
         ];
         out.extend(places.iter().map(|place| home.join(place)));
         let versions = std::fs::read_dir(home.join(".nvm/versions/node")).into_iter().flatten().flatten();
@@ -88,7 +102,12 @@ pub fn search_path() -> Vec<PathBuf> {
 }
 
 pub fn find(program: Program, places: &[PathBuf]) -> Option<PathBuf> {
-    places.iter().map(|place| place.join(program.command())).find(|path| runnable(path))
+    for name in program.commands() {
+        if let Some(found) = places.iter().map(|place| place.join(name)).find(|path| runnable(path)) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 #[cfg(unix)]
@@ -370,6 +389,14 @@ impl Cli {
             }
             // It offers models without an account.
             Program::OpenCode => true,
+            Program::GrokBuild | Program::AntigravityCli => {
+                let (code, out) = self.lookup(&["auth", "status"], "").await?;
+                if let Ok(status) = serde_json::from_str::<Value>(&out) {
+                    status["loggedIn"] == true || status["authenticated"] == true
+                } else {
+                    code == Some(0)
+                }
+            }
         })
     }
 
@@ -431,6 +458,27 @@ impl Cli {
                 let (_, out) = self.lookup(&["models"], "").await?;
                 let line = |line: &str| line.contains('/') && !line.contains(char::is_whitespace);
                 out.lines().map(str::trim).filter(|text| line(text)).map(str::to_owned).collect()
+            }
+            Program::GrokBuild | Program::AntigravityCli => {
+                let (_, out) = self.lookup(&["models", "--json"], "").await?;
+                if let Ok(Value::Array(models)) = serde_json::from_str::<Value>(&out) {
+                    models
+                        .iter()
+                        .filter_map(|m| {
+                            m.as_str()
+                                .or_else(|| m["id"].as_str())
+                                .or_else(|| m["slug"].as_str())
+                                .or_else(|| m["name"].as_str())
+                                .map(str::to_owned)
+                        })
+                        .collect()
+                } else {
+                    out.lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty() && !l.contains(char::is_whitespace) && !l.starts_with('{'))
+                        .map(str::to_owned)
+                        .collect()
+                }
             }
         };
         let mut out = Vec::new();
@@ -552,6 +600,22 @@ impl Cli {
                     ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".into()),
                     ("OPENCODE_DB", ":memory:".into()),
                 ];
+            }
+            Program::GrokBuild => {
+                job.args(["-p", "--output-format", "stream-json", "--no-tools"]);
+                job.pair("--model", &request.model);
+                job.pair("--system-prompt-file", system);
+                if let Some(effort) = effort {
+                    job.pair("--effort", effort);
+                }
+            }
+            Program::AntigravityCli => {
+                job.args(["run", "--json", "--no-tools"]);
+                job.pair("--model", &request.model);
+                job.pair("--system-prompt-file", system);
+                if let Some(effort) = effort {
+                    job.pair("--effort", effort);
+                }
             }
         }
         Ok(job)
@@ -730,6 +794,58 @@ impl Cli {
                 }
                 _ => {}
             },
+            Program::GrokBuild | Program::AntigravityCli => match kind {
+                "text" | "delta" | "text_delta" => {
+                    let piece = event["text"].as_str().or_else(|| event["content"].as_str()).unwrap_or_default();
+                    if !piece.is_empty() {
+                        return Said::Text(piece.to_owned());
+                    }
+                }
+                "message" if event["role"] == "assistant" => {
+                    return Said::Text(text(&event["content"]));
+                }
+                "thinking" | "reasoning" => {
+                    return Said::Thinking(
+                        event["text"].as_str().or_else(|| event["thinking"].as_str()).unwrap_or_default().to_owned(),
+                    );
+                }
+                "tool_use" | "tool_call" | "tool_result" => {
+                    let name = event["tool_name"]
+                        .as_str()
+                        .or_else(|| event["name"].as_str())
+                        .unwrap_or("its own tools");
+                    return Said::Acted(name.to_owned());
+                }
+                "error" => {
+                    let msg = event["message"]
+                        .as_str()
+                        .or_else(|| event["error"]["message"].as_str())
+                        .unwrap_or(&progress.trouble);
+                    return Said::Failed(self.explain(msg));
+                }
+                "result" | "done" => {
+                    if event["is_error"] == true || event["status"] == "error" {
+                        let msg = event["error"]["message"]
+                            .as_str()
+                            .or_else(|| event["result"].as_str())
+                            .unwrap_or(&progress.trouble);
+                        return Said::Failed(self.explain(msg));
+                    }
+                    let seen = &event["usage"];
+                    progress.usage = Usage {
+                        input: u(&seen["input_tokens"]),
+                        output: u(&seen["output_tokens"]),
+                        cached: u(&seen["cached_input_tokens"]),
+                    };
+                    if event["stop_reason"] == "max_tokens" {
+                        progress.stop = Some(Stop::MaxTokens);
+                    } else if event["stop_reason"] == "refusal" {
+                        progress.stop = Some(Stop::Refused);
+                    }
+                    progress.finished = true;
+                }
+                _ => {}
+            },
         }
         Said::Nothing
     }
@@ -851,5 +967,62 @@ mod tests {
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cli = Cli::new("Gemini CLI", Program::GeminiCli, vec![dir.path().to_owned()], dir.path()).unwrap();
         assert_eq!(cli.names().await.unwrap(), ["a", "b"]);
+    }
+
+    #[tokio::test]
+    async fn grok_build_and_antigravity_cli_discover_list_and_stream_without_own_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"#!/bin/sh
+if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
+  echo '{"loggedIn":true}'
+  exit 0
+fi
+if [ "$1" = "models" ]; then
+  echo '[{"id":"model-a"},{"id":"model-b"}]'
+  exit 0
+fi
+echo '{"type":"text","text":"Hello from CLI"}'
+echo '{"type":"result","usage":{"input_tokens":5,"output_tokens":3}}'
+"#;
+        for (bin, name, prog) in [
+            ("grok", "Grok Build", Program::GrokBuild),
+            ("agy", "Antigravity CLI", Program::AntigravityCli),
+        ] {
+            let path = dir.path().join(bin);
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let cli = Cli::new(name, prog, vec![dir.path().to_owned()], dir.path()).unwrap();
+            let models = cli.models().await.unwrap();
+            assert_eq!(models.len(), 2);
+            assert_eq!(models[0].label, format!("{name} · model-a"));
+            let req = ChatRequest {
+                model: "model-a".into(),
+                system: "Be brief.".into(),
+                messages: vec![Message::text(Role::User, "Hi")],
+                tools: vec![],
+                effort: Effort::Auto,
+                max_tokens: 128,
+            };
+            let turn = cli.stream(&req, &|_| {}, &CancellationToken::new()).await.unwrap();
+            assert_eq!(turn.blocks, vec![Block::Text { text: "Hello from CLI".into() }]);
+            assert_eq!(turn.usage.output, 3);
+        }
+
+        // Verify fallback binary name `antigravity` also resolves for AntigravityCli.
+        let dir2 = tempfile::tempdir().unwrap();
+        let alt = dir2.path().join("antigravity");
+        std::fs::write(&alt, "#!/bin/sh\necho '{\"type\":\"tool_use\",\"tool_name\":\"shell\"}'\n").unwrap();
+        std::fs::set_permissions(&alt, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = Cli::new("Antigravity CLI", Program::AntigravityCli, vec![dir2.path().to_owned()], dir2.path()).unwrap();
+        let req = ChatRequest {
+            model: "gemini-2.5-pro".into(),
+            system: String::new(),
+            messages: vec![Message::text(Role::User, "Hi")],
+            tools: vec![],
+            effort: Effort::Auto,
+            max_tokens: 64,
+        };
+        let err = cli.stream(&req, &|_| {}, &CancellationToken::new()).await.unwrap_err().to_string();
+        assert!(err.contains("Mercury does not allow"), "got: {err}");
     }
 }

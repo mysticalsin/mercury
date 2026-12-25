@@ -242,8 +242,8 @@ async fn an_answer_from_another_model_is_not_passed_off_as_the_chosen_one() {
                 events.last_mut().unwrap()["stats"]["models"] =
                     json!({ "m1": { "output_tokens": 0 }, "m2": { "output_tokens": 12 } });
             }
-            // It has no such switch.
-            Program::OpenCode => continue,
+            // They have no such silent switch.
+            Program::OpenCode | Program::GrokBuild | Program::AntigravityCli => continue,
         }
         let fake = Fake::new(command, &with_catalog(program, say(&events)));
         let error = ask(&fake.cli(command, program), &request("Hi")).await.0.expect_err(command).to_string();
@@ -430,7 +430,7 @@ impl Real {
                  -c 'model_providers.mock={{name=\"mock\",base_url=\"{base}/v1\",wire_api=\"responses\",env_key=\"MOCK_KEY\"}}' \"$@\"; fi"
             ),
             Program::GeminiCli => format!("export GEMINI_API_KEY=dummy GOOGLE_GEMINI_BASE_URL={base}"),
-            Program::OpenCode => String::new(),
+            Program::OpenCode | Program::GrokBuild | Program::AntigravityCli => String::new(),
         };
         let bin = here.join(format!("bin-{command}"));
         std::fs::create_dir_all(&bin).unwrap();

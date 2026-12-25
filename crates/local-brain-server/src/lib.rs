@@ -7,11 +7,13 @@ pub mod agent;
 mod background;
 mod body;
 pub mod cloud_sync;
+pub mod command_vault;
 pub mod crew;
 mod connect_routes;
 pub mod custom_mcp;
 pub mod enterprise;
 pub mod llm;
+mod model_routes;
 pub mod oauth;
 pub mod reply;
 pub mod routes_gateway;
@@ -135,6 +137,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .route("/api/connect/llm", post(api_set_llm_config))
         .merge(vault_routes::router())
         .merge(connect_routes::router())
+        .merge(model_routes::router())
         .merge(routes_gateway::gateway_router())
         .layer(middleware::from_fn_with_state(state.clone(), only_with_the_vault))
         // Speech needs no vault, so it stays outside the check above.

@@ -2,7 +2,8 @@ import {outside} from './native-host.js'
 import {registerSettings} from './settings-search.js'
 import './account-removal.js'
 import {exportSetting} from './export-data.js'
-import {s,lead,get,all,agents,path,mine,action} from './state.js'
+import {s,lead,get,all,agents,path,mine,action,draw} from './state.js'
+import {api,apiDelete} from './api.js'
 import {working,frame,settingsMap,accents,appIcons} from './shell.js'
 import {supported as canDetach} from './companion.js'
 import {pins} from './dock.js'
@@ -20,13 +21,14 @@ import {activityBlock} from './activity.js'
 import {shortcutSettings} from './shortcuts.js'
 import {notchSettings} from './notch.js'
 
-const settingIcons={profile:'UserRound',appearance:'Palette',notifications:'Bell',devices:'Monitor',privacy:'Shield',mercury:'Mic',notch:'Monitor',plans:'Sparkles',run:'SlidersHorizontal',connected:'Plug',dock:'Laptop',workspace:'Building2',billing:'CreditCard',connections:'Plug'}
+const settingIcons={profile:'UserRound',appearance:'Palette',notifications:'Bell',devices:'Monitor',privacy:'Shield',vault:'KeyRound',mercury:'Mic',notch:'Monitor',plans:'Sparkles',run:'SlidersHorizontal',connected:'Plug',dock:'Laptop',workspace:'Building2',billing:'CreditCard',connections:'Plug'}
 const description={
   profile:'Your details on this computer.',
   appearance:'How Mercury looks to you, wherever you sign in.',
   notifications:'When Mercury tells you something, and where. Agents keep working whatever you pick.',
   devices:'How your device starts, stays awake and updates.',
   privacy:'What your agents may do without asking, and your data.',
+  vault:'Encrypted environment secrets for command execution. Values are never shown to chat, logs, or models.',
   mercury:'Your chief of staff, voice and shortcuts.',
   notch:'Mercury at the top of your screen, what it shows, on which displays, and how big.',
   plans:'What your agents think with. Available plans, keys and local models.',
@@ -40,8 +42,8 @@ const description={
 const hints={
   profile:'name timezone account photo title sign out tokens streak active days keyboard shortcuts', appearance:'look graphite harbor umber dusk light colour accent text icon language size',
   notifications:'sounds quiet pause banner count', devices:'permissions storage accessibility microphone screen recording startup update',
-  privacy:'cookies analytics export browser delete account', notch:'width height cards feedback', mercury:'voice chief',
-  plans:'api key claude codex opencode ollama google grok', run:'concurrency thinking effort chat enter steps links schedules calendar models',
+  privacy:'cookies analytics export browser delete account always allowed scripts', vault:'secrets vault environment variables tokens keychain command', notch:'width height cards feedback', mercury:'voice chief',
+  plans:'api key claude codex opencode ollama google grok antigravity', run:'concurrency thinking effort chat enter steps links schedules calendar models',
   dock:'edge pins strip reply above', connected:'outside access code AI', workspace:'invite roles team people member admin delete logo',
   billing:'invoice plan payments',connections:'mcp custom server import tools brain apps'
 }
@@ -167,6 +169,54 @@ on('remove-always-allow',async key=>{
   await action('always_allow.remove',{id,version:Number(version)})
   toast('Removed from Always allowed.')
 })
+const vaultState={loaded:false,loading:false,supported:true,secrets:[]}
+async function loadCommandVault(force=false){
+  if(vaultState.loading||(vaultState.loaded&&!force))return
+  vaultState.loading=true
+  try{
+    const res=await api('vault/command-secrets')
+    vaultState.secrets=res.secrets||[]
+    vaultState.supported=true
+    vaultState.loaded=true
+    if(s.page==='settings'&&s.id==='vault')draw()
+  }catch{
+    vaultState.supported=false
+    vaultState.loaded=true
+  }finally{
+    vaultState.loading=false
+  }
+}
+function vault(){
+  void loadCommandVault(false)
+  const list=vaultState.supported?(vaultState.secrets.length?
+    vaultState.secrets.map(sec=>setting(sec.name,sec.description||'Encrypted at rest — value never shown again',button('Remove','vault-secret-remove',sec.name,'quiet danger'))).join(''):
+    setting('No secrets stored yet','Store API tokens or CLI credentials here so commands can use them without putting values into chat, logs, or prompts.')):
+    setting('Command Vault unavailable','Connect to the local Mercury vault server to manage encrypted command secrets.',muted('Unavailable'))
+  return block('Stored secrets',list,'names only — values are sealed in macOS Keychain / AES-256-GCM',
+    vaultState.supported?button('Add secret','vault-secret-add','','primary'):'')+
+    block('How protection works',
+      setting('Never shown to models','Agents only see the secret name when running an approved command. Values are injected directly into the subprocess environment.',muted('Enforced'))+
+      setting('Output scrubbing','If a command prints a stored vault secret value, Mercury automatically replaces it with [REDACTED:<NAME>] before returning output.',muted('Enforced')))
+}
+on('vault-secret-add',()=>{
+  dialog('Add command secret',
+    field('name','Secret name (uppercase env var)','','required maxlength="64" placeholder="STRIPE_API_KEY" autofocus')+
+    '<label class="field"><span>Secret value</span><input type="password" name="value" required autocomplete="off" placeholder="Paste secret value"></label>'+
+    field('description','Note (optional)','','maxlength="200" placeholder="Used by billing CLI"')+
+    '<p class="dialog-hint">Sealed at rest. You will not be able to view this value again after saving.</p>'+
+    footer('Save secret'),{
+      submit:async values=>{
+        await api('vault/command-secrets',{name:values.name,value:values.value,description:values.description||''})
+        toast('Secret saved to Command Vault.')
+        await loadCommandVault(true)
+      }
+    })
+})
+on('vault-secret-remove',async name=>{
+  await apiDelete('vault/command-secrets/'+encodeURIComponent(name))
+  toast(`Removed ${name} from Command Vault.`)
+  await loadCommandVault(true)
+})
 window.addEventListener('beforeunload',e=>{
   if(!s.closed && s.ws?.personal.quitWarning && working().some(mine)){e.preventDefault();e.returnValue=true}
 })
@@ -177,7 +227,7 @@ function mercury(){
     block('Quick access',setting('At the edge of your screen','Keep Mercury in reach.',open('Agent dock','go','settings/dock',true))+
       setting('Work and decisions','See activity in the notch.',open('Notch','go','settings/notch',true)))
 }
-const pages={profile,appearance,notifications:notificationSettings,privacy,run:runDefaults,devices,mercury,notch:notchSettings,dock:dockSettings,workspace:workspaceSettings,plans,connected,connections,billing}
+const pages={profile,appearance,notifications:notificationSettings,privacy,vault,run:runDefaults,devices,mercury,notch:notchSettings,dock:dockSettings,workspace:workspaceSettings,plans,connected,connections,billing}
 registerSettings(pages)
 export function settingsPage(){
   const id=Object.hasOwn(pages,s.id)?s.id:'profile'
