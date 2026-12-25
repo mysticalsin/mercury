@@ -408,6 +408,7 @@ fn keep_writers(ctx: &Ctx, from: &Entry, to: &mut Entry) -> Result<()> {
 fn delete(ctx: &Ctx, p: Edit) -> Result<()> {
     let item = ctx.own_at(&p.id, "artifact", p.version.0)?;
     valid(!is_source(ctx, &item.id)?, "Remove the linked Brain source first.")?;
+    crate::deleted_files::keep(ctx, &item)?;
     ctx.delete(&item)
 }
 
@@ -581,6 +582,8 @@ fn table_workbook(item: &Entry) -> Result<Vec<u8>> {
 
 pub static MODULE: Module = Module {
     name: "library",
+    migrations: &[crate::deleted_files::MIGRATION],
+    tick: Some(crate::deleted_files::tick),
     actions: &[
         Action { name: "artifact.create", run: |c, v| Ok(create(c, parse(v)?)?.view()) },
         Action { name: "artifact.template", run: |c, v| Ok(template(c, parse(v)?)?.view()) },
@@ -588,9 +591,14 @@ pub static MODULE: Module = Module {
         Action { name: "artifact.edit", run: |c, v| Ok(edit(c, parse(v)?)?.view()) },
         Action { name: "artifact.copy", run: |c, v| Ok(copy(c, parse(v)?)?.view()) },
         Action { name: "artifact.delete", run: |c, v| delete(c, parse(v)?).map(|()| Value::Null) },
+        Action { name: "artifact.restore", run: |c, v| Ok(crate::deleted_files::restore(c, parse(v)?)?.view()) },
+        Action { name: "artifact.purge", run: |c, v| crate::deleted_files::purge(c, parse(v)?).map(|()| Value::Null) },
         Action { name: "draft.promote", run: |c, v| Ok(promote(c, parse(v)?)?.view()) },
         Action { name: "restore", run: |c, v| Ok(restore(c, parse(v)?)?.view()) },
     ],
-    present: Some(|ctx, items| present(ctx, items)),
+    present: Some(|ctx, items| {
+        present(ctx, items)?;
+        crate::deleted_files::present(ctx, items)
+    }),
     ..Module::NONE
 };

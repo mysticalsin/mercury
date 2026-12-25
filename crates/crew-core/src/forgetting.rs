@@ -346,6 +346,22 @@ fn search(ctx: &Ctx, term: &Term) -> Result<Found> {
             found.places.push(place(format!("deleted:{id}"), "trash", &title, "Can no longer be brought back."));
         }
     }
+    let deleted = ctx
+        .db
+        .prepare_cached("SELECT id,owner,data FROM deleted_files WHERE workspace=?")?
+        .query_map([&ctx.wid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, owner, data) in deleted {
+        let data: Value = serde_json::from_str(&data)?;
+        let item = &data["item"];
+        let may = owner == ctx.actor || ctx.admin && item["scope"] == "workspace";
+        let versions = data["versions"].as_array().into_iter().flatten();
+        let earlier = versions.filter_map(|v| serde_json::from_str::<Value>(v[3].as_str()?).ok());
+        if may && (holds(&item["data"], term) || earlier.into_iter().any(|v| holds(&v, term))) {
+            let title = item["data"]["name"].as_str().unwrap_or("Deleted file").to_string();
+            found.places.push(place(format!("deletedfile:{id}"), "trash", &title, "Can no longer be brought back."));
+        }
+    }
     let lines = lines_of(ctx, term)?;
     let count = lines.claims.len() + lines.past.len() + lines.theirs;
     if count > 0 {
@@ -464,6 +480,10 @@ fn remove(ctx: &Ctx, p: Remove) -> Result<Value> {
             Some(("earlier", id)) => drop_revisions(ctx, id, &term),
             Some(("deleted", id)) => {
                 ctx.db.execute("DELETE FROM deleted_knowledge WHERE id=? AND workspace=?", [id, &ctx.wid])?;
+                Ok(())
+            }
+            Some(("deletedfile", id)) => {
+                ctx.db.execute("DELETE FROM deleted_files WHERE id=? AND workspace=?", [id, &ctx.wid])?;
                 Ok(())
             }
             Some(("records", _)) => forget_records(ctx, &lines),

@@ -15,6 +15,7 @@ pub mod attention;
 mod authority;
 mod before_call;
 mod beside;
+mod deleted_files;
 pub mod backup;
 pub mod board;
 pub mod calendar_link;

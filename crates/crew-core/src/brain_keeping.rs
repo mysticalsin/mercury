@@ -143,7 +143,7 @@ fn may_restore(ctx: &Ctx, item: &Value) -> Result<bool> {
     })
 }
 
-fn insert(ctx: &Ctx, kind: &str, record: &Value) -> Result<()> {
+pub(crate) fn insert(ctx: &Ctx, kind: &str, record: &Value) -> Result<()> {
     let text = |key: &str| record[key].as_str().unwrap_or("");
     ctx.db.prepare_cached("INSERT OR IGNORE INTO entries VALUES (?,?,?,?,?,?,?,?,?)")?.execute(params![
         text("id"),
