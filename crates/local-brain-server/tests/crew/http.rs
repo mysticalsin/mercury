@@ -39,8 +39,8 @@ async fn the_session_names_what_this_server_can_do() {
     let config = Config {
         sites: vec!["https://site.invalid".into()],
         tool_urls: vec!["http://127.0.0.1:4000/mcp".into()],
-        folders: folders.into(),
-        save_folders: vec!["Board".into()],
+        folders: std::sync::RwLock::new(folders.into()),
+        save_folders: std::sync::RwLock::new(vec!["Board".into()]),
         ..config(OWNER)
     };
     let me = case.serve_with(config, 0, None).await;

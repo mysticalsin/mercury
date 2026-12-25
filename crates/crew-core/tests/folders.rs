@@ -33,7 +33,7 @@ fn setup_for(user: &str) -> Folders {
     fs::create_dir(&root).unwrap();
     fs::write(root.join("Costs.txt"), PRICE).unwrap();
     let mut config = Config::default();
-    config.folders.insert("Board".into(), root.clone());
+    config.add_folder("Board", root.clone(), false);
     config.user = user.into();
     Folders { crew: Crew::with(config), disk, root, epoch: now() }
 }

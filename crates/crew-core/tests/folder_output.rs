@@ -30,10 +30,7 @@ fn setup_with(enabled: bool) -> Saving {
     let root = disk.path().join("out");
     fs::create_dir(&root).unwrap();
     let mut config = Config::default();
-    config.folders.insert("Board".into(), root.clone());
-    if enabled {
-        config.save_folders.push("Board".into());
-    }
+    config.add_folder("Board", root.clone(), enabled);
     config.user = jobs_base::OWNER.into();
     let crew = Crew::with(config);
     let data = json!({"name": "Board", "binding": folder_io::binding(&root).unwrap(), "rules": {"/": true}});

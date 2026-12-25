@@ -154,3 +154,32 @@ it("sends a test card to the notch window", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Send a test" }));
   await waitFor(() => expect(called("test_card")).toHaveLength(1));
 });
+
+it("adds, toggles saves on, and removes a Mac folder via native pickFolder", async () => {
+  answers.pick_folder = "/Users/me/Documents/BoardDocs";
+  location.hash = "#settings/devices";
+  await screen.findByRole("button", { name: "Manage folders" });
+  // Wait for async storage/tidy status redraw before clicking.
+  await waitFor(() => expect(screen.getByRole("button", { name: "Manage folders" }).isConnected).toBe(true));
+  fireEvent.click(screen.getByRole("button", { name: "Manage folders" }));
+  await waitFor(() => expect(location.hash).toBe("#brain/folders"));
+
+  fireEvent.click(await screen.findByRole("button", { name: /Add folder from this computer/i }));
+  fireEvent.click(await screen.findByRole("button", { name: /Choose folder/i }));
+  await waitFor(() => expect(called("pick_folder")).toHaveLength(1));
+
+  const pathInput = screen.getByLabelText("Folder path") as HTMLInputElement;
+  const labelInput = screen.getByLabelText("Display label") as HTMLInputElement;
+  await waitFor(() => expect(pathInput.value).toBe("/Users/me/Documents/BoardDocs"));
+  expect(labelInput.value).toBe("BoardDocs");
+
+  fireEvent.submit(pathInput.closest("form") as HTMLFormElement);
+  expect(await screen.findByText("/Users/me/Documents/BoardDocs")).toBeInTheDocument();
+
+  fireEvent.click(await screen.findByRole("button", { name: "Allow saves" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Turn off saves" })).toBeInTheDocument());
+
+  fireEvent.click(screen.getByRole("button", { name: "Remove BoardDocs" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Remove folder" }));
+  await waitFor(() => expect(screen.queryByText("/Users/me/Documents/BoardDocs")).toBeNull());
+});

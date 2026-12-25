@@ -49,7 +49,7 @@ fn proposed_text<'a>(job: &'a Entry, key: &str) -> &'a str {
 /// The folder the person approved, still enabled for saving, unchanged and the same directory.
 fn destination(ctx: &Ctx, job: &Entry) -> Result<Entry> {
     let folder = ctx.own(pinned(job, "id"), "folder")?;
-    let enabled = ctx.config.save_folders.iter().any(|name| name == folder.text("name"));
+    let enabled = ctx.config.can_save_folder(folder.text("name"));
     require(enabled, 403, "Saving to this folder is off. The local operator must enable it separately.")?;
     let control = job.get("folderTarget")["control"].as_i64() == Some(folder.int("control"));
     let same = !folder.has("paused") && control && pinned(job, "name") == folder.text("name");

@@ -113,8 +113,42 @@ export async function open(view: "main" | "dock" | "notch" | "ask") {
   Element.prototype.scrollIntoView ??= () => {};
   vi.stubGlobal("focus", () => {});
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {} }));
+  const configuredFolders: { label: string; path: string; allowSave: boolean; exists: boolean; fromCli: boolean }[] = [];
+  const caps = session.capabilities as { folders: string[]; saveFolders: string[] };
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const path = url.replace("/api/", "");
+    if (path === "folders/configured" && (!init?.method || init.method === "GET")) {
+      return Response.json({ folders: configuredFolders });
+    }
+    if (path === "folders/configured" && init?.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      actions.push({ path, body });
+      const folder = { label: body.label, path: body.path, allowSave: !!body.allowSave, exists: true, fromCli: false };
+      configuredFolders.push(folder);
+      caps.folders = configuredFolders.map((f) => f.label);
+      caps.saveFolders = configuredFolders.filter((f) => f.allowSave).map((f) => f.label);
+      return Response.json({ folder, folders: configuredFolders });
+    }
+    if (path.startsWith("folders/configured/") && init?.method === "PATCH") {
+      const label = decodeURIComponent(path.slice("folders/configured/".length));
+      const body = JSON.parse(String(init.body));
+      actions.push({ path, body });
+      const found = configuredFolders.find((f) => f.label === label);
+      if (!found) return Response.json({ detail: "Not found" }, { status: 404 });
+      found.allowSave = !!body.allowSave;
+      caps.saveFolders = configuredFolders.filter((f) => f.allowSave).map((f) => f.label);
+      return Response.json({ folder: found, folders: configuredFolders });
+    }
+    if (path.startsWith("folders/configured/") && init?.method === "DELETE") {
+      const label = decodeURIComponent(path.slice("folders/configured/".length));
+      actions.push({ path, body: {} });
+      const idx = configuredFolders.findIndex((f) => f.label === label);
+      if (idx === -1) return Response.json({ detail: "Not found" }, { status: 404 });
+      configuredFolders.splice(idx, 1);
+      caps.folders = configuredFolders.map((f) => f.label);
+      caps.saveFolders = configuredFolders.filter((f) => f.allowSave).map((f) => f.label);
+      return Response.json({ removed: true, folders: configuredFolders });
+    }
     if (init?.method === "POST") {
       actions.push({ path, body: JSON.parse(String(init.body)) });
       return Response.json({ previous: {}, saved: {} });

@@ -108,8 +108,8 @@ impl Flags {
             sites: origins(&self.site_origin)?,
             agent_origins: origins(&self.agent_origin)?,
             tool_urls: self.tool_url.iter().map(|url| Ok(endpoint(url)?.into())).collect::<Result<_>>()?,
-            folders,
-            save_folders,
+            folders: RwLock::new(folders),
+            save_folders: RwLock::new(save_folders),
             user: self.user.clone(),
             vault,
             // This workspace is served without notes.

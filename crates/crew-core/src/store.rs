@@ -30,7 +30,7 @@ pub enum Event {
     Delta { workspace: String, owner: String, job: String, thinking: bool, text: String },
 }
 
-/// Set once at start by the trusted host process. Never writable through an action.
+/// Host-owned runtime configuration. Never writable through workspace actions.
 #[derive(Debug, Default)]
 pub struct Config {
     /// Labels such as `Local tools` or `Ollama · qwen3`, refreshed when a provider changes.
@@ -39,8 +39,10 @@ pub struct Config {
     pub sites: Vec<String>,
     pub agent_origins: Vec<String>,
     pub tool_urls: Vec<String>,
-    pub folders: BTreeMap<String, PathBuf>,
-    pub save_folders: Vec<String>,
+    /// Dedicated local directories enabled for private Brain sync (CLI flags + machine-local settings).
+    pub folders: RwLock<BTreeMap<String, PathBuf>>,
+    /// Subset of `folders` labels allowed for explicitly reviewed file saves.
+    pub save_folders: RwLock<Vec<String>>,
     /// The identity this process was started for.
     pub user: String,
     /// The Markdown vault behind Notes, Meetings and Tasks.
@@ -54,6 +56,50 @@ pub struct Config {
 impl Config {
     pub fn models(&self) -> Vec<String> {
         self.models.read().expect("models").clone()
+    }
+
+    pub fn folders(&self) -> BTreeMap<String, PathBuf> {
+        self.folders.read().expect("folders").clone()
+    }
+
+    pub fn folder(&self, name: &str) -> Option<PathBuf> {
+        self.folders.read().expect("folders").get(name).cloned()
+    }
+
+    pub fn has_folders(&self) -> bool {
+        !self.folders.read().expect("folders").is_empty()
+    }
+
+    pub fn folder_names(&self) -> Vec<String> {
+        self.folders.read().expect("folders").keys().cloned().collect()
+    }
+
+    pub fn save_folders(&self) -> Vec<String> {
+        self.save_folders.read().expect("save_folders").clone()
+    }
+
+    pub fn can_save_folder(&self, name: &str) -> bool {
+        self.save_folders.read().expect("save_folders").iter().any(|item| item == name)
+    }
+
+    pub fn set_folders(&self, folders: BTreeMap<String, PathBuf>, mut save_folders: Vec<String>) {
+        save_folders.retain(|name| folders.contains_key(name));
+        save_folders.sort();
+        save_folders.dedup();
+        *self.folders.write().expect("folders") = folders;
+        *self.save_folders.write().expect("save_folders") = save_folders;
+    }
+
+    pub fn add_folder(&self, label: impl Into<String>, path: PathBuf, allow_save: bool) {
+        let label = label.into();
+        self.folders.write().expect("folders").insert(label.clone(), path);
+        if allow_save {
+            let mut saves = self.save_folders.write().expect("save_folders");
+            if !saves.contains(&label) {
+                saves.push(label);
+                saves.sort();
+            }
+        }
     }
 }
 

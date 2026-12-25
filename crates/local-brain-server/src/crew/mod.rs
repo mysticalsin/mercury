@@ -1,6 +1,7 @@
 //! HTTP for the agent workspace. The local process that starts this server chooses the identity.
 
 mod events;
+pub(crate) mod folder_config;
 mod guard;
 pub mod launch;
 pub mod models;
@@ -44,6 +45,8 @@ features! {
 
 pub struct Inner {
     pub store: Arc<Store>,
+    /// Machine-local connected folder settings persisted beside `workspace.sqlite`.
+    pub folder_config: folder_config::FolderConfig,
     /// The only identity this process answers for.
     pub actor: String,
     pub client: Client,
@@ -68,6 +71,7 @@ impl CrewState {
     pub fn open(db: PathBuf, config: Config, port: u16, token: &str) -> Result<Self> {
         let actor = workspaces::address(&config.user)?;
         let config = Config { user: actor.clone(), ..config };
+        let folder_config = folder_config::FolderConfig::open(&db, &config);
         let store = Store::open(db, Arc::new(config))?;
         let (instance, client) = store.write(|db| {
             workspaces::introduce(db, &actor)?;
@@ -78,6 +82,7 @@ impl CrewState {
         store.bind(&actor, &instance, client.id);
         Ok(Self(Arc::new(Inner {
             store,
+            folder_config,
             actor,
             client,
             instance,

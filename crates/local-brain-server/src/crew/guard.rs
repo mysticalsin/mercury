@@ -122,6 +122,12 @@ fn fits(request: &Request) -> std::result::Result<(), Refusal> {
         return Ok(());
     }
     let headers = request.headers();
+    if *request.method() == Method::DELETE
+        && !headers.contains_key(header::CONTENT_LENGTH)
+        && !headers.contains_key(header::TRANSFER_ENCODING)
+    {
+        return Ok(());
+    }
     let limit = if request.uri().path().ends_with("/upload") { UPLOAD_LIMIT } else { REQUEST_LIMIT };
     let size = text(headers, "content-length").filter(|size| size.bytes().all(|b| b.is_ascii_digit()));
     let fits = size.and_then(|size| size.parse::<u64>().ok()).is_some_and(|size| size <= limit);

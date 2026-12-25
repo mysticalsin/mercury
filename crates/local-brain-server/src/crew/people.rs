@@ -56,7 +56,7 @@ async fn session(State(state): State<CrewState>) -> Reply {
         result.insert("local".into(), serde_json::to_value(&s.client)?);
         let capabilities = json!({
             "models": config.models(), "sites": config.sites, "anySite": config.sites.is_empty(),
-            "saveFolders": config.save_folders, "folders": config.folders.keys().collect::<Vec<_>>(),
+            "saveFolders": config.save_folders(), "folders": config.folder_names(),
             "localTools": !config.tool_urls.is_empty(),
         });
         result.insert("capabilities".into(), capabilities);

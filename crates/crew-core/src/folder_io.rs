@@ -56,8 +56,7 @@ pub fn selected(rules: &Value, path: &str) -> bool {
 /// The configured root for a label, only for the identity this process was started for.
 pub fn location(ctx: &Ctx, name: &str) -> Result<PathBuf> {
     require(ctx.actor == ctx.config.user, 403, "This folder is unavailable for your local identity.")?;
-    let root = ctx.config.folders.get(name);
-    root.cloned().ok_or_else(|| Error::new(403, "This folder isn’t enabled on this computer."))
+    ctx.config.folder(name).ok_or_else(|| Error::new(403, "This folder isn’t enabled on this computer."))
 }
 
 /// What a scan found. `changes` holds the bytes of chosen files that differ from the last pass.

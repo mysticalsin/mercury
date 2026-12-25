@@ -28,6 +28,23 @@ export async function api(path, data, nonce) {
   }
   return result
 }
+export async function apiPatch(path, data) {
+  const init = {
+    method: 'PATCH',
+    headers: {'X-Mercury':'local', 'Content-Type':'application/json'},
+    body: JSON.stringify(data),
+  }
+  if (sessionEpoch!==undefined) init.headers['X-Session-Epoch']=String(sessionEpoch)
+  if (instance) init.headers['X-Account-Instance']=instance
+  let response
+  try { response=await fetch('/api/'+path, init) }
+  catch { throw new ApiError('Offline. Check the local server and try again.') }
+  let result
+  try { result=await response.json() }
+  catch { throw new ApiError('The local app returned an unreadable response.',response.status) }
+  if (!response.ok) throw new ApiError(result.detail || result.error || 'Couldn’t finish that action.',response.status)
+  return result
+}
 export async function apiDelete(path) {
   const init = {method:'DELETE',headers:{'X-Mercury':'local'}}
   if (sessionEpoch!==undefined) init.headers['X-Session-Epoch']=String(sessionEpoch)

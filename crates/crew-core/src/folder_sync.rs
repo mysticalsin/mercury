@@ -33,7 +33,7 @@ pub struct Plan {
 /// The next folder due, oldest first.
 pub fn prepare(store: &Store, stamp: i64) -> Result<Option<Plan>> {
     let owner = store.config.user.as_str();
-    if store.config.folders.is_empty() || owner.is_empty() {
+    if !store.config.has_folders() || owner.is_empty() {
         return Ok(None);
     }
     store.read(|db| {
@@ -50,7 +50,7 @@ pub fn prepare(store: &Store, stamp: i64) -> Result<Option<Plan>> {
         for (workspace, id) in due {
             let ctx = Ctx::new(db, &workspace, owner, &store.config)?;
             let Some(folder) = ctx.load(&id)? else { continue };
-            let Some(path) = store.config.folders.get(folder.text("name")) else { continue };
+            let Some(path) = store.config.folder(folder.text("name")) else { continue };
             let mut pinned = Vec::new();
             for record in folder.get("manifest").as_object().into_iter().flat_map(Map::values) {
                 for kind in RECORDS {
@@ -59,7 +59,7 @@ pub fn prepare(store: &Store, stamp: i64) -> Result<Option<Plan>> {
                     }
                 }
             }
-            return Ok(Some(Plan { path: path.clone(), folder, pinned }));
+            return Ok(Some(Plan { path, folder, pinned }));
         }
         Ok(None)
     })
@@ -285,9 +285,6 @@ impl Monitor {
     /// Several local servers can share this database. `leading` says whether this one does the work.
     pub fn start(store: Arc<Store>, leading: impl Fn() -> bool + Send + 'static) -> Self {
         let stopped = Arc::new(AtomicBool::new(false));
-        if store.config.folders.is_empty() {
-            return Self { stopped, thread: None };
-        }
         let stop = stopped.clone();
         let run = move || {
             while !stop.load(Ordering::Relaxed) {

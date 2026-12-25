@@ -1,9 +1,11 @@
-import {s,get,all,mine,action,navigate} from './state.js'
+import {s,get,all,mine,action,navigate,afterDraw,draw,refresh} from './state.js'
+import {api,apiPatch,apiDelete} from './api.js'
+import {can,pickFolder,reveal,unavailable} from '../native.ts'
 import {summary,line} from './brain-data.js'
 import {skipped} from './folder-picker.js'
 import {ValidationError} from './validation.js'
 import {icon} from './icons.js'
-import {h,button,dialog,footer,ib,on,fire,menu,row,rev,disabled,date,clock,select,confirmAction,toast} from './ui.js'
+import {h,button,dialog,field,checked,footer,ib,on,fire,menu,row,rev,disabled,date,clock,select,confirmAction,toast} from './ui.js'
 
 const locations=()=>s.session?.capabilities?.folders||[]
 const online=plan=>locations().includes(plan.name)
@@ -16,10 +18,54 @@ export function folderStatus(){
   return plans.some(item=>state(item)==='Needs attention')?'Needs attention':
     plans.length===1?state(plans[0]):plans.length?'Connected':'Not synced'
 }
-on('folder-source',()=>{
-  if(locations().length||all('folder').length)return navigate('brain/folders')
-  return fire('folder-snapshot')
+on('folder-source',()=>navigate('brain/folders'))
+
+async function loadConfiguredFolders(redraw=true){
+  const slot=s.filters.configuredFolders=s.filters.configuredFolders||{busy:false,list:null,error:''}
+  if(slot.busy)return
+  slot.busy=true
+  try{
+    const res=await api('folders/configured')
+    slot.list=Array.isArray(res?.folders)?res.folders:[]
+    slot.error=''
+  }catch(error){
+    slot.list=slot.list||[]
+    slot.error=error?.message||''
+  }finally{
+    slot.busy=false
+    if(redraw&&s.page==='brain'&&s.id==='folders')draw()
+  }
+}
+
+afterDraw(()=>{
+  if(s.page==='brain'&&s.id==='folders'&&s.ws){
+    if(!s.filters.configuredFolders)loadConfiguredFolders(true)
+  }else{
+    delete s.filters.configuredFolders
+  }
 })
+
+function configuredSection(){
+  const slot=s.filters.configuredFolders
+  const items=slot?.list||[]
+  if(!items.length){
+    return `<div class="card stack"><p class="dialog-hint">Add a dedicated folder from this computer to sync selected files into your private Brain. Sensitive folders and your Notes vault stay excluded.</p></div>`
+  }
+  return `<h3>Enabled on this computer</h3><div class="card stack">${items.map(item=>{
+    const badges=[item.allowSave?'Saves allowed (asks first)':'Read-only',item.fromCli?'Started from CLI':'',item.exists?'':'Missing on disk'].filter(Boolean).join(' · ')
+    const connected=existing().has(item.label)
+    return `<div class="line wrap">
+      <div class="fill"><b>${h(item.label)}</b><small>${h(item.path)}</small><small>${h(badges)}</small></div>
+      <div class="flex wrap">
+        ${!connected&&item.exists?button('Choose files','folder-preview',item.label,'btn'):''}
+        ${can('reveal')&&item.exists?ib('FolderOpen','Show in Finder','folder-reveal',item.path):''}
+        ${!item.fromCli?button(item.allowSave?'Turn off saves':'Allow saves','folder-toggle-save',item.label+'|'+(item.allowSave?'0':'1'),'quiet'):''}
+        ${!item.fromCli?ib('Trash2','Remove '+item.label,'folder-config-remove',item.label):''}
+      </div>
+    </div>`
+  }).join('')}</div>`
+}
+
 export function folderList(){
   const plans=all('folder')
   const snapshots=all('source').filter(i=>i.folder&&!i.folderId)
@@ -27,13 +73,83 @@ export function folderList(){
     ${button(icon('ChevronLeft',14)+'Sources','go','brain/sources','quiet')}
     ${summary('Folders on this computer','Selected files sync into your private Brain while the local app is running.')}
     <div class="flex wrap">
+    ${button(icon('FolderPlus',15)+'Add folder from this computer','folder-config-add','','btn')}
     ${available().length?button(icon('Plus',15)+'Connect folder','folder-connect','','btn'):''}
     ${button('Import a snapshot','folder-snapshot','','quiet')}</div>
+    ${configuredSection()}
+    ${plans.length?'<h3>Connected to this workspace</h3>':''}
     ${plans.map(plan=>line('Folder',plan.name,Object.keys(plan.manifest).length+' files · '+time(plan.checked),'go','brain/folder/'+plan.id,`<small>${h(state(plan))}</small>`)).join('')}
-    ${plans.length?'':'<p class="upkeep-empty">No folders connected.</p>'}
+    ${plans.length?'':'<p class="upkeep-empty">No folders synced to this workspace yet.</p>'}
     ${snapshots.length?'<h3>Saved copies</h3>'+snapshots.map(src=>line('FileText',src.title,src.folder,'source',src.id)).join(''):''}
     </div>`
 }
+
+on('folder-reveal',path=>{
+  if(path)void reveal(path)
+})
+
+on('folder-config-add',()=>{
+  const browse=can('pickFolder')?`<div class="flex"><button type="button" class="quiet" data-pick-folder>${icon('FolderOpen',14)} Choose folder…</button></div>`:''
+  const form=dialog('Add a folder from this computer',`
+    <p class="dialog-hint">Choose a dedicated folder on this computer. Settings stay local to this machine and never sync inside your Notes vault.</p>
+    ${browse}
+    ${field('path','Folder path','','placeholder="/Users/you/Documents/Board" required autofocus')}
+    ${field('label','Display label','','placeholder="Board" maxlength="63" required')}
+    <label class="toggle-line"><input type="checkbox" name="allowSave" ${checked(false)}> Allow agents to propose saving new files here (asks for approval every time)</label>
+    ${footer('Add folder')}`,{
+    width:540,
+    submit:async values=>{
+      const added=await api('folders/configured',{
+        label:String(values.label||'').trim(),
+        path:String(values.path||'').trim(),
+        allowSave:Boolean(values.allowSave),
+      })
+      await refresh(true)
+      delete s.filters.configuredFolders
+      await loadConfiguredFolders(true)
+      toast('Added '+added.folder.label)
+    },
+  })
+  const picker=form.querySelector('[data-pick-folder]')
+  if(picker){
+    picker.onclick=async()=>{
+      const picked=await pickFolder('Choose a folder for Mercury')
+      if(!picked||picked===unavailable)return
+      form.elements.path.value=picked
+      if(!form.elements.label.value.trim()){
+        const base=picked.replace(/[\\/]+$/,'').split(/[\\/]/).pop()||''
+        form.elements.label.value=base.replace(/[^\w .()-]+/g,' ').trim().slice(0,63)
+      }
+    }
+  }
+})
+
+on('folder-toggle-save',async value=>{
+  const [label,flag]=value.split('|')
+  const allowSave=flag==='1'
+  await apiPatch('folders/configured/'+encodeURIComponent(label),{allowSave})
+  await refresh(true)
+  delete s.filters.configuredFolders
+  await loadConfiguredFolders(true)
+  toast(allowSave?'Reviewed file saves enabled for '+label:'Reviewed file saves turned off for '+label)
+})
+
+on('folder-config-remove',label=>{
+  confirmAction(
+    'Remove '+label+' from this computer?',
+    'Mercury stops syncing new changes from this folder. Original files on disk and existing Brain copies are not deleted.',
+    'Remove folder',
+    async()=>{
+      await apiDelete('folders/configured/'+encodeURIComponent(label))
+      await refresh(true)
+      delete s.filters.configuredFolders
+      await loadConfiguredFolders(true)
+      toast('Removed '+label)
+    },
+    true,
+  )
+})
+
 on('folder-connect',()=>{
   const locations=available()
   dialog('Connect a folder',`<p class="dialog-hint">Choose a directory enabled for this local session. Review the files before connecting. Checked folders include future additions. Originals are never changed by syncing.</p>
