@@ -41,3 +41,4 @@ At Render: the page of the service, **Shell**. At Fly: `fly ssh console --app NA
 - `local-brain admin disable EMAIL --data /data` switches somebody off, and `enable` on again.
 - `local-brain admin sign-out-all --data /data` signs out every device.
 - `local-brain backup now --data /data`, and `list` or `verify` in place of `now`.
+- To restore a backup, see "The server is gone" and "Restore with a command" in `what-to-do.md`.

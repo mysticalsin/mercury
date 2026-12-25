@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 // The guide for a server names buttons and pages. Each has to be there under exactly that name.
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 const read = (files: Record<string, unknown>) => Object.entries(files as Record<string, string>);
 const pages = read(import.meta.glob("../../../../docs/hosting/*.md", { query: "?raw", import: "default", eager: true }));
@@ -33,4 +33,38 @@ it("names only pages of the settings that exist", () => {
   const after = pages.flatMap(([, text]) => [...text.matchAll(/(?<!\*)Settings, ([A-Z][^\n]{0,24})/g)].map((found) => found[1]));
   expect(after.length).toBeGreaterThan(15);
   expect(after.filter((words) => !names.some((name) => words.startsWith(name)))).toEqual([]);
+});
+
+// The sentences of the server too, read as files: the build does not serve them.
+type Files = {
+  readFileSync(path: string, encoding: "utf8"): string;
+  readdirSync(path: string, options: { recursive: true; encoding: "utf8" }): string[];
+};
+const { readFileSync, readdirSync } = await vi.importActual<Files>("node:fs");
+const rust = (crate: string): string[] => {
+  const folder = decodeURIComponent(new URL("../../../../crates/" + crate + "/src/", import.meta.url).pathname);
+  return readdirSync(folder, { recursive: true, encoding: "utf8" })
+    .filter((name) => name.endsWith(".rs"))
+    .map((name) => readFileSync(folder + name, "utf8"));
+};
+const react = read(import.meta.glob("../mercury/**/*.tsx", { query: "?raw", import: "default", eager: true }));
+const said = [...[...shell, ...react].map(([, text]) => text), ...rust("local-brain-server"), ...rust("crew-core")].join("\n").replaceAll("recovery key", "backup key");
+
+it("quotes only sentences that are really shown", () => {
+  const quoted = pages.flatMap(([file, text]) =>
+    [...text.matchAll(/"([A-Z][^"\n]{12,})"/g)]
+      .map((found) => found[1])
+      .filter((words) => /[.:?]$/.test(words) || words.startsWith("Open this link"))
+      .map((words) => [file.split("/").at(-1), words]),
+  );
+  expect(quoted.length).toBeGreaterThan(2);
+  // The question names the model when there is only one.
+  const known = (words: string) => said.includes(words) || (words.startsWith("Give your agents") && said.includes("Give your agents "));
+  expect(quoted.filter(([, words]) => !known(words!))).toEqual([]);
+});
+
+it("sends the owner to Connected agents for the keys of AI tools", () => {
+  const trouble = pages.find(([file]) => file.endsWith("what-to-do.md"))![1];
+  expect(trouble).toMatch(/Settings, Connected agents,[^\n]*Manage AI tools/);
+  expect(trouble).not.toMatch(/Settings, Connections/);
 });

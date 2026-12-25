@@ -363,3 +363,18 @@ fn a_schedule_stops_when_its_owner_may_no_longer_see_what_it_watches() {
     assert!(!item.has("enabled"), "{}", item.text("reason"));
     assert!(item.text("reason").contains("you can no longer open"), "{}", item.text("reason"));
 }
+
+#[test]
+fn after_a_restore_no_schedule_starts_until_the_owner_starts_them() {
+    let c = Crew::new();
+    let item = schedule(&c, json!({}));
+    let next = item.int("next");
+    let rest = "INSERT INTO server_settings VALUES('resting','1')";
+    c.store.write(|db| Ok(db.execute_batch(rest)?)).unwrap();
+    c.worker.tick(next + HOUR).unwrap();
+    assert_eq!(c.items("job").len(), 0, "a schedule started on a server that rests");
+    c.store.write(crew_core::keep::server::start_schedules).unwrap();
+    // The worker looks at most once a second, by its own clock, so this is a later time again.
+    due(&c, &item.id, Some(next + 2 * HOUR));
+    assert_eq!(c.items("job").len(), 1);
+}

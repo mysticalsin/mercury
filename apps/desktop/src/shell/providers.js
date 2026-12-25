@@ -6,7 +6,7 @@ import {modelOffer} from './model-offer.js'
 import {$,h,button,on,dialog,footer,toast,guard,confirmAction} from './ui.js'
 import {icon} from './icons.js'
 import {block,setting,open,muted} from './settings-ui.js'
-import {here,offered,runsTheCompany} from '../place.ts'
+import {here,offered,onServer,runsTheCompany} from '../place.ts'
 import {companyLimits} from './server-limits.js'
 
 // What the server last said. Asked once per visit to the workspace, and again after a change or
@@ -140,7 +140,7 @@ on('add-key',value=>{
   const row=setup.keys.find(k=>k.kind===kind)
   const title=custom?'Another server':(id?'Replace the ':'Add your ')+row.name+' key'
   const form=dialog(title,`<p class="dialog-hint">${custom?'The key is sent only to the address below.':
-      'Mercury checks the key by asking '+h(row.name)+' for its list of models. It is kept in your keychain and sent only to '+h(row.address)+'.'}</p>
+      'Mercury checks the key by asking '+h(row.name)+' for its list of models. It is kept '+(onServer()?'sealed on this server':'in your keychain')+' and sent only to '+h(row.address)+'.'}</p>
     ${custom?`<label class="field">Address<input name="address" value="${h(known?.endpoint||'')}" spellcheck="false" autofocus></label>
       <label class="field">Name<input name="name" value="${h(known?.name||'')}" maxlength="40" placeholder="Another server"></label>`:''}
     <label class="field">${custom?'API key, if it needs one':'API key'}<input name="key" type="password" autocomplete="off" placeholder="${known?.hasKey?KEPT:''}" ${custom?'':'autofocus'}></label>

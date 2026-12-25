@@ -327,3 +327,22 @@ fn an_outside_agent_removed_since_the_backup_does_not_come_back_into_its_room() 
     let guests = "SELECT json_extract(data,'$.guests') FROM entries WHERE kind='room'";
     assert_eq!(column(&open(data), guests), [r#"[{"id":"kept","name":"Kept"}]"#]);
 }
+
+#[test]
+fn the_key_that_opened_the_file_opens_the_backups_made_after_the_restore() {
+    let dir = filled();
+    let data = dir.path();
+    server::make(data, FIRST, NOW).unwrap();
+    let (file, key) = file_of(data);
+    let other = tempfile::tempdir().unwrap();
+    let new = other.path();
+    server::prepare(new, FIRST, &file, &key, NOW + DAY).unwrap();
+    assert!(server::apply(new).unwrap());
+    assert!(open(new).read(server::resting).unwrap(), "nothing starts by itself after a restore");
+    server::make(new, FIRST, NOW + 2 * DAY).unwrap();
+    let newest = server::newest(new).unwrap().unwrap();
+    server::check_copy(&server::file_of(new, &newest.name).unwrap(), &key).unwrap();
+    assert!(server::show_key(new, FIRST, false, NOW + 2 * DAY).is_err(), "the owner has that key already");
+    let why = server::check_copy(&file, "0000-0000-0000-0000-0000-0000-0000-0000").unwrap_err().message;
+    assert_eq!(why, "That backup key does not open this backup.");
+}

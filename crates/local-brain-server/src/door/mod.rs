@@ -534,8 +534,10 @@ async fn serve(
     let port = listener.local_addr()?.port();
     println!("{}", json!({"address": address, "link": link}));
     // On a real server the log is the only place where whoever runs it can read the link.
-    if let Some(link) = link.filter(|_| door.inner.secure) {
-        tracing::info!("Open this link within one hour to become the owner of this server: {link}");
+    // In words too, on lines of their own. Whoever started the server may have stopped listening.
+    if let Some(link) = link {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), "Open this link within one hour to become the owner of this server:\n{link}");
     }
     let (app, hang_up, again) = (door.router(), door.hang_up(), door.again());
     let (gone, asked) = (parent.clone(), again.clone());

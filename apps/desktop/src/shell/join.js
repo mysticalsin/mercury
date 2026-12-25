@@ -69,7 +69,9 @@ function restored({counts,deleted,missing=[],olderPasswords}){
   show(`<h1>Your backup is back</h1>
     <ul>${n(counts.people,'person','people')}${n(counts.notes,'note','notes')}${n(counts.chats,'chat','chats')}${n(counts.files,'file','files')}</ul>
     ${deleted?'<p>What was deleted after this backup was made stays deleted.</p>':''}
-    <p>Public pages and web addresses for schedules do not come back. Publish or make them again if you need them.</p>
+    <p>The backup key you used is the backup key of this server.</p>
+    <p>Schedules rest until the owner presses “Start the schedules” under This server.</p>
+    <p>Public pages and web addresses for schedules do not come back. Make them again, and also keys for AI tools, invite links and codes.</p>
     ${missing.length?`<p>Not brought back:</p><ul>${missing.map(line=>`<li>${h(line)}</li>`).join('')}</ul>`:''}
     <p>${olderPasswords?'The server is starting again. Sign in with your password as it was on the day of the backup. A password changed or taken back since then works again, so change it under Settings, Devices, or send that person a new link from This server.'
       :'The server is starting again. Sign in with your own password.'}</p>

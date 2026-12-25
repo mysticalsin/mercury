@@ -169,7 +169,7 @@ fn a_wrong_key_and_a_cut_off_file_are_refused_and_change_nothing() {
     server::make(data, FIRST, NOW).unwrap();
     let (file, key) = file_of(data);
     let wrong = "0000-0000-0000-0000-0000-0000-0000-0000";
-    assert_eq!(refusal(server::prepare(data, FIRST, &file, wrong, NOW)), "That recovery key does not open this backup.");
+    assert_eq!(refusal(server::prepare(data, FIRST, &file, wrong, NOW)), "That backup key does not open this backup.");
     let whole = fs::read(&file).unwrap();
     let cut = data.join("cut.mercurybackup");
     fs::write(&cut, &whole[..whole.len() - 7]).unwrap();

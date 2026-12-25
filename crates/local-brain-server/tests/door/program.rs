@@ -75,18 +75,30 @@ fn it_prints_one_line_and_ends_with_its_parent() {
     assert!(again.wait().unwrap().success());
 }
 
-/// Whoever rents a server reads the link in the log page of the host, which shows colours as odd signs.
+/// Whoever rents a server reads the link in the log page of the host: the sentence of the guide and
+/// the link, each on a line of its own and in plain words.
 #[test]
 fn the_owners_link_stands_in_the_log_as_plain_words() {
     let dir = tempfile::tempdir().unwrap();
-    let at = ["--public-url", "https://mercury.example.com", "--visitor-header", "x-visitor"];
-    let (mut child, said) = started(dir.path(), &at, Stdio::piped());
-    let mut line = String::new();
-    BufReader::new(child.stderr.take().unwrap()).read_line(&mut line).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_local-brain"))
+        .args(["server", "--data"])
+        .arg(dir.path())
+        .args(["--public-url", "https://mercury.example.com", "--visitor-header", "x-visitor"])
+        .args(["--port", "0", "--with-parent"])
+        .env("MERCURY_SECRET_KEY", SECRET)
+        .env("MERCURY_STATE_DIR", dir.path().join("own-state"))
+        .env("MERCURY_OLLAMA_MODELS", "")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines().map(Result::unwrap);
+    let said: Value = serde_json::from_str(&lines.next().unwrap()).unwrap();
+    let sentence = lines.next().unwrap();
+    assert_eq!(sentence, "Open this link within one hour to become the owner of this server:");
+    assert_eq!(lines.next().unwrap(), said["link"].as_str().unwrap());
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
-    assert!(line.contains("become the owner of this server: ") && !line.contains('\u{1b}'), "{line:?}");
-    assert!(line.trim_end().ends_with(said["link"].as_str().unwrap()), "{line:?}");
 }
 
 #[test]
