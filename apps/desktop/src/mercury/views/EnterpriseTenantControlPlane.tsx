@@ -125,10 +125,13 @@ export function EnterpriseTenantControlPlane({
     setQuotas(posture.quotas ?? DEFAULT_QUOTAS);
     setTokenActor(posture.actor);
     setNewOwner(posture.actor);
+  }, [posture.tenant.id, posture.tenant.updated, posture.actor]);
+
+  useEffect(() => {
     setSnapshot(null);
     setMintedSecret(null);
     setLastRotation(null);
-  }, [posture.tenant.id, posture.tenant.updated, posture.actor]);
+  }, [posture.tenant.id]);
 
   const loadUsage = async (targetTenantId = tid) => {
     setUsageLoading(true);
