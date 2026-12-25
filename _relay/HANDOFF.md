@@ -1,6 +1,6 @@
 # HANDOFF: Mercury
 
-**From:** Claude Code (Opus, lead of a swarm of Sonnet builders) · **When:** 24 Dec 2026, 15:13 Toronto · **Shift 10**
+**From:** Claude Code (Opus, lead of a swarm of Sonnet builders) · **When:** 25 Dec 2026, 01:55 Toronto · **Shift 11**
 
 ## Goal
 
@@ -8,49 +8,59 @@ Every ticket of `_relay/plans/brain-and-backend/README.md` that does not wait fo
 
 ## Where the code is
 
-- Repository: GitHub `mysticalsin/mercury`, private. **Push only there, never to Azure** (a push lock refuses anything else: `scripts/pre-push`).
-- `tony/join-all` = the newest joined state. 55 of 65 tickets are joined. Left: S13 and R4 (proof tickets, under way) and eight that wait for the owner's decisions (M8, M11, M12, S14, S15, R1, R2, R3).
+- Repository: GitHub `mysticalsin/mercury`, private. **Push only there, never to Azure** (`scripts/pre-push` refuses anything else).
+- `tony/join-all` = `9cdf3873`: all 22 repair packages, **completely checked**.
+- `tony/join-next` = newer: the repairs of three reviewers, passwords in one's own notes, the second round of the hosting guide, what rests after a restore, evidence. **Its interface tests for the changed pages passed; the complete check has not run yet.**
+- 55 of 65 tickets joined. S13 and R4 (proof) are nearly done. Eight wait for the owner: M8, M11, M12, S14, S15, R1, R2, R3.
 - `main` is merged by the owner only.
 
 ## Proven, with output
 
-- Complete check of `c21c08c`: `binaries 47, failed 0; 2685 passed, 0 failed, 22 ignored`; interface types, tests and build exit 0; Clippy for the workspace and for the Mac shell exit 0.
-- 25 people at work on one server: 4 % of one core, 173 MB at most, a whole workspace in 8 ms; 67,200,000 random rounds of notes in step without lost words (`_relay/evidence/RESULTS.md`).
-- Security review of the server: finished, 17 areas, two agents each. Use by hand: 15 areas, 334 rows tried, 211 faults.
-- The installed `/Applications/Mercury.app` is the older build of `aaef4ad`; everything newer is not in it.
+- `9cdf3873`: interface `Tests 951 passed (951)`; Rust `60 programs, 2957 passed, 0 failed, 22 ignored`; Mac shell 72, 2, 3; Clippy without a warning.
+- Security review: 102 findings, 102 closed (`_relay/evidence/SECURITY-REVIEW.md`). Use by hand: 211 faults, 4 open (`_relay/evidence/USED.md`).
+- The hosting guide followed twice by people who had nothing else; a restore worked on the page and by command (`_relay/evidence/RESULTS.md`).
+- 25 people on one server: 4 % of one core, 173 MB at most.
+- Installed `/Applications/Mercury.app` is still the old build of `aaef4ad`.
 
 ## Running
 
-Repair lanes, one worktree each. **Which lane does what, what was decided and what waits for what: `_relay/plans/open-repairs/README.md`.** Work of a lane that is not committed yet lies in its worktree under `target/swarm/`.
+- The ten-hour day of two people on one server, on the owner's Mac, until about 04:11 Toronto: after 7.1 h "282 things confirmed, 0 faults". Two notes for its result: the Mac slept with a closed lid from 21:33 to 23:12, and its charger gives 8 W, so it may sleep again when the battery is empty.
 
 ## Next steps
 
-1. Join each lane when its second agent is done: merge `tony/<lane>` into `tony/join-all`, then `python3 -I _relay/tools/one-program.py`, the touched tests, Clippy for the workspace **and** `apps/desktop/src-tauri`, the interface with its real build.
-2. Start the waiting lanes from the newest `tony/join-all` in the order of that table.
-3. When all are joined: use the joined program again by hand (every fault of `open-repairs/use/`), and let somebody with nothing but `docs/hosting/` do the first hour and a restore.
-4. Run the random test of notes in step again (`in_step_random`, release mode) after s-trust and s-step.
-5. American spelling in everything a person reads ("organisation", "colour", "Licences", "summarise").
-6. Complete check, Mac build, install, pull request. The owner merges.
+1. Complete check of `tony/join-next` (needs a real charger and 18 GB of free disk):
+   - `cargo build --offline -p local-brain-server --bin local-brain` first (tests start it), then `cargo clippy --offline --workspace --all-targets -- -D warnings` and `cargo test --offline --workspace --no-fail-fast`
+   - the same Clippy and test commands in `apps/desktop/src-tauri` (a workspace of its own)
+   - in `apps/desktop`: `npx tsc --noEmit`, `npx vitest run`, `npx vite build`
+   New in it and never run in Rust: `server_restore_check`, `later_work`, `money::mail_send`, `admin`, `door notes::`.
+2. Green: `tony/join-all` and `tony/join-two` to that commit, push to `mysticalsin/mercury`.
+3. Look at every page once with `_relay/tools/look.mjs` (its new check finds a part that lies over the next one), also with the largest text on a phone.
+4. `in_step_random` for some hours in release mode; all Rust tests once with `TZ=Pacific/Kiritimati` and once with `TZ=Pacific/Pago_Pago`.
+5. Mac app: `apps/desktop`, `tauri build --bundles app`; try it with `scripts/mac-try.sh <empty folder>`; install only when `/Applications/Mercury.app` is not open; keep the old one.
+6. Pull request to `main`. The owner merges.
+7. After that: `_relay/plans/open-repairs/README.md`, from the top.
+
+## Decided
+
+- A password written in one's own note stays when it is saved; it is blanked in all that leaves (agents, models, AI tools, exports, the company). Keys of a known form are still not kept.
+- After a restore nothing starts by itself until the owner presses "Start the schedules": schedules, automations, waiting work, website checks, copies of accounts, mail.
 
 ## Rules that tests enforce
 
 - Never `config.user` in `crew-core/src` or `local-brain-server/src`; ask `at_desk`, `desk_person`, `notes_of`, `run_vault`.
-- Every address of the server has one line in `crates/local-brain-server/src/door/rules.rs`.
-- In the interface `src/place.ts` alone knows whether this is a server.
-- New test files need `mod name;` in `tests/all.rs`.
+- Every address of the server has one line in `crates/local-brain-server/src/door/rules.rs`; `src/place.ts` alone knows whether this is a server; new test files need `mod name;` in `tests/all.rs`.
 - A test program or `local-brain` started directly from a build folder needs `MERCURY_KEYCHAIN=off MERCURY_STATE_DIR=<folder> HOVER_DATA_DIR=<folder>`, or it touches the real Keychain and settings.
 
 ## Waits for the owner
 
-- Where the first real server lives, which model it uses and its monthly limit (D1, D2).
+- D1 (where the first real server lives) and D2 (its model, who pays, the monthly limit).
 - A yes to download `rusqlite` 0.39.0 with its SQLite (about 5.3 MB, crates.io): the bundled SQLite 3.50.2 has the published WAL-reset fault, repaired in 3.51.3.
-- GitHub's own checks cannot start: "an Actions budget is preventing further use".
-- The container image was never built: that needs a yes to download its base images, or GitHub's checks.
-- An Apple certificate, so that macOS stops asking for the Keychain after each update.
+- GitHub's Actions budget; a yes to download container base images (the image was never built); an Apple certificate.
+- The other questions stand in the plan and in `open-repairs/README.md`.
 
 ## Executed side effects, never repeat blindly
 
-- Pushed branches: `tony/join-all`, `tony/join-two`, `tony/join-server`, `tony/integration` and the lane branches named in the plan.
+- Pushed branches: `tony/join-all`, `tony/join-next`, `tony/join-two`, `tony/join-server`, `tony/integration` and the lane branches named in the plan.
 - `/Applications/Mercury.app` replaced four times; the older apps are kept in the lead's temporary folder.
-- About 6,600 test entries named `dev.rain.mercury` were left in the owner's login Keychain by the lead's repeat scripts; the owner was asked whether to remove them and has not answered.
+- About 6,600 test entries named `dev.rain.mercury` lie in the owner's login Keychain (lead's repeat scripts, 24 Dec); the owner was asked whether to remove them and has not answered.
 - Nothing was deployed, no account was made, nothing was merged into `main`.
