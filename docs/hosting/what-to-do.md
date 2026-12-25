@@ -14,6 +14,8 @@ The owner opens Settings, This server, and presses **New link** next to your nam
 
 Open Settings, Devices, and press **Sign out** next to it. If you are not sure which one it is, press **Change password**: that signs out every other device.
 
+The owner can end everything at once: Settings, This server, **Sign out everywhere** next to their own name. Every other device and every key for AI tools ends; the window you use and your password stay.
+
 Did an AI tool on it, such as Claude Code, have a key for Mercury? Remove that key too: Settings, Connections, next to "Manage AI tools".
 
 ## Somebody leaves the company

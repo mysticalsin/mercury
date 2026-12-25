@@ -27,7 +27,7 @@ const state=p=>[p.address,p.owner?'Owner':'',p.disabled?'Switched off':!p.joined
   p.sessions===1?'Signed in on 1 device':p.sessions?'Signed in on '+p.sessions+' devices':'Not signed in',
   wrongSummary(p.wrong)].filter(Boolean).join(' · ')
 function controls(p){
-  if(p.owner)return muted('You')
+  if(p.owner)return `<div class="flex wrap">${muted('You')}${button('Sign out everywhere','own-out',p.address,'quiet',`aria-label="Sign out everywhere else"`)}</div>`
   const who=h(p.address)
   if(p.disabled)return button('Switch on','person-on',p.address,'quiet',`aria-label="Switch on ${who}"`)
   return `<div class="flex wrap">${button('New link','new-link',p.address,'quiet',`aria-label="New link for ${who}"`)}
@@ -50,5 +50,7 @@ on('check-people',()=>load())
 on('person-on',address=>change('on',address,'Switched on'))
 on('person-out',address=>confirmAction('Sign out '+address+'?','Every device of theirs loses access. They can sign in again with their password.','Sign out',
   ()=>change('sign-out',address,'Signed out')))
+on('own-out',address=>confirmAction('Sign out your other devices?','Every other device of yours is signed out and all your keys for AI tools end, and so do links and codes made for you. This window stays signed in and your password stays the same.','Sign out',
+  ()=>change('sign-out',address,'Your other devices are signed out')))
 on('person-off',address=>confirmAction('Switch off '+address+'?','They are signed out, their runs and schedules stop and their connected apps are disconnected. Their private chats, agents and other items in workspaces are deleted after 30 days, unless you switch them on again first. The notes, meetings and tasks in their own folder stay on the server.','Switch off',
   ()=>change('off',address,'Switched off'),true))

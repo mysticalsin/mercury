@@ -19,6 +19,10 @@ const MOST_BYTES: u64 = 2 * 1024 * 1024;
 /// decides how often and how much it replaces, and could push the person's own text out.
 const SPARED_DAYS: i64 = 30;
 const REPLACED: &str = "from: another computer\n";
+/// Such a form that was written on this computer. The newest of these is never removed to make room.
+const OWN: &str = "words: this computer\n";
+/// In a note's folder of versions: a mark of each text that arrived from another computer.
+const ARRIVED: &str = "arrived";
 
 type Result<T> = std::result::Result<T, FormatError>;
 
@@ -30,6 +34,15 @@ pub struct NoteVersion {
     pub title: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub body: String,
+}
+
+/// Words as they arrived in the file `path`: the same words under another name say nothing of this one.
+fn mark(path: &str, note: &NoteItem) -> String {
+    version_of(format!("{}\n{}\n{}", crate::places::key(path), note.title, note.body.trim_end()).as_bytes())
+}
+
+fn head_says(path: &PathBuf, line: &str) -> bool {
+    fs::read_to_string(path).is_ok_and(|text| text.split("\n---\n").next().is_some_and(|head| format!("{head}\n").contains(line)))
 }
 
 fn gone() -> FormatError {
@@ -119,8 +132,53 @@ impl WorkspaceVault {
     }
 
     /// [`Self::keep_version`] for text that another computer's replaces.
-    pub(crate) fn keep_replaced(&self, found: &[u8], next: &NoteItem) -> Result<bool> {
-        self.keep_form(found, next, REPLACED)
+    pub(crate) fn keep_replaced(&self, path: &str, found: &[u8], next: &NoteItem) -> Result<bool> {
+        let Ok(raw) = std::str::from_utf8(found) else { return Ok(false) };
+        let (marks, before) = self.arrival(path, raw);
+        // What arrived may have given the note another id, so both are asked.
+        let came = |file: PathBuf| fs::read_to_string(file).is_ok_and(|marks| marks.lines().any(|line| line == before));
+        let own = if came(marks) || came(self.versions_dir(&next.id).join(ARRIVED)) { "" } else { OWN };
+        self.keep_form(found, next, &format!("{REPLACED}{own}"))
+    }
+
+    /// Notes that the text of the file `path` came from another computer. `was` is what the file
+    /// said before: words that did not change are not made another computer's by arriving again.
+    pub(crate) fn note_arrived(&self, path: &str, was: Option<&str>, raw: &str) {
+        let (file, new) = self.arrival(path, raw);
+        if parse_note(path, "", raw, Default::default).locked || was.is_some_and(|was| self.arrival(path, was).1 == new) {
+            return;
+        }
+        let mut marks = fs::read_to_string(&file).unwrap_or_default();
+        if !marks.lines().any(|line| line == new) {
+            marks.push_str(&new);
+            marks.push('\n');
+            let _ = atomic_write(&file, marks.as_bytes());
+        }
+    }
+
+    /// The same words are in the file `to` now: those written here stay so under that name.
+    pub(crate) fn note_moved(&self, from: &str, to: &str, raw: &str) {
+        let (marks, was) = self.arrival(from, raw);
+        if fs::read_to_string(marks).is_ok_and(|marks| marks.lines().any(|line| line == was)) {
+            return;
+        }
+        let (file, now) = self.arrival(to, raw);
+        if let Ok(marks) = fs::read_to_string(&file) {
+            let left: String = marks.lines().filter(|line| *line != now).map(|line| format!("{line}\n")).collect();
+            let _ = atomic_write(&file, left.as_bytes());
+        }
+    }
+
+    /// Where the marks of what arrived in the file `path` are, and the mark of the text `raw` there.
+    fn arrival(&self, path: &str, raw: &str) -> (PathBuf, String) {
+        // The id the whole file name gives, when the note says none.
+        let stem = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let id = parse_note(path, &stem, raw, Default::default).id;
+        (self.versions_dir(&id).join(ARRIVED), mark(path, &parse_note(path, "", raw, Default::default)))
+    }
+
+    fn holds_own_words(&self, note: &str) -> bool {
+        self.version_ids(note).iter().any(|id| head_says(&self.versions_dir(note).join(format!("{id}.md")), OWN))
     }
 
     fn keep_form(&self, found: &[u8], next: &NoteItem, from: &str) -> Result<bool> {
@@ -137,11 +195,14 @@ impl WorkspaceVault {
         while taken(&dir.join(format!("{stamp}.md"))) {
             stamp += 1;
         }
+        // What looks like a secret is blanked in the person's own earlier forms. Text that another
+        // computer's replaced may be nowhere else, so it is kept whole.
+        let body = if from.is_empty() { scrub_secrets(&before.body).redacted_text } else { before.body.clone() };
         let text = format!(
             "---\ntitle: {}\nsaved: {}\n{from}---\n\n{}\n",
             serde_json::Value::String(title.clone()),
             serde_json::Value::String(now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
-            scrub_secrets(&before.body).redacted_text.trim_end(),
+            body.trim_end(),
         );
         atomic_create(&dir.join(format!("{stamp}.md")), text.as_bytes())?;
         self.prune_versions(&next.id);
@@ -153,11 +214,11 @@ impl WorkspaceVault {
         let dir = self.versions_dir(note);
         let (mut bytes, mut full) = (0, false);
         let since = (chrono::Utc::now() - chrono::Duration::days(SPARED_DAYS)).format("%Y%m%d%H%M%S%6f").to_string();
-        let spared = |id: &str, path: &PathBuf| {
-            let replaced = || fs::read_to_string(path).is_ok_and(|text| text.split("\n---\n").next().is_some_and(|head| format!("{head}\n").contains(REPLACED)));
-            *id >= *since.as_str() && replaced()
-        };
-        for (place, id) in self.version_ids(note).iter().enumerate() {
+        let ids = self.version_ids(note);
+        // The last words written here, whatever has arrived since.
+        let own = ids.iter().find(|id| head_says(&dir.join(format!("{id}.md")), OWN));
+        let spared = |id: &String, path: &PathBuf| Some(id) == own || *id >= since && head_says(path, REPLACED);
+        for (place, id) in ids.iter().enumerate() {
             let path = dir.join(format!("{id}.md"));
             // One in the cloud takes no room here and is not removed there.
             if away(&path) {
@@ -189,7 +250,9 @@ impl WorkspaceVault {
                 let same = |rest: &str| rest.is_empty() || rest.len() == 7 && rest.starts_with('-');
                 notes.iter().any(|n| !n.locked && n.id.strip_prefix(id).is_some_and(same))
             };
-            for note in notes.iter().filter(|n| n.locked && !open(&n.id)) {
+            // A file that only says it is locked takes no text that was written here: a lock made
+            // or agreed to here removes the history itself.
+            for note in notes.iter().filter(|n| n.locked && !open(&n.id) && !self.holds_own_words(&n.id)) {
                 let _ = self.drop_versions(&note.id);
             }
         }

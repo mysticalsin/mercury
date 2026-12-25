@@ -48,7 +48,7 @@ Every call that changes something also needs `X-Mercury: local` and, from a brow
 | `POST /api/door/device-code` | signed in, fresh | `{}` | `{"code","until"}` |
 | `POST /api/door/people/link` | the owner of the server; fresh. Whoever holds a link can sign in as that person, so no admin of a workspace makes one | `{"address","workspace"}` | `{"link","until"}` |
 | `GET /api/door/people` | owner | | `[{"address","name","owner","joined","disabled","sessions"}]` |
-| `POST /api/door/people/{off,on,sign-out}` | owner, fresh | `{"address"}` | `{}` |
+| `POST /api/door/people/{off,on,sign-out}` | owner, fresh | `{"address"}` | `{}`. `sign-out` for the owner's own address ends every other session, unused link and key, and keeps this session and the password |
 
 Times are milliseconds since 1970, as everywhere in Mercury.
 

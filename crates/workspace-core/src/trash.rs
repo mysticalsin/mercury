@@ -548,6 +548,36 @@ impl WorkspaceVault {
         atomic_through(&safe_join(self.root(), &swap.temp)?, &folder.join("item.json"), &text, false)
     }
 
+    /// Removes for good what the trash holds of a note that is locked now, in the open: earlier
+    /// forms of its file and the open files that were attached to it. `ids` are what the note is
+    /// or was known by, `path` is where its file was. The caller holds the lock or is alone here.
+    pub(crate) fn drop_open_copies(&self, ids: &[&str], path: &str) {
+        let folder_of = |path: &str| places::key(path.rsplit_once('/').map_or("", |p| p.0));
+        let own: Vec<String> = ids.iter().map(|id| places::key(&format!("Attachments/{}/", safe_filename(id, "note")))).collect();
+        for item in self.list_trash() {
+            if item.kind == "away" || item.problem.is_some() {
+                continue;
+            }
+            // The first file says whose an item is: a note takes its attachments with it.
+            let dir = self.root().join(TRASH).join(&item.id);
+            let (Some(rel), Ok(content)) = (item.files.first(), fs::read(dir.join("0"))) else { continue };
+            let open = if own.iter().any(|one| places::key(rel).starts_with(one.as_str())) {
+                !is_sealed(&content) && !rel.ends_with(".locked")
+            } else if let (Ok(text), true) = (std::str::from_utf8(&content), rel.to_ascii_lowercase().ends_with(".md")) {
+                let stem = Path::new(rel).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let note = crate::vault::parse_note(rel, &stem, text, Default::default);
+                let id = crate::lock::lock_id(&note);
+                // An id made from the name says which note this is only in the same folder.
+                !note.locked && ids.contains(&id) && (id != crate::slugify(&stem) || folder_of(rel) == folder_of(path))
+            } else {
+                false
+            };
+            if open {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+    }
+
     /// Deletes one item for good.
     pub fn purge(&self, id: &str) -> Result<()> {
         let _lock = self.lock()?;

@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::json;
 use workspace_core::WorkspaceVault;
 use workspace_core::sync::folder::{Folder, MOST_BYTES, MOST_PATH, TOO_LONG, can_be_chosen, carried, folders};
-use workspace_core::sync::{Cut, Side};
+use workspace_core::sync::{Cut, Done, Side};
 
 use crate::AppState;
 use crate::reply::{Answer, Fault, Reply};
@@ -24,6 +24,7 @@ pub(crate) fn router(app: AppState) -> Router {
         .route("/api/step/list", get(list))
         .route("/api/step/file", get(read).put(write).layer(DefaultBodyLimit::max(MOST_BYTES as usize)))
         .route("/api/step/trash", post(trash))
+        .route("/api/step/rename", post(rename))
         .route("/api/step/locked", post(locked))
         .route("/api/step/folder", post(make))
         .route("/api/step/settle", post(settle))
@@ -53,6 +54,9 @@ struct Of {
     /// The id an open note had, and the id of the locked note that took its place.
     note: Option<String>,
     locked: Option<String>,
+    /// The name a file has been renamed to: to move a file there, and to say where its words are.
+    to: Option<String>,
+    moved_to: Option<String>,
 }
 
 async fn list_folders(State(app): App) -> Answer {
@@ -81,7 +85,17 @@ async fn write(State(app): App, Query(of): Query<Of>, content: Bytes) -> Answer 
     if !carried(&of.path) {
         return Err(no("This file is not kept in step."));
     }
-    let done = work(&app, move |side| side.write(&of.path, &content, of.expected.as_deref())).await?;
+    let done = app
+        .work(move |vault: &WorkspaceVault| {
+            let done = Folder::new(vault.clone())
+                .write(&of.path, &content, of.expected.as_deref())
+                .map_err(|cut| Fault::new(StatusCode::SERVICE_UNAVAILABLE, cut.0))?;
+            if of.expected.is_none() && matches!(done, Done::Done(_)) {
+                vault.arrived_locked(&of.path);
+            }
+            Ok(done)
+        })
+        .await?;
     Ok(Json(json!(done)))
 }
 
@@ -93,12 +107,20 @@ async fn trash(State(app): App, Json(of): Json<Of>) -> Answer {
         // So that a folder that this empties stays.
         side.keeping(&of.folder);
         let expected = of.expected.as_deref().unwrap_or_default();
-        match (&of.note, &of.locked) {
-            (Some(note), Some(locked)) => side.close(&of.path, expected, note, locked),
+        match (&of.note, &of.locked, &of.moved_to) {
+            (Some(note), Some(locked), _) => side.close(&of.path, expected, note, locked),
+            (_, _, Some(to)) => side.moved(&of.path, expected, to),
             _ => side.trash(&of.path, expected),
         }
     })
     .await?;
+    Ok(Json(json!(done)))
+}
+
+/// Capitals or accents of a name, which are all that may differ between the two.
+async fn rename(State(app): App, Json(of): Json<Of>) -> Answer {
+    let Some(to) = of.to.filter(|to| carried(&of.path) && carried(to)) else { return Err(no("This file is not kept in step.")) };
+    let done = work(&app, move |side| side.rename(&of.path, &to, of.expected.as_deref().unwrap_or_default())).await?;
     Ok(Json(json!(done)))
 }
 

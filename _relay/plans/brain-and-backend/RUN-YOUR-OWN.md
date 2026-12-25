@@ -71,7 +71,7 @@ Steps 1 and 5 to 9 are nearly the same. In place of 2 to 4: download the project
 | Each month | Look at the status page: disk, last backup, last test of a backup, cost of the AI model |
 | At an update | Press Deploy. New code never goes live by itself. Mercury makes a backup first and changes a copy of the database, so if the new version does not start, press Rollback and the old one runs with the old data |
 | Somebody leaves | Settings, People, Remove. It ends their sessions, stops their agents and hands over what is shared |
-| A lost laptop | On another device: Settings, Devices, Sign out everywhere, and choose a new password. This also ends the keys and links made from it |
+| A lost laptop | On another device: Settings, Devices, Change password, which signs out every other device. The owner can also press Settings, This server, Sign out everywhere on their own row, which ends keys for AI tools and unused links too |
 | You, the owner, forgot your password | Ask the second admin for a new link. Without one: on Render open your service, press Shell, type `local-brain admin link you@yourcompany.com --data /data`, press Return and open the link it prints |
 | The server is gone | See below |
 | Something is broken | `docs/hosting/what-to-do.md`: symptom, button or command, what you should see |

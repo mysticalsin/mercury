@@ -6,7 +6,7 @@
 
 pub mod folder;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -120,12 +120,16 @@ pub struct Had {
     pub there: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub of: Option<String>,
+    /// How the server spells the name, when that is not as `path` does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theirs: Option<String>,
 }
 
 impl Had {
     /// Both sides hold these words, in the files with these stamps.
-    fn agreed(path: &str, entry: &Entry, here: &str, there: &str) -> Self {
-        Self { path: path.into(), version: entry.version.clone(), here: here.into(), there: there.into(), of: entry.of.clone() }
+    fn agreed(path: &str, theirs: &str, entry: &Entry, here: &str, there: &str) -> Self {
+        let theirs = (theirs != path).then(|| theirs.into());
+        Self { path: path.into(), version: entry.version.clone(), here: here.into(), there: there.into(), of: entry.of.clone(), theirs }
     }
 }
 
@@ -161,6 +165,19 @@ pub trait Side {
     /// Takes out of the other side's list the attachments that belong, on this side, to a note
     /// outside `folder`.
     fn leave_others_files(&mut self, _listing: &mut Listing, _folder: &str) {}
+    /// Changes the capitals or accents in a file's name, when it is as `expected` says.
+    fn rename(&mut self, _from: &str, _to: &str, _expected: &str) -> Result<Done, Cut> {
+        Ok(Done::Refused("A change of capitals or accents cannot be made on this side.".into()))
+    }
+    /// Removes a file that was renamed on the other side, when it is as `expected` says. Its words
+    /// are at `to` by now, so no trash gets a copy.
+    fn moved(&mut self, path: &str, expected: &str, _to: &str) -> Result<Done, Cut> {
+        self.trash(path, expected)
+    }
+    /// Saves a copy of this side's own words under a new name.
+    fn copy(&mut self, path: &str, content: &[u8]) -> Result<Done, Cut> {
+        self.write(path, content, None)
+    }
     /// Removes for good a file whose words are now in the locked note `locked`, which has to be
     /// here: a trash would keep them in the open. `note` is the id the open note had.
     fn close(&mut self, path: &str, expected: &str, _note: &str, _locked: &str) -> Result<Done, Cut> {
@@ -213,6 +230,17 @@ pub struct Change {
     pub here: Option<Entry>,
     pub there: Option<Entry>,
     pub had: Option<Had>,
+    /// One side changed capitals or accents in the name. `here` and `there` spell it as it will be.
+    pub rename: Option<Rename>,
+    /// For a deletion that is a rename: the key and the name under which the file arrives.
+    pub moved_to: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Rename {
+    /// Whether the server's file is the one to rename.
+    pub there: bool,
+    pub from: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -236,6 +264,11 @@ impl Plan {
     pub fn count(&self, step: Step) -> usize {
         self.changes.iter().filter(|change| change.step == step).count()
     }
+
+    /// Names that change on the server while the words stay as they are.
+    pub fn renamed_there(&self) -> usize {
+        self.changes.iter().filter(|c| c.step == Step::Same && c.rename.as_ref().is_some_and(|r| r.there)).count()
+    }
 }
 
 pub const GONE_HERE: &str = "This folder is not there on this Mac, so nothing is changed or deleted. Is a disk not plugged in? If you emptied it on purpose, make the folder again.";
@@ -247,9 +280,9 @@ fn left_out(kept: &BTreeSet<String>, key: &str, of: Option<&str>, unknown: &[&BT
     kept.iter().any(|one| matches(one)) || unknown.iter().any(|list| list.keys().any(|one| matches(one)))
 }
 
-/// What a round would do. `kept` are the keys that stay on this Mac, `yes` the deletions a person
-/// agreed to, `lately` how many files were deleted here without a question in the last day.
-pub fn plan(base: &Base, here: &Listing, there: &Listing, kept: &BTreeSet<String>, yes: &Deletions, lately: usize) -> Plan {
+/// What a round would do, before [`hold`] takes out what has to be asked. `kept` are the keys that
+/// stay on this Mac.
+fn plan(base: &Base, here: &Listing, there: &Listing, kept: &BTreeSet<String>) -> Plan {
     let mut plan = Plan::default();
     if !(base.is_empty() || here.there && there.there) {
         plan.stopped = Some(if here.there { GONE_THERE } else { GONE_HERE }.into());
@@ -269,18 +302,70 @@ pub fn plan(base: &Base, here: &Listing, there: &Listing, kept: &BTreeSet<String
         let step = decide(had, mine, theirs);
         // Nothing to write down either.
         let known = match (had, mine, theirs) {
-            (Some(had), Some(mine), Some(theirs)) => *had == Had::agreed(&mine.path, mine, &mine.stamp, &theirs.stamp),
+            (Some(had), Some(mine), Some(theirs)) => *had == Had::agreed(&mine.path, &theirs.path, mine, &mine.stamp, &theirs.stamp),
             (had, mine, _) => had.is_none() && mine.is_none(),
         };
-        if step == Step::Same && known {
+        let (mut mine, mut theirs) = (mine.cloned(), theirs.cloned());
+        let rename = respelled(had, mine.as_mut(), theirs.as_mut());
+        if step == Step::Same && known && rename.is_none() {
             continue;
         }
-        plan.changes.push(Change { key: key.clone(), step, here: mine.cloned(), there: theirs.cloned(), had: had.cloned() });
+        plan.changes.push(Change { key: key.clone(), step, here: mine, there: theirs, had: had.cloned(), rename, moved_to: None });
     }
     stay(&mut plan, base, here, there);
     plan.anew = both_ways(&mut plan);
-    hold(&mut plan, base.len(), yes, lately);
+    moves(&mut plan);
     plan
+}
+
+/// A name whose capitals or accents one side changed since both agreed is changed on the other side
+/// too. When both did, the server's stays.
+fn respelled(had: Option<&Had>, mine: Option<&mut Entry>, theirs: Option<&mut Entry>) -> Option<Rename> {
+    let (had, mine, theirs) = (had?, mine?, theirs?);
+    if mine.path == theirs.path || mine.of.is_some() {
+        return None;
+    }
+    if theirs.path != *had.theirs.as_ref().unwrap_or(&had.path) {
+        Some(Rename { there: false, from: std::mem::replace(&mut mine.path, theirs.path.clone()) })
+    } else if mine.path != had.path {
+        Some(Rename { there: true, from: std::mem::replace(&mut theirs.path, mine.path.clone()) })
+    } else {
+        None
+    }
+}
+
+/// Whether `new` is the note `old` under another name. An id that is only made from the name says
+/// nothing of that: any note so named has it.
+fn same_note(old: &Entry, new: &Entry) -> bool {
+    let name = |path: &str| crate::slugify(std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or_default());
+    old.locked == new.locked && old.note == new.note && old.note.as_ref().is_some_and(|id| *id != name(&old.path))
+}
+
+/// A file that is deleted on one side while the same words, or the same note, arrive under another
+/// name was renamed. Each arrival answers for one deletion.
+fn moves(plan: &mut Plan) {
+    let mut taken = BTreeSet::new();
+    for by_note in [false, true] {
+        for at in 0..plan.changes.len() {
+            let change = &plan.changes[at];
+            let (arrives, old) = match change.step {
+                Step::TrashHere => (Step::Take, &change.here),
+                Step::TrashThere => (Step::Send, &change.there),
+                _ => continue,
+            };
+            let Some(old) = old.as_ref().filter(|_| change.moved_to.is_none()) else { continue };
+            let found = plan.changes.iter().find_map(|c| {
+                let new = if arrives == Step::Take { &c.there } else { &c.here };
+                let new = new.as_ref().filter(|_| (c.step == arrives || c.step == Step::Same) && c.had.is_none())?;
+                let same = if by_note { same_note(old, new) } else { new.version == old.version };
+                (same && !taken.contains(&(arrives == Step::Take, c.key.clone()))).then(|| (c.key.clone(), new.path.clone()))
+            });
+            if let Some(found) = found {
+                taken.insert((arrives == Step::Take, found.0.clone()));
+                plan.changes[at].moved_to = Some(found);
+            }
+        }
+    }
 }
 
 /// An edit of a note that was deleted on the server would send it back. When the deletion was a
@@ -336,27 +421,32 @@ fn both_ways(plan: &mut Plan) -> Vec<String> {
     anew
 }
 
-/// Takes the deletions out of the plan when there are too many of them. A file that only moved or
-/// was renamed, so that the same bytes arrive under another name, is not a deletion.
-fn hold(plan: &mut Plan, held: usize, yes: &Deletions, lately: usize) {
-    for (deletes, arrives, here) in [(Step::TrashHere, Step::Take, true), (Step::TrashThere, Step::Send, false)] {
-        let mut arriving: HashMap<&str, usize> = HashMap::new();
-        for change in plan.changes.iter().filter(|c| c.step == arrives && c.had.is_none()) {
-            let entry = if here { &change.there } else { &change.here };
-            if let Some(entry) = entry {
-                *arriving.entry(entry.version.as_str()).or_default() += 1;
-            }
-        }
+/// Notes that are replaced by their locked form in this round, by key: here (`true`) and on the
+/// server.
+fn locking(plan: &Plan) -> (BTreeSet<String>, BTreeSet<String>) {
+    let turned = |step: Step| {
+        let locks = |c: &&Change| {
+            let (open, sealed) = if step == Step::Take { (&c.here, &c.there) } else { (&c.there, &c.here) };
+            c.step == step && open.as_ref().is_some_and(|e| !e.locked) && sealed.as_ref().is_some_and(|e| e.locked)
+        };
+        plan.changes.iter().filter(locks).map(|c| c.key.clone()).collect()
+    };
+    (turned(Step::Take), turned(Step::Send))
+}
+
+/// Takes the deletions out of the plan when there are too many of them. A file that was renamed is
+/// not a deletion, and neither is one that a lock takes: that has a question of its own.
+/// `lately` is how many files were deleted here without a question in the last day.
+fn hold(plan: &mut Plan, closing: &Closing, held: usize, yes: &Deletions, lately: usize) {
+    let (locked_here, locked_there) = locking(plan);
+    for (deletes, locked, here) in [(Step::TrashHere, &locked_here, true), (Step::TrashThere, &locked_there, false)] {
         let agreed = if here { &yes.here } else { &yes.there };
         let mut deleted = BTreeSet::new();
-        for change in plan.changes.iter().filter(|c| c.step == deletes) {
+        for change in plan.changes.iter().filter(|c| c.step == deletes && c.moved_to.is_none() && !closing.contains_key(&c.key)) {
             let Some(had) = &change.had else { continue };
-            match arriving.get_mut(had.version.as_str()) {
-                Some(left) if *left > 0 => *left -= 1,
-                _ if agreed.contains(&had.path) || here && yes.locked.contains(&had.path) => {}
-                _ => {
-                    deleted.insert(had.path.clone());
-                }
+            let with_a_lock = had.of.as_ref().is_some_and(|of| closing.contains_key(of) || locked.contains(of));
+            if !(with_a_lock || agreed.contains(&had.path) || here && yes.locked.contains(&had.path)) {
+                deleted.insert(had.path.clone());
             }
         }
         let before = if here { lately } else { 0 };
@@ -457,8 +547,9 @@ pub fn run(
             theirs.there = true;
         }
     }
-    let mut plan = plan(&base, &mine, &theirs, asked.kept, asked.yes, memory.gone_lately()?);
+    let mut plan = plan(&base, &mine, &theirs, asked.kept);
     let closing = closings(here, there, &mut plan)?;
+    hold(&mut plan, &closing, base.len(), asked.yes, memory.gone_lately()?);
     before(&plan)?;
     // What a locked note needs arrives before the note; nothing is deleted before the rest arrived.
     plan.changes.sort_by_key(|c| (matches!(c.step, Step::TrashHere | Step::TrashThere), !c.key.starts_with("attachments/")));
@@ -482,9 +573,11 @@ pub fn run(
     let trashes = plan.changes.iter().filter(|c| matches!(c.step, Step::TrashHere | Step::TrashThere));
     let doomed: BTreeSet<String> =
         trashes.map(|c| c.key.clone()).chain(plan.waiting.here.iter().chain(&plan.waiting.there).map(|path| key(path))).collect();
-    let listed = Listed { theirs: &theirs, doomed, unasked: &plan.unasked };
+    let listed = Listed { theirs: &theirs, doomed, unasked: &plan.unasked, locking: locking(&plan).0 };
+    // Keys of files that are on both sides by now.
+    let mut arrived = BTreeSet::new();
     for change in &plan.changes {
-        apply(here, there, memory, asked, &listed, &closing, change, &mut report)?;
+        apply(here, there, memory, asked, &listed, &closing, change, &mut arrived, &mut report)?;
     }
     Ok(report)
 }
@@ -532,6 +625,7 @@ struct Listed<'a> {
     theirs: &'a Listing,
     doomed: BTreeSet<String>,
     unasked: &'a BTreeSet<String>,
+    locking: BTreeSet<String>,
 }
 
 /// The content of a file, when it still is what the listing said.
@@ -571,17 +665,39 @@ fn apply(
     listed: &Listed,
     closing: &Closing,
     change: &Change,
+    arrived: &mut BTreeSet<String>,
     report: &mut Report,
 ) -> Result<(), Cut> {
     let key = change.key.as_str();
     let of = change.here.as_ref().or(change.there.as_ref()).and_then(|e| e.of.as_ref());
     let closed = closing.get(key).or_else(|| of.and_then(|of| closing.get(of)));
-    let remove = |side: &mut dyn Side, file: &Entry| match closed {
-        Some((note, locked)) => side.close(&file.path, &file.version, note, locked),
-        None => side.trash(&file.path, &file.version),
+    let moved = change.moved_to.as_ref().filter(|_| closed.is_none());
+    // A renamed file is removed only once it is there under its new name.
+    if moved.is_some_and(|(to, _)| !arrived.contains(to)) {
+        report.again += 1;
+        return Ok(());
+    }
+    let remove = |side: &mut dyn Side, file: &Entry| match (closed, moved) {
+        (Some((note, locked)), _) => side.close(&file.path, &file.version, note, locked),
+        (None, Some((_, to))) => side.moved(&file.path, &file.version, to),
+        (None, None) => side.trash(&file.path, &file.version),
     };
+    if let (Some(rename), Some(mine), Some(theirs)) = (&change.rename, &change.here, &change.there) {
+        let (side, file): (&mut dyn Side, _) = if rename.there { (&mut *there, theirs) } else { (&mut *here, mine) };
+        if done(side.rename(&rename.from, &file.path, &file.version)?, &file.path, report).is_none() {
+            return Ok(());
+        }
+        match change.step {
+            Step::Same if rename.there => report.sent += 1,
+            Step::Same => report.taken += 1,
+            _ => {}
+        }
+    }
     match (change.step, &change.here, &change.there) {
-        (Step::Same, Some(mine), Some(theirs)) => memory.record(key, Some(Had::agreed(&mine.path, mine, &mine.stamp, &theirs.stamp)))?,
+        (Step::Same, Some(mine), Some(theirs)) => {
+            memory.record(key, Some(Had::agreed(&mine.path, &theirs.path, mine, &mine.stamp, &theirs.stamp)))?;
+            arrived.insert(key.into());
+        }
         (Step::Send, Some(mine), theirs) => {
             let Some(content) = still(here, mine)? else {
                 report.again += 1;
@@ -590,7 +706,8 @@ fn apply(
             let to = theirs.as_ref().map_or(&mine.path, |t| &t.path);
             if let Some(stamp) = done(there.write(to, &content, theirs.as_ref().map(|t| t.version.as_str()))?, &mine.path, report) {
                 report.sent += 1;
-                memory.record(key, Some(Had::agreed(&mine.path, mine, &mine.stamp, &stamp)))?;
+                memory.record(key, Some(Had::agreed(&mine.path, to, mine, &mine.stamp, &stamp)))?;
+                arrived.insert(key.into());
             }
         }
         (Step::Take, mine, Some(theirs)) => {
@@ -604,7 +721,8 @@ fn apply(
             let to = mine.as_ref().map_or(&theirs.path, |m| &m.path);
             if let Some(stamp) = done(here.write(to, &content, mine.as_ref().map(|m| m.version.as_str()))?, to, report) {
                 report.taken += 1;
-                memory.record(key, Some(Had::agreed(to, theirs, &stamp, &theirs.stamp)))?;
+                memory.record(key, Some(Had::agreed(to, &theirs.path, theirs, &stamp, &theirs.stamp)))?;
+                arrived.insert(key.into());
             }
         }
         (Step::TrashHere, Some(mine), _) => {
@@ -612,6 +730,11 @@ fn apply(
             let with_note = of.is_some_and(|of| report.waiting.locked.iter().any(|held| places::key(held) == *of));
             if (closed.is_some() || with_note) && !asked.yes.locked.contains(&mine.path) {
                 report.waiting.locked.insert(mine.path.clone());
+                return Ok(());
+            }
+            // A file of a note that is replaced by its locked form goes with that, not to a trash.
+            if closed.is_none() && of.is_some_and(|of| listed.locking.contains(of)) && !asked.yes.locked.contains(&mine.path) {
+                report.again += 1;
                 return Ok(());
             }
             if done(remove(here, mine)?, &mine.path, report).is_some() {
@@ -689,7 +812,7 @@ fn both(
                 if stays {
                     memory.keep(&at)?;
                 }
-                made = done(here.write(&copy, &ours, None)?, &copy, report);
+                made = done(here.copy(&copy, &ours)?, &copy, report);
                 if made.is_none() {
                     return Ok(());
                 }
@@ -704,13 +827,13 @@ fn both(
             };
             // A copy left from a round that was cut off is written down by the next one.
             if let (Some(made), Some(sent)) = (&made, sent) {
-                memory.record(&at, Some(Had::agreed(&copy, mine, made, &sent)))?;
+                memory.record(&at, Some(Had::agreed(&copy, &copy, mine, made, &sent)))?;
             }
         }
         report.copies.push(copy);
         if let Some(stamp) = done(here.write(&mine.path, &content, Some(&mine.version))?, &mine.path, report) {
             report.taken += 1;
-            memory.record(&key(&mine.path), Some(Had::agreed(&mine.path, theirs, &stamp, &theirs.stamp)))?;
+            memory.record(&key(&mine.path), Some(Had::agreed(&mine.path, &theirs.path, theirs, &stamp, &theirs.stamp)))?;
         }
         return Ok(());
     }

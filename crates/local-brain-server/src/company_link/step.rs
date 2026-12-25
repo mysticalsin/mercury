@@ -244,6 +244,22 @@ impl Side for Far {
         self.done(response)
     }
 
+    fn rename(&mut self, from: &str, to: &str, expected: &str) -> std::result::Result<Done, Cut> {
+        let body = json!({"path": from, "to": to, "expected": expected});
+        let response = self.ask(Method::POST, "/api/step/rename", &[], |r| r.json(&body))?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(Done::Refused("Your company’s server cannot change only the capitals or accents of a name yet. Ask whoever runs it to update the server.".into()));
+        }
+        self.done(response)
+    }
+
+    // A server of before this takes the file to its trash, as it did then.
+    fn moved(&mut self, path: &str, expected: &str, to: &str) -> std::result::Result<Done, Cut> {
+        let body = json!({"path": path, "expected": expected, "folder": self.folder, "moved_to": to});
+        let response = self.ask(Method::POST, "/api/step/trash", &[], |r| r.json(&body))?;
+        self.done(response)
+    }
+
     fn locked_as(&mut self, path: &str, note: &str) -> std::result::Result<Option<String>, Cut> {
         let body = json!({"path": path, "note": note});
         let response = self.ask(Method::POST, "/api/step/locked", &[], |r| r.json(&body))?;
@@ -288,7 +304,7 @@ impl One {
         let date = Local::now().format("%Y-%m-%d").to_string();
         let asked = Asked { folder, kept: &kept, yes: &known.yes, date: &date, from: &self.from };
         let report = run(&mut here, &mut there, &mut memory, &asked, &mut |plan| {
-            let sends = plan.count(Step::Send) + plan.count(Step::Both);
+            let sends = plan.count(Step::Send) + plan.count(Step::Both) + plan.renamed_there();
             let deletions = plan.count(Step::TrashThere);
             if sends + deletions == 0 {
                 return Ok(());

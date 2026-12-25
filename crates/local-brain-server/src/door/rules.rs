@@ -202,6 +202,7 @@ pub const RULES: &[Rule] = &[
     shown("/api/step/list"),
     member("/api/step/file"),
     done("/api/step/trash"),
+    done("/api/step/rename"),
     done("/api/step/locked"),
     done("/api/step/folder"),
     done("/api/step/settle"),

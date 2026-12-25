@@ -338,6 +338,20 @@ another app.
 - **Moving a workspace** copies what the list says. The saved conversations of runs never go. What you typed in
   chats and schedules goes as you typed it, also names of notes you have locked since.
 
+## Folders kept in step with your company
+
+On the Company page, "Notes in step" keeps a folder you choose the same on this Mac, the server and your other Macs.
+
+- **Renaming** a file or a folder renames it on the other side too, also when only capitals or accents change. It
+  leaves no copy in a trash. An earlier text of a note stays in the note's history.
+- **Deleting** moves a file to the trash of the other side. More than 20 files and more than a quarter of the folder,
+  counted over 24 hours, waits for your yes.
+- **Locked notes** travel locked. A note locked on another computer is still open on this Mac until you answer: remove
+  the open copies, or keep them here, where they are sent nowhere. All such notes are one question, also when the lock
+  was your own.
+- **Text that the server replaces** stays in the note's history for 30 days. The last words you wrote on this Mac
+  stay there however much arrives later.
+
 ## Your data
 
 "Export everything" (Settings, Privacy) makes one zip. Its README explains every part. A file that is too large or

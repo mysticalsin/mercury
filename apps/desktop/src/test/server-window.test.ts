@@ -293,6 +293,18 @@ it("gives the owner the people of the server, to switch off and on, sign out and
   await waitFor(() => expect(modal()).toHaveTextContent("Send this link to cy@example.com"));
 });
 
+it("lets the owner sign their other devices out, and says first that this window stays", async () => {
+  await go("settings/server");
+  await waitFor(() => expect(sectionText()).toContain("Cy"));
+  press("Sign out everywhere else");
+  await shown();
+  expect(modal()).toHaveTextContent("keys for AI tools end");
+  expect(modal()).toHaveTextContent("This window stays signed in and your password stays the same");
+  expect(posted("door/people/sign-out")).toEqual([]);
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(posted("door/people/sign-out")).toEqual([{ address: "you@example.com" }]));
+});
+
 it("says which device copies the backups by itself and takes that right back", async () => {
   answers["door/devices"] = [devices[0], { ...devices[1], name: "My Mac", copies: true }];
   await go("settings/profile");

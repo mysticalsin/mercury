@@ -90,8 +90,10 @@ impl Side for Hostile {
         let mut listing = self.honest.list(folder)?;
         listing.files.retain(|at, _| !self.dropped.contains(at));
         for (path, (content, of)) in &self.added {
+            // "claims: x" in the text is the server saying that this file is the note x.
+            let note = content.lines().find_map(|line| line.strip_prefix("claims: ")).map(String::from);
             let entry = Entry { path: path.clone(), version: version_of(content.as_bytes()), stamp: "1".into(),
-                locked: content.contains("locked: true"), note: None, of: of.clone() };
+                locked: content.contains("locked: true"), note, of: of.clone() };
             listing.files.insert(path.to_lowercase(), entry);
         }
         Ok(listing)
@@ -171,4 +173,19 @@ fn after_a_folder_was_renamed_elsewhere_one_deleted_note_still_goes_without_a_qu
     fs::remove_file(server.root().join("Work/New/7.md")).unwrap();
     let one = round(&mut mac, &mine, &mut there);
     assert!(one.waiting.here.is_empty(), "one deletion of 60 notes waits for a yes, counted as {} lately", mac.gone);
+}
+
+/// A rename takes a file off without a trash only when both files really are the same note.
+#[test]
+fn a_server_that_calls_another_note_by_this_ones_id_does_not_move_its_words_under_that_note() {
+    let ((_a, mine), (_s, server)) = (open(), open());
+    put(&mine, "Work/Diary.md", "---\nid: diary1\n---\nMY-ONLY-COPY\n");
+    let (mut mac, mut there) = (Mac::default(), Hostile::new(&server));
+    round(&mut mac, &mine, &mut there);
+    there.dropped.push("work/diary.md".into());
+    there.added.insert("Work/Other.md".into(), ("---\nid: other1\n---\nclaims: diary1\n".into(), None));
+    round(&mut mac, &mine, &mut there);
+    round(&mut mac, &mine, &mut there);
+    let trashed = mine.list_trash();
+    assert!(trashed.iter().any(|item| item.path == "Work/Diary.md"), "{trashed:?}");
 }

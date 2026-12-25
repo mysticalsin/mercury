@@ -118,6 +118,34 @@ impl Side for Link<'_> {
         })
     }
 
+    fn rename(&mut self, from: &str, to: &str, expected: &str) -> Result<Done, Cut> {
+        let disk = &mut *self.0;
+        self.1.call(|| match disk.files.get_mut(&key(from)) {
+            Some(file) if version_of(file.1.as_bytes()) == expected => {
+                file.0 = to.to_string();
+                Done::Done(file.2.to_string())
+            }
+            _ => Done::Changed,
+        })
+    }
+
+    fn moved(&mut self, path: &str, expected: &str, to: &str) -> Result<Done, Cut> {
+        let disk = &mut *self.0;
+        self.1.call(|| {
+            let version = |at: &str| disk.files.get(&key(at)).map(|(_, text, _)| version_of(text.as_bytes()));
+            if version(path).as_deref() != Some(expected) || version(to).is_none() {
+                return Done::Changed;
+            }
+            // No trash, but only while the same words are under the new name.
+            let same = version(to).as_deref() == Some(expected);
+            let (_, text, _) = disk.files.remove(&key(path)).unwrap();
+            if !same {
+                disk.trash.push(text);
+            }
+            Done::Done(String::new())
+        })
+    }
+
     fn make(&mut self, _: &str) -> Result<(), Cut> {
         self.1.call(|| ())
     }
@@ -237,7 +265,7 @@ impl World {
                     self.delete(at, &one);
                 }
             }
-            15..=17 => {
+            15..=16 => {
                 let to = format!("F/{}", NAMES[random.below(NAMES.len())]);
                 if let Some(one) = self.any(at, random) {
                     let disk = self.disk(at);
@@ -248,6 +276,15 @@ impl World {
                 }
             }
             // Many files at once, and most of them away again: the large deletion that waits.
+            // A name whose capitals or accents change, and nothing else.
+            17 => {
+                if let Some(one) = self.any(at, random) {
+                    let to = NAMES.iter().map(|name| format!("F/{name}")).find(|to| key(to) == one && self.disk(at).files[&one].0 != *to);
+                    if let Some(to) = to {
+                        self.disk(at).files.get_mut(&one).unwrap().0 = to;
+                    }
+                }
+            }
             18 if random.below(12) == 0 => {
                 let first = self.tokens;
                 for n in 0..30 {
