@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use chrono::Local;
 use serde::Serialize;
 use workspace_core::defense::scrub_secrets;
 use workspace_core::reading::{self, Why};
@@ -318,7 +317,7 @@ pub async fn read_page(config: Arc<Config>, vault: WorkspaceVault, id: &str) -> 
     let act = Act { kind: "web read", destination: &address, outcome: "started", decision: "by hand", ..Act::default() };
     actions::outside(&root, &act)?;
     let read = web::fetch_by_hand(&config, &address).await;
-    let day = Local::now().format("%Y-%m-%d");
+    let day = vault.today();
     // What an earlier try wrote is replaced.
     let link = [PAGE, UNREAD].iter().filter_map(|mark| note.body.find(mark)).min().map_or(note.body.as_str(), |at| &note.body[..at]).trim_end();
     let (body, title, why) = match read {

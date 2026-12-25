@@ -13,12 +13,14 @@ use workspace_core::{ActionEdit, CreateMeetingInput, MeetingEdit, NoteEdit, Task
 
 fn with_notes() -> (Crew, WorkspaceVault) {
     let mut c = Crew::new();
-    let vault = WorkspaceVault::open_or_init(c.dir.path().join("vault"), "Notes").unwrap();
+    // The person's day is the one of UTC, as everywhere in these tests, whatever this computer's clock says.
+    let vault = WorkspaceVault::open_or_init(c.dir.path().join("vault"), "Notes").unwrap().on_day(Some(Utc::now().date_naive()));
     let notebook = Arc::new(RwLock::new(vault.clone()));
     let config = Config { user: OWNER.into(), notebook: Some(notebook), ..Config::default() };
     *config.models.write().unwrap() = vec!["Local tools".into(), FIXTURE.into()];
     c.store = Store::open(c.store.path(), Arc::new(config)).unwrap();
     c.restart();
+    c.act("settings", json!({"group": "personal", "values": {"name": "Sam", "zone": "UTC"}})).unwrap();
     (c, vault)
 }
 
@@ -413,8 +415,6 @@ fn a_meeting_of_a_calendar_today_is_listed_once() {
     event("Northwind quarterly review");
     event("Review");
     meeting(&vault, "Review", &[]);
-    // Meeting notes are dated by this computer's clock.
-    vault.update_meeting(&vault.load_meetings()[0].id, MeetingEdit { date: Some(day(0)), ..MeetingEdit::default() }).unwrap();
     let page = read(&c);
     assert_eq!(holding(&page["meetings"], "17:00 · Northwind quarterly review"), 1, "{page}");
     assert_eq!(holding(&page["meetings"], "Review"), 1, "the event with a meeting note is not listed again: {page}");
@@ -427,7 +427,6 @@ fn the_briefing_says_what_the_today_page_says() {
     let (c, vault) = with_notes();
     vault.save_task(TaskEdit { title: Some("Call the sponsor".into()), due: Some(day(-1)), ..TaskEdit::default() }).unwrap();
     meeting(&vault, "Steering", &[]);
-    vault.update_meeting(&vault.load_meetings()[0].id, MeetingEdit { date: Some(day(0)), ..MeetingEdit::default() }).unwrap();
     let closed = write(&vault, "Pay", "- [ ] Raise the pay of Kim");
     vault.set_note_closed(&closed, true).unwrap();
     let said = |c: &Crew| c.settle(&c.send("Brief me on today")).text("result").to_string();

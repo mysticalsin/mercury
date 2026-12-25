@@ -328,7 +328,8 @@ fn it_stays_quick_with_five_thousand_tasks_and_three_hundred_notes() {
     let page = ask(&c, "are we ready for the harbour by Friday");
     let took = started.elapsed();
     println!("ready.read with 5,100 tasks in 300 notes took {took:?}");
-    assert!(page["counts"]["open"].as_u64().unwrap() > 300, "{}", page["sentence"]);
+    // On a Friday only what is due today counts, one task of each note.
+    assert!(page["counts"]["open"].as_u64().unwrap() >= 300, "{}", page["sentence"]);
     assert_eq!(page["open"].as_array().unwrap().len(), 50);
     assert!(took.as_secs_f64() < 4.0, "{took:?}");
 }
