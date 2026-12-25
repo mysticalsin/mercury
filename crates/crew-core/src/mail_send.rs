@@ -40,6 +40,7 @@ pub static MODULE: Module = Module {
 
 /// A press that was not acted on within this time is not acted on later.
 const STALE: i64 = 2 * 60 * 1000;
+const RESTS: &str = "Nothing is sent while this server rests after a restore. The owner starts it under Settings, This server.";
 const ON_ITS_WAY: &str = "This mail is on its way. Wait for the answer.";
 const UNSURE: &str = "It is not certain whether this mail went. Look in Sent, then choose It was sent or Send again.";
 const NOT_FOUND: &str = "Mercury did not find it in Sent yet. It can take a moment to appear there.";
@@ -194,6 +195,8 @@ struct Go {
 /// The person's press. Only this starts a sending, and only at the version they saw.
 fn send(ctx: &Ctx, data: Value) -> Result<Value> {
     let p: Go = parse(data)?;
+    // The card would say "on its way" and never go.
+    require(!crate::keep::server::resting(ctx.db)?, 409, RESTS)?;
     let mut job = ctx.own_at(&p.id, "job", p.version.0)?;
     let open = job.text("status") == "waiting" && job.text("wait") == "draft" && proposed(&job) == "email";
     require(open, 409, "This card has already been answered.")?;

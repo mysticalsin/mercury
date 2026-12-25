@@ -259,7 +259,7 @@ impl Worker {
         self.store.write(|db| {
             // After a restore nothing starts by itself until the owner says so.
             let resting = crate::keep::server::resting(db)?;
-            let rests = |name: &str| resting && ["schedules", "room_tasks", "mail_send", "watch", "board"].contains(&name);
+            let rests = |name: &str| resting && ["schedules", "room_tasks", "mail_send", "watch", "board", "updates"].contains(&name);
             for module in module::all() {
                 if let Some(tick) = module.tick.filter(|_| !rests(module.name)) {
                     isolated(db, module.name, || tick(db, &self.store.config, now))?;

@@ -300,6 +300,12 @@ fn an_agents_mail_waits_on_a_card_and_goes_once_after_the_press() {
     let senders: Vec<&str> = shown["senders"].as_array().unwrap().iter().map(|a| a["app"].as_str().unwrap()).collect();
     assert_eq!(senders, ["Gmail", "Outlook"]);
 
+    // A server that rests after a restore refuses the press instead of leaving the card on its way.
+    let set = |sql: &str| p.c.store.write(|db| Ok(db.execute_batch(sql)?)).unwrap();
+    set("INSERT INTO server_settings VALUES('resting','1')");
+    refused(409, p.c.act("mail.send", at(&card, json!({"account": p.gmail}))));
+    set("DELETE FROM server_settings WHERE key='resting'");
+
     let queued = p.press(&card, &p.gmail, json!({}));
     assert_eq!(state(&queued), "queued");
     // On record before anything leaves.

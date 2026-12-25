@@ -8,6 +8,11 @@ use chrono::{DateTime, Local};
 use super::Inner;
 use super::layout::Layout;
 
+/// Whether anything may start by itself. After a restore that waits for the owner's word.
+fn starts(store: &crew_core::Store) -> bool {
+    matches!(store.read(crew_core::keep::server::resting), Ok(false))
+}
+
 pub(super) async fn run(door: Weak<Inner>, notes: Arc<Layout>) {
     let time = |door: &Inner| DateTime::from_timestamp_millis(door.now()).unwrap_or_default().with_timezone(&Local);
     let Some(mut before) = door.upgrade().map(|door| time(&door)) else { return };
@@ -26,10 +31,13 @@ pub(super) async fn run(door: Weak<Inner>, notes: Arc<Layout>) {
         // Connected accounts are copied with every browser closed, each into its own person's notes.
         // A slow vendor holds up no automation.
         if copying.as_ref().is_none_or(|done| done.is_finished()) {
-            let (notes, address) = (notes.clone(), open.address.clone());
+            let (notes, address, store) = (notes.clone(), open.address.clone(), open.store.clone());
             copying = Some(tokio::spawn(async move {
                 let pending = crate::oauth::new_pending_oauth_store();
-                let people = tokio::task::spawn_blocking(move || notes.kept()).await.unwrap_or_default();
+                // Not on a server that rests after a restore: it may be a second one, for practice, and
+                // renewing the same sign-ins there can end those of the first.
+                let people = move || if starts(&store) { notes.kept() } else { Default::default() };
+                let people = tokio::task::spawn_blocking(people).await.unwrap_or_default();
                 for (person, vault) in people {
                     let copy = crate::background::accounts(&vault, &address, &pending, now.to_utc());
                     agent_engine::meter::for_person(person, copy).await;
@@ -45,7 +53,7 @@ pub(super) async fn run(door: Weak<Inner>, notes: Arc<Layout>) {
         let looked = tokio::task::spawn_blocking(move || {
             // After a restore no automation starts by itself until the owner says so. A time that
             // goes by meanwhile is not made up for.
-            let starts = matches!(store.read(crew_core::keep::server::resting), Ok(false));
+            let starts = starts(&store);
             for (person, vault) in notes.kept() {
                 // Their own day, in the time zone they chose.
                 let day = store.read(|db| crew_core::settings::chosen_day(db, &person)).ok().flatten();
