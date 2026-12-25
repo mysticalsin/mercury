@@ -8,6 +8,8 @@ mod speech;
 mod admin;
 mod brain_mcp;
 #[cfg(feature = "desk")]
+mod command_line;
+#[cfg(feature = "desk")]
 mod call_help;
 mod hosting;
 mod hostile_files;

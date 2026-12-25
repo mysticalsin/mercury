@@ -99,10 +99,21 @@ fn log_to_stderr() {
     local_brain_server::diagnostics::start(std::io::stderr);
 }
 
-fn main() -> launch::Outcome {
+fn main() {
     // Before anything else: as a reading process it does nothing but read files.
     local_brain_server::answer_if_reading_files();
-    program()
+    if let Err(why) = program() {
+        eprintln!("{}", plain(why.as_ref()));
+        std::process::exit(1);
+    }
+}
+
+/// Why a command failed, as a sentence and not as the program holds it.
+fn plain(why: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
+    match why.downcast_ref::<std::io::Error>().map(std::io::Error::kind) {
+        Some(std::io::ErrorKind::AddrInUse) => "That port is already in use. Choose another one with --port.".into(),
+        _ => why.to_string(),
+    }
 }
 
 #[tokio::main]
@@ -116,6 +127,9 @@ async fn program() -> launch::Outcome {
     // A test copy never opens the notes of the everyday one, also when no folder was named.
     let open = |name: &str| -> Result<WorkspaceVault, Box<dyn std::error::Error + Send + Sync>> {
         workspace_core::state::keep_apart(&vault_dir)?;
+        if vault_dir.is_file() {
+            return Err(format!("{} is a file, not a folder. Name a folder.", vault_dir.display()).into());
+        }
         Ok(WorkspaceVault::open_or_init(&vault_dir, name)?)
     };
 
@@ -186,6 +200,10 @@ async fn program() -> launch::Outcome {
             println!("{}", report.message);
         }
         Commands::Doctor => {
+            // A check changes nothing, so it never makes the folder it was asked about.
+            if !vault_dir.join(".noura").is_dir() {
+                return Err(format!("There is no vault at {}. Check the path, or make one with: local-brain init --vault <folder>", vault_dir.display()).into());
+            }
             let vault = open("Mercury")?;
             let ov = vault.overview(false);
             let clients = detect_clients(
@@ -198,9 +216,11 @@ async fn program() -> launch::Outcome {
             println!("=== Mercury Doctor ===");
             println!("Vault   : {}", ov.workspace_path);
             println!(
-                "Health  : {} ({}) | {} notes | {} tasks | {} orbs | {} skills | {} unlinked mentions",
-                ov.health.score.map_or("no notes yet".into(), |s| format!("{s}%")),
-                ov.health.status,
+                "Health  : {} | {} notes | {} tasks | {} orbs | {} skills | {} unlinked mentions",
+                ov.health.score.map_or("not measured yet, it takes two notes".into(), |linked| {
+                    let done = ov.health.task_completion_pct.map_or(String::new(), |d| format!(", {d}% of tasks done"));
+                    format!("{linked}% of notes linked{done} ({})", ov.health.status)
+                }),
                 ov.notes.len(),
                 ov.tasks.len(),
                 ov.orbs.len(),
