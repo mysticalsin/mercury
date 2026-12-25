@@ -32,8 +32,19 @@ fn revision(workspace: &str) -> Frame {
 async fn frame(state: &CrewState, event: Event) -> Reply<Option<Frame>> {
     match event {
         Event::Delta { workspace, owner, job, thinking, text } => {
+            if owner != state.actor {
+                return Ok(None);
+            }
+            let ws_check = workspace.clone();
+            let member_now = state.read(move |db, s| {
+                let member = "SELECT 1 FROM members WHERE workspace=? AND address=?";
+                Ok(ws_check.is_empty() || exists(db, member, [&ws_check, &s.actor])?)
+            });
+            if !member_now.await? {
+                return Ok(None);
+            }
             let data = json!({"workspace": workspace, "job": job, "thinking": thinking, "text": text});
-            Ok((owner == state.actor).then(|| Frame::default().event("delta").data(data.to_string())))
+            Ok(Some(Frame::default().event("delta").data(data.to_string())))
         }
         Event::Revision { workspace } => {
             let frame = revision(&workspace);

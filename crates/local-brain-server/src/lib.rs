@@ -12,6 +12,7 @@ pub mod crew;
 mod connect_routes;
 pub mod custom_mcp;
 pub mod enterprise;
+pub mod enterprise_admin;
 pub mod llm;
 mod model_routes;
 pub mod oauth;
@@ -22,7 +23,10 @@ mod search_model;
 mod secret_tests;
 pub mod security;
 pub mod share;
+pub mod telemetry;
+pub mod tenant_guard;
 mod vault_routes;
+#[cfg(feature = "voice")]
 pub mod voice_routes;
 
 pub use guard::secrets as keychain;
@@ -42,8 +46,10 @@ use mcp_server::connect::detect_clients;
 use orbs_runtime::{ALLOWED_TOOLS, EVENTS, CreateOrbRequest, RunOrbRequest, UpdateOrbRequest, create_orb, delete_orb, run_orb, update_orb};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use tower_http::services::{ServeDir, ServeFile};
 use workspace_core::WorkspaceVault;
+use workspace_core::tenant::{DeploymentMode, is_blocked_host_path};
 
 use crate::enterprise::{EnterpriseConnectRequest, EnterprisePushRequest, connect_enterprise, disconnect_enterprise, load_enterprise_status, push_to_enterprise};
 use crate::llm::{LlmConfig, probe_local_llms};
@@ -61,12 +67,33 @@ pub struct AppState {
     registry: OpenRegistry,
     pub pending_oauth: PendingOAuthStore,
     clock: Arc<Once>,
+    #[cfg(feature = "voice")]
     pub voice: Arc<voice::Voice>,
     pub shares: share::ShareRegistry,
+    pub deployment_mode: DeploymentMode,
+    pub metrics: Arc<telemetry::Metrics>,
+    pub unlock_lockout: tenant_guard::UnlockLockout,
+    pub closing: CancellationToken,
 }
 
 impl AppState {
     pub fn new(vault: WorkspaceVault, binary_path: String, public_url: String) -> Self {
+        Self::with_mode_and_metrics(
+            vault,
+            binary_path,
+            public_url,
+            DeploymentMode::LocalDesktop,
+            telemetry::Metrics::new(DeploymentMode::LocalDesktop),
+        )
+    }
+
+    pub fn with_mode_and_metrics(
+        vault: WorkspaceVault,
+        binary_path: String,
+        public_url: String,
+        deployment_mode: DeploymentMode,
+        metrics: Arc<telemetry::Metrics>,
+    ) -> Self {
         Self {
             vault: Arc::new(RwLock::new(vault)),
             binary_path,
@@ -74,8 +101,13 @@ impl AppState {
             registry: Arc::default(),
             pending_oauth: new_pending_oauth_store(),
             clock: Arc::new(Once::new()),
+            #[cfg(feature = "voice")]
             voice: voice::Voice::open(voice_routes::folder()),
             shares: share::ShareRegistry::default(),
+            deployment_mode,
+            metrics,
+            unlock_lockout: tenant_guard::UnlockLockout::new(),
+            closing: CancellationToken::new(),
         }
     }
 
@@ -143,10 +175,11 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .merge(connect_routes::router())
         .merge(model_routes::router())
         .merge(routes_gateway::gateway_router())
-        .layer(middleware::from_fn_with_state(state.clone(), only_with_the_vault))
-        // Speech needs no vault, so it stays outside the check above.
-        .merge(voice_routes::routes())
-        .with_state(state);
+        .layer(middleware::from_fn_with_state(state.clone(), only_with_the_vault));
+    #[cfg(feature = "voice")]
+    // Speech needs no vault, so it stays outside the check above.
+    let api = api.merge(voice_routes::routes());
+    let api = api.with_state(state);
     let app = match static_dir.filter(|d| d.exists()) {
         Some(dir) => {
             let index = dir.join("index.html");
@@ -170,14 +203,18 @@ async fn only_with_the_vault(State(app): State<AppState>, request: axum::extract
 async fn api_health(State(st): State<AppState>) -> Json<Value> {
     let vault = st.current_vault();
     let manifest = vault.load_manifest();
-    Json(json!({
+    let mut out = json!({
         "ok": true,
         "app": "mercury",
         "version": env!("CARGO_PKG_VERSION"),
+        "mode": st.deployment_mode.as_str(),
         "workspace": manifest.name,
-        "workspacePath": vault.root().display().to_string(),
         "mcpEndpoint": format!("{}/mcp", st.public_url)
-    }))
+    });
+    if st.deployment_mode.allows_host_desktop_caps() {
+        out["workspacePath"] = json!(vault.root().display().to_string());
+    }
+    Json(out)
 }
 
 fn overview(vault: &WorkspaceVault) -> workspace_core::VaultOverview {
@@ -196,6 +233,12 @@ struct SwitchVaultReq {
 }
 
 async fn api_switch_vault(State(st): State<AppState>, Json(req): Json<SwitchVaultReq>) -> Answer {
+    if !st.deployment_mode.allows_host_desktop_caps() {
+        return Err(Fault::new(
+            StatusCode::FORBIDDEN,
+            "Switching arbitrary host vault directories is disabled in On-Prem and SaaS deployments.",
+        ));
+    }
     let (vault, overview) = st
         .work(move |_| {
             let path = req.path.trim();
@@ -205,6 +248,12 @@ async fn api_switch_vault(State(st): State<AppState>, Json(req): Json<SwitchVaul
             };
             if !path.is_absolute() {
                 return Err(Fault::new(StatusCode::UNPROCESSABLE_ENTITY, "Write the whole path of the folder, starting with / or ~/."));
+            }
+            if let Some(why) = is_blocked_host_path(&path) {
+                return Err(Fault::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    format!("That system or credential directory cannot be opened as a Mercury vault ({why})."),
+                ));
             }
             crew::launch::workspace_file(&path).map_err(|error| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, error.message))?;
             let vault = WorkspaceVault::open_or_init(&path, req.name.as_deref().unwrap_or("Mercury"))?;

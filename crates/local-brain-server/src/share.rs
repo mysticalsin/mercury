@@ -4,6 +4,7 @@
 //! SHA-256 digests. Lock state and expiry are re-verified on every external read.
 
 use std::collections::HashSet;
+use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Path, Query, State};
@@ -22,6 +23,12 @@ use crate::reply::{Answer, Fault};
 pub const MAX_SHARED_NOTES: usize = 8;
 pub const MAX_TTL_MINUTES: u32 = 15;
 
+const INVALID_SHARE_MSG: &str = "This temporary share token is invalid or expired.";
+
+fn canonical_vault(root: &FsPath) -> PathBuf {
+    std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShareAuditEntry {
@@ -32,6 +39,7 @@ pub struct ShareAuditEntry {
 #[derive(Debug, Clone)]
 struct ShareGrant {
     id: String,
+    vault_root: PathBuf,
     client_name: String,
     token_hash: [u8; 32],
     note_ids: Vec<String>,
@@ -101,6 +109,7 @@ pub fn router() -> Router<AppState> {
 
 async fn list_grants(State(app): State<AppState>) -> Answer {
     let now = Utc::now();
+    let current = canonical_vault(app.current_vault().root());
     let list: Vec<PublicShareGrant> = app
         .shares
         .grants
@@ -108,6 +117,7 @@ async fn list_grants(State(app): State<AppState>) -> Answer {
         .expect("shares lock")
         .iter()
         .rev()
+        .filter(|g| g.vault_root == current)
         .map(|g| g.to_public(now))
         .collect();
     Ok(Json(json!({ "ok": true, "grants": list, "maxNotes": MAX_SHARED_NOTES, "maxMinutes": MAX_TTL_MINUTES })))
@@ -127,8 +137,7 @@ fn default_ttl() -> u32 {
 }
 
 fn token_matches(a: &[u8; 32], b: &[u8; 32]) -> bool {
-    let diff = a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y));
-    std::hint::black_box(diff) == 0
+    guard::ct_eq(a, b)
 }
 
 async fn create_grant(State(app): State<AppState>, Json(req): Json<CreateGrantReq>) -> Answer {
@@ -157,7 +166,7 @@ async fn create_grant(State(app): State<AppState>, Json(req): Json<CreateGrantRe
     }
 
     let check_ids = unique_ids.clone();
-    let titles: Vec<String> = app
+    let (vault_root, titles): (PathBuf, Vec<String>) = app
         .work(move |v| {
             let mut resolved = Vec::with_capacity(check_ids.len());
             for id in &check_ids {
@@ -170,7 +179,7 @@ async fn create_grant(State(app): State<AppState>, Json(req): Json<CreateGrantRe
                 }
                 resolved.push(note.title);
             }
-            Ok(resolved)
+            Ok((canonical_vault(v.root()), resolved))
         })
         .await?;
 
@@ -179,6 +188,7 @@ async fn create_grant(State(app): State<AppState>, Json(req): Json<CreateGrantRe
     let expires_at = now + Duration::minutes(i64::from(req.ttl_minutes));
     let grant = ShareGrant {
         id: format!("shr_{}", &Uuid::new_v4().simple().to_string()[..10]),
+        vault_root,
         client_name,
         token_hash: hash_token(&token),
         note_ids: unique_ids,
@@ -205,8 +215,9 @@ async fn create_grant(State(app): State<AppState>, Json(req): Json<CreateGrantRe
 }
 
 async fn revoke_grant(State(app): State<AppState>, Path(id): Path<String>) -> Answer {
+    let current = canonical_vault(app.current_vault().root());
     let mut grants = app.shares.grants.lock().expect("shares lock");
-    let Some(grant) = grants.iter_mut().find(|g| g.id == id) else {
+    let Some(grant) = grants.iter_mut().find(|g| g.id == id && g.vault_root == current) else {
         return Err(Fault::missing("share grant"));
     };
     grant.revoked = true;
@@ -232,27 +243,25 @@ async fn read_shared_notes(
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or("");
     if raw_auth.is_empty() || !raw_auth.starts_with("merc_share_") {
-        return Err(Fault::new(StatusCode::UNAUTHORIZED, "Provide a valid temporary Mercury share token."));
+        return Err(Fault::new(StatusCode::UNAUTHORIZED, INVALID_SHARE_MSG));
     }
     let want_hash = hash_token(raw_auth);
     let now = Utc::now();
+    let current = canonical_vault(app.current_vault().root());
 
     let (client_name, expires_at, allowed_ids) = {
         let grants = app.shares.grants.lock().expect("shares lock");
         let mut matched: Option<&ShareGrant> = None;
         for grant in grants.iter() {
-            if token_matches(&grant.token_hash, &want_hash) {
+            if token_matches(&grant.token_hash, &want_hash) && grant.vault_root == current {
                 matched = Some(grant);
             }
         }
         let Some(grant) = matched else {
-            return Err(Fault::new(StatusCode::UNAUTHORIZED, "This temporary share token is invalid."));
+            return Err(Fault::new(StatusCode::UNAUTHORIZED, INVALID_SHARE_MSG));
         };
-        if grant.revoked {
-            return Err(Fault::new(StatusCode::UNAUTHORIZED, "This temporary share was revoked."));
-        }
-        if now >= grant.expires_at {
-            return Err(Fault::new(StatusCode::UNAUTHORIZED, "This temporary share has expired."));
+        if grant.revoked || now >= grant.expires_at {
+            return Err(Fault::new(StatusCode::UNAUTHORIZED, INVALID_SHARE_MSG));
         }
         (grant.client_name.clone(), grant.expires_at.to_rfc3339(), grant.note_ids.clone())
     };
@@ -267,8 +276,13 @@ async fn read_shared_notes(
     };
 
     let fetch_ids = target_ids.clone();
+    let expected_vault = current.clone();
     let notes: Vec<Value> = app
         .work(move |v| {
+            // Re-verify the active vault didn't switch while dispatching the blocking read.
+            if canonical_vault(v.root()) != expected_vault {
+                return Err(Fault::new(StatusCode::UNAUTHORIZED, INVALID_SHARE_MSG));
+            }
             let mut out = Vec::new();
             for id in &fetch_ids {
                 // Re-verify on every read: if a note was locked or deleted since sharing, exclude it immediately.
@@ -296,14 +310,14 @@ async fn read_shared_notes(
     {
         let now_after = Utc::now();
         let mut grants = app.shares.grants.lock().expect("shares lock");
-        let Some(grant) = grants.iter_mut().find(|g| token_matches(&g.token_hash, &want_hash)) else {
-            return Err(Fault::new(StatusCode::UNAUTHORIZED, "This temporary share token is invalid."));
+        let Some(grant) = grants
+            .iter_mut()
+            .find(|g| token_matches(&g.token_hash, &want_hash) && g.vault_root == current)
+        else {
+            return Err(Fault::new(StatusCode::UNAUTHORIZED, INVALID_SHARE_MSG));
         };
-        if grant.revoked {
-            return Err(Fault::new(StatusCode::UNAUTHORIZED, "This temporary share was revoked."));
-        }
-        if now_after >= grant.expires_at {
-            return Err(Fault::new(StatusCode::UNAUTHORIZED, "This temporary share has expired."));
+        if grant.revoked || now_after >= grant.expires_at {
+            return Err(Fault::new(StatusCode::UNAUTHORIZED, INVALID_SHARE_MSG));
         }
         grant.audit.push(ShareAuditEntry {
             at: now_after.to_rfc3339(),

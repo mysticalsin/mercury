@@ -1,14 +1,11 @@
 //! What a request must prove before any route sees it.
 
-use std::sync::LazyLock;
-
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use crew_core::{Error, Result, require};
 use percent_encoding::percent_decode_str;
-use regex::Regex;
 use ring::digest::{Digest, SHA256, digest};
 
 use super::{CrewState, Refusal};
@@ -42,13 +39,7 @@ impl Token {
 
     fn matches(&self, value: &str) -> bool {
         let candidate = digest(&SHA256, value.as_bytes());
-        let expected = self.0.as_ref();
-        let got = candidate.as_ref();
-        if got.len() != expected.len() {
-            return false;
-        }
-        let diff = got.iter().zip(expected).fold(0u8, |acc, (a, b)| acc | (a ^ b));
-        std::hint::black_box(diff) == 0
+        guard::ct_eq(candidate.as_ref(), self.0.as_ref())
     }
 }
 
@@ -76,19 +67,31 @@ fn signed_in(state: &CrewState, headers: &HeaderMap) -> bool {
         .any(|(key, token)| key == name && state.token.matches(token))
 }
 
-/// Sent to this computer by its own name.
-fn addressed(headers: &HeaderMap) -> std::result::Result<(), Refusal> {
-    static HOST: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^(localhost|127\.0\.0\.1)(:\d{1,5})?$").expect("host"));
-    require(HOST.is_match(text(headers, "host").unwrap_or("")), 403, "Use the local app window.")?;
+/// Sent to this computer by its own name (in LocalDesktop: `localhost` / `127.0.0.1` only;
+/// in OnPrem/SaaS: operator-pinned `MERCURY_ALLOWED_HOSTS` as well).
+fn addressed(headers: &HeaderMap, mode: workspace_core::tenant::DeploymentMode) -> std::result::Result<(), Refusal> {
+    let host = text(headers, "host").unwrap_or("");
+    let ok = if mode == workspace_core::tenant::DeploymentMode::LocalDesktop {
+        // Strict IPv4/localhost loopback only (rejects `[::1]`, userinfo `@`, invalid ports)
+        !host.starts_with('[') && crate::security::is_allowed_host(host)
+    } else {
+        crate::security::is_allowed_host(host)
+    };
+    require(ok, 403, "Use the local app window.")?;
     Ok(())
 }
 
 /// Not sent by a page of another site, or of another program on this computer.
-fn own_page(headers: &HeaderMap) -> std::result::Result<(), Refusal> {
-    addressed(headers)?;
+fn own_page(headers: &HeaderMap, mode: workspace_core::tenant::DeploymentMode) -> std::result::Result<(), Refusal> {
+    addressed(headers, mode)?;
     let host = text(headers, "host").unwrap_or("");
-    let same_origin = text(headers, "origin").is_none_or(|origin| origin == format!("http://{host}"));
+    let same_origin = text(headers, "origin").is_none_or(|origin| {
+        if mode == workspace_core::tenant::DeploymentMode::LocalDesktop {
+            origin == format!("http://{host}")
+        } else {
+            origin == format!("http://{host}") || origin == format!("https://{host}")
+        }
+    });
     let other_site = matches!(text(headers, "sec-fetch-site"), Some("cross-site" | "same-site"));
     require(same_origin && !other_site, 403, "Use the local app window.")?;
     Ok(())
@@ -97,7 +100,7 @@ fn own_page(headers: &HeaderMap) -> std::result::Result<(), Refusal> {
 /// `entering` is true when the address itself carried the token.
 fn admit(state: &CrewState, request: &Request, entering: bool) -> std::result::Result<(), Refusal> {
     let headers = request.headers();
-    own_page(headers)?;
+    own_page(headers, state.deployment_mode)?;
     let known = entering || signed_in(state, headers);
     require(known, 401, "Open Mercury from the app, or from the address it shows when it starts.")?;
     let same_account = text(headers, "x-account-instance").is_none_or(|instance| instance == state.instance);
@@ -148,6 +151,8 @@ fn enter(state: &CrewState, request: &Request) -> Option<Response> {
 }
 
 pub async fn check(State(state): State<CrewState>, request: Request, next: Next) -> Response {
+    let immutable_asset = matches!(*request.method(), Method::GET | Method::HEAD)
+        && request.uri().path().starts_with("/assets/");
     let entering = enter(&state, &request);
     let admitted = admit(&state, &request, entering.is_some()).and_then(|()| fits(&request));
     let mut response = match (admitted, entering) {
@@ -157,6 +162,12 @@ pub async fn check(State(state): State<CrewState>, request: Request, next: Next)
     };
     for (name, value) in HEADERS {
         response.headers_mut().insert(*name, HeaderValue::from_static(value));
+    }
+    if immutable_asset && response.status().is_success() {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
     }
     response
 }
@@ -169,9 +180,9 @@ pub async fn check_vault(State(state): State<CrewState>, request: Request, next:
     let returning = request.method() == Method::GET && path.starts_with("/api/oauth/") && path.ends_with("/callback");
     let shared_read = request.method() == Method::GET && path == "/api/share/read";
     let admitted = if returning {
-        addressed(request.headers())
+        addressed(request.headers(), state.deployment_mode)
     } else if path == "/mcp" || shared_read {
-        own_page(request.headers())
+        own_page(request.headers(), state.deployment_mode)
     } else {
         match admit(&state, &request, false) {
             Ok(()) => state.read(|_, _| Ok(())).await,

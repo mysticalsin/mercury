@@ -190,9 +190,13 @@ pub fn list_custom_mcp_servers(vault_root: &Path) -> Result<Vec<PublicMcpServer>
     Ok(hide_queries(vault_root)?.iter().map(to_public).collect())
 }
 
-async fn connect(url: &str, token: Option<&str>) -> Result<Client, String> {
+async fn connect(vault_root: Option<&Path>, url: &str, token: Option<&str>) -> Result<Client, String> {
     let url = validate_mcp_url(url).await?;
-    let http = Http::new("Mercury", Limits::new(20, 4 * 1024 * 1024)).map_err(|e| e.to_string())?;
+    let mut http = Http::new("Mercury", Limits::new(20, 4 * 1024 * 1024)).map_err(|e| e.to_string())?;
+    if let Some(root) = vault_root {
+        let root = root.to_path_buf();
+        http.on_device_only = Arc::new(move || crate::privacy::load_privacy_settings(&root).model_mode == "on_device_only");
+    }
     let client = Client::remote(Arc::new(http), reqwest::Url::parse(&url).map_err(|e| e.to_string())?);
     if let Some(token) = token.map(str::trim).filter(|t| !t.is_empty()) {
         client.authorize(bearer(token).map_err(|e| e.to_string())?);
@@ -201,7 +205,15 @@ async fn connect(url: &str, token: Option<&str>) -> Result<Client, String> {
 }
 
 pub async fn probe_remote_tools(url: &str, bearer_token: Option<&str>) -> Result<Vec<RemoteMcpTool>, String> {
-    let client = connect(url, bearer_token).await?;
+    probe_remote_tools_for_vault(None, url, bearer_token).await
+}
+
+async fn probe_remote_tools_for_vault(
+    vault_root: Option<&Path>,
+    url: &str,
+    bearer_token: Option<&str>,
+) -> Result<Vec<RemoteMcpTool>, String> {
+    let client = connect(vault_root, url, bearer_token).await?;
     let tools = client.tools().await.map_err(|e| e.to_string());
     client.close().await;
     Ok(tools?.into_iter().map(|t| RemoteMcpTool { name: t.name, description: t.description }).collect())
@@ -223,7 +235,7 @@ pub async fn add_custom_mcp_server(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let (tools, status) = match probe_remote_tools(&url, raw_token.as_deref()).await {
+    let (tools, status) = match probe_remote_tools_for_vault(Some(vault_root), &url, raw_token.as_deref()).await {
         Ok(t) => (t, "connected".to_string()),
         Err(e) => (Vec::new(), without_query(format!("error: {e}"), &url)),
     };
@@ -310,7 +322,7 @@ pub async fn invoke_custom_mcp_tool(
         }
         None => server.url.clone(),
     };
-    let client = connect(&url, token.as_deref()).await.map_err(|e| without_query(e, &url))?;
+    let client = connect(Some(vault_root), &url, token.as_deref()).await.map_err(|e| without_query(e, &url))?;
     let reply = async {
         let tools = client.tools().await.map_err(|e| e.to_string())?;
         let tool = tools.iter().find(|t| t.name == tool_name).ok_or_else(|| format!("{} has no tool named {tool_name}.", server.name))?;

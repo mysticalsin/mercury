@@ -268,18 +268,47 @@ fn replayed(op: &str) -> Option<&'static str> {
     }
 }
 
+fn payload_digest(payload: &Map<String, Value>) -> String {
+    let bytes = serde_json::to_vec(payload).unwrap_or_default();
+    workspace_core::embed::sha256_hex(&bytes)
+}
+
 /// Run a submission, or return what the same request id already produced.
-fn once(ctx: &Ctx, op: &str, request_id: &str, run: impl FnOnce() -> Result<Value>) -> Result<Value> {
+/// Returns `409 Conflict` if the same `X-Request-Id` is reused with a different `op` or payload (B10).
+fn once(
+    ctx: &Ctx,
+    op: &str,
+    request_id: &str,
+    payload_hash: &str,
+    run: impl FnOnce() -> Result<Value>,
+) -> Result<Value> {
     let Some(kind) = replayed(op).filter(|_| !request_id.is_empty()) else { return run() };
     valid(REQUEST_ID.is_match(request_id), "Invalid request ID.")?;
     let key = if kind == "job" { request_id.to_string() } else { format!("{kind}/{request_id}") };
     if let Some(id) = submitted(ctx, &key)? {
+        let guard_row: Option<(String, String)> = ctx
+            .db
+            .prepare_cached("SELECT op, payload_hash FROM submission_guards WHERE workspace=? AND actor=? AND request_id=?")?
+            .query_row(params![ctx.wid, ctx.actor, key], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        if let Some((prev_op, prev_hash)) = guard_row
+            && (prev_op != op || prev_hash != payload_hash)
+        {
+            return Err(Error::new(
+                409,
+                "This X-Request-Id was already used for a different action or payload.",
+            ));
+        }
         return Ok(ctx.own(&id, kind)?.view());
     }
     let result = run()?;
     ctx.db.execute(
         "INSERT INTO submissions VALUES(?,?,?,?)",
         params![ctx.wid, ctx.actor, key, result["id"].as_str()],
+    )?;
+    ctx.db.execute(
+        "INSERT OR REPLACE INTO submission_guards(workspace, actor, request_id, op, payload_hash, created) VALUES(?,?,?,?,?,?)",
+        params![ctx.wid, ctx.actor, key, op, payload_hash, now()],
     )?;
     Ok(result)
 }
@@ -291,8 +320,9 @@ async fn act(
     Body(payload): Body<Map<String, Value>>,
 ) -> Reply {
     let request_id = headers.get("x-request-id").map(|id| String::from_utf8_lossy(id.as_bytes()).to_string());
+    let hash = payload_digest(&payload);
     let act = move |ctx: &Ctx| {
-        once(ctx, &op, &request_id.unwrap_or_default(), || execute(ctx, &op, payload.into()))
+        once(ctx, &op, &request_id.unwrap_or_default(), &hash, || execute(ctx, &op, payload.into()))
     };
     state.edit(wid, act).await.map(public).map(Json)
 }
@@ -377,23 +407,26 @@ mod tests {
                 workspaces::create_workspace(db, &store.config, "owner@example.invalid", "Studio")
             })
             .unwrap();
-        let send = |op: &str, kind: &'static str, id: &str| {
+        let send = |op: &str, kind: &'static str, id: &str, hash: &str| {
             store.edit(&wid, "owner@example.invalid", |ctx| {
-                once(ctx, op, id, || Ok(ctx.create(kind, json!({"prompt": "/today"}), "private")?.view()))
+                once(ctx, op, id, hash, || Ok(ctx.create(kind, json!({"prompt": "/today"}), "private")?.view()))
             })
         };
         let count = |kind: &str| store.view(&wid, "owner@example.invalid", |ctx| Ok(ctx.all(kind)?.len())).unwrap();
-        let first = send("job.send", "job", "client-event-123").unwrap();
-        assert_eq!(send("job.send", "job", "client-event-123").unwrap()["id"], first["id"]);
+        let first = send("job.send", "job", "client-event-123", "hash-a").unwrap();
+        assert_eq!(send("job.send", "job", "client-event-123", "hash-a").unwrap()["id"], first["id"]);
         assert_eq!(count("job"), 1);
+        // B10: Reusing the same X-Request-Id with a different op or payload returns 409 Conflict.
+        assert_eq!(send("job.send", "job", "client-event-123", "hash-different").unwrap_err().status, 409);
+        assert_eq!(send("mail.prepare", "job", "client-event-123", "hash-a").unwrap_err().status, 409);
         // The same id for another kind of record is a separate submission.
-        let todo = send("todo.create", "todo", "client-event-123").unwrap();
-        assert_eq!(send("todo.create", "todo", "client-event-123").unwrap()["id"], todo["id"]);
+        let todo = send("todo.create", "todo", "client-event-123", "hash-todo").unwrap();
+        assert_eq!(send("todo.create", "todo", "client-event-123", "hash-todo").unwrap()["id"], todo["id"]);
         assert_eq!((count("todo"), count("job")), (1, 1));
-        assert_eq!(send("job.send", "job", "short").unwrap_err().status, 422);
+        assert_eq!(send("job.send", "job", "short", "hash-a").unwrap_err().status, 422);
         // Without an id, or for any other action, every submission runs.
-        send("job.send", "job", "").unwrap();
-        send("agent.hire", "job", "client-event-123").unwrap();
+        send("job.send", "job", "", "hash-a").unwrap();
+        send("agent.hire", "job", "client-event-123", "hash-a").unwrap();
         assert_eq!(count("job"), 3);
     }
 }

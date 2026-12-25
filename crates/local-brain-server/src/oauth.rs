@@ -218,9 +218,31 @@ impl OAuthProvider {
     }
 }
 
+fn canonical_vault(vault_root: &Path) -> PathBuf {
+    fs::canonicalize(vault_root).unwrap_or_else(|_| vault_root.to_path_buf())
+}
+
+fn vault_tag(vault_root: &Path) -> String {
+    let canon = canonical_vault(vault_root);
+    workspace_core::embed::sha256_hex(canon.to_string_lossy().as_bytes())[..12].to_string()
+}
+
+fn oauth_access_account(vault_root: &Path, provider: OAuthProvider) -> String {
+    format!("oauth_{}_{}_access", vault_tag(vault_root), provider.id())
+}
+
+fn oauth_refresh_account(vault_root: &Path, provider: OAuthProvider) -> String {
+    format!("oauth_{}_{}_refresh", vault_tag(vault_root), provider.id())
+}
+
+fn oauth_app_secret_account(vault_root: &Path, family: &str) -> String {
+    format!("oauth_app_{}_{}_secret", vault_tag(vault_root), family)
+}
+
 #[derive(Debug, Clone)]
 pub struct PendingOAuthFlow {
     pub state: String,
+    pub vault_root: PathBuf,
     pub provider: OAuthProvider,
     pub code_verifier: String,
     pub redirect_uri: String,
@@ -488,8 +510,10 @@ pub fn get_oauth_apps_summary(vault_root: &Path) -> OAuthAppsSummary {
             let hint = cid.as_deref().map(|c| {
                 if c == "broker" {
                     "Rain Edge Broker".to_string()
-                } else if c.len() > 14 {
-                    format!("{}…{}", &c[..8], &c[c.len() - 4..])
+                } else if c.chars().count() > 14 {
+                    let head: String = c.chars().take(8).collect();
+                    let tail: String = c.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+                    format!("{head}…{tail}")
                 } else {
                     c.to_string()
                 }
@@ -557,13 +581,17 @@ pub async fn save_oauth_app_config(
     if matches!(fam.as_str(), "google" | "microsoft" | "github" | "linear" | "slack" | "notion") {
         let cid = req.client_id.unwrap_or_default().trim().to_string();
         if cid.is_empty() {
-            disk.families.remove(&fam);
-            delete_secret(&format!("oauth_app_{fam}_secret"));
+            if let Some(prev) = disk.families.remove(&fam)
+                && let Some(acct) = prev.client_secret_sealed.as_deref().and_then(|s| s.strip_prefix("keychain:"))
+            {
+                delete_secret(acct);
+            }
+            delete_secret(&oauth_app_secret_account(vault_root, &fam));
         } else {
             let sealed_sec = match req.client_secret.map(|s| s.trim().to_string()) {
                 Some(s) if !s.is_empty() => Some(seal_purpose(
                     vault_root,
-                    &format!("oauth_app_{fam}_secret"),
+                    &oauth_app_secret_account(vault_root, &fam),
                     &format!("oauth_client_secret:{fam}"),
                     &s,
                 )?),
@@ -596,11 +624,12 @@ pub fn list_oauth_providers(
         Err(why) => (HashMap::new(), Some(why)),
     };
     let now = Utc::now();
+    let current_vault = canonical_vault(vault_root);
     let pending_providers: std::collections::HashSet<OAuthProvider> = pending
         .read()
         .map(|g| {
             g.values()
-                .filter(|f| (now - f.created_at).num_seconds() <= PENDING_TTL_SECS)
+                .filter(|f| f.vault_root == current_vault && (now - f.created_at).num_seconds() <= PENDING_TTL_SECS)
                 .map(|f| f.provider)
                 .collect()
         })
@@ -749,6 +778,7 @@ pub fn start_oauth_flow(
             state.clone(),
             PendingOAuthFlow {
                 state: state.clone(),
+                vault_root: canonical_vault(vault_root),
                 provider,
                 code_verifier,
                 redirect_uri: redirect_uri.clone(),
@@ -807,6 +837,9 @@ pub async fn complete_oauth_callback(
 
     if flow.provider != provider {
         return Err("OAuth callback provider mismatch (rejected for CSRF safety).".into());
+    }
+    if flow.vault_root != canonical_vault(vault_root) {
+        return Err("Active vault changed during OAuth sign-in. Restart the connection in the target vault.".into());
     }
     if (Utc::now() - flow.created_at).num_seconds() > PENDING_TTL_SECS {
         return Err("OAuth authorization session expired after 10 minutes. Please retry.".into());
@@ -930,7 +963,7 @@ pub async fn complete_oauth_callback(
     change_connections(vault_root, |conns| {
     let access_sealed = seal_purpose(
         vault_root,
-        &format!("oauth_{}_access", provider.id()),
+        &oauth_access_account(vault_root, provider),
         &format!("oauth_access:{}", provider.id()),
         &access_token,
     )?;
@@ -938,7 +971,7 @@ pub async fn complete_oauth_callback(
         // The refresh token goes only where the sign-in was completed.
         Some(rt) => Some(seal_bound_as(
             vault_root,
-            &format!("oauth_{}_refresh", provider.id()),
+            &oauth_refresh_account(vault_root, provider),
             &format!("oauth_refresh:{}", provider.id()),
             &rt,
             &validated_token_url,
@@ -1159,12 +1192,12 @@ fn keep_refreshed(
             .ok_or_else(|| format!("{} was disconnected meanwhile.", provider.display_name()))?;
         now.access_token_sealed = Some(seal_purpose(
             vault_root,
-            &format!("oauth_{}_access", provider.id()),
+            &oauth_access_account(vault_root, provider),
             &format!("oauth_access:{}", provider.id()),
             access,
         )?);
         if let Some(rotated) = rotated {
-            let account = format!("oauth_{}_refresh", provider.id());
+            let account = oauth_refresh_account(vault_root, provider);
             now.refresh_token_sealed = Some(seal_bound_as(
                 vault_root,
                 &account,
@@ -1210,10 +1243,18 @@ fn disconnect_oauth_provider_with(
     // Always load and update the connections file BEFORE deleting Keychain tokens so a damaged
     // or unavailable settings file never wipes saved credentials.
     let mut conns = load_all_connections(vault_root)?;
-    conns.remove(provider.id());
+    let removed = conns.remove(provider.id());
     save_all_connections(vault_root, &conns)?;
-    forget(&format!("oauth_{}_access", provider.id()));
-    forget(&format!("oauth_{}_refresh", provider.id()));
+    forget(&oauth_access_account(vault_root, provider));
+    forget(&oauth_refresh_account(vault_root, provider));
+    if let Some(prev) = removed {
+        if let Some(acct) = prev.access_token_sealed.as_deref().and_then(|s| s.strip_prefix("keychain:")) {
+            forget(acct);
+        }
+        if let Some(acct) = prev.refresh_token_sealed.as_deref().and_then(|s| s.strip_prefix("keychain:")) {
+            forget(acct);
+        }
+    }
     Ok(())
 }
 
@@ -1246,7 +1287,7 @@ pub fn render_callback_html(title: &str, detail: &str, ok: bool) -> String {
   <p>{safe_detail}</p>
   <p class="foot">Credentials sealed in local Keychain · You may safely close this tab and return to Mercury.</p>
 </div>
-<script>try {{ if (window.opener) window.opener.postMessage({{ type: "mercury:oauth:complete", ok: {ok} }}, "*"); }} catch (e) {{}}</script>
+<script>try {{ if (window.opener) window.opener.postMessage({{ type: "mercury:oauth:complete", ok: {ok} }}, window.location.origin); }} catch (e) {{}}</script>
 </body></html>"#
     )
 }

@@ -17,6 +17,7 @@ use regex::Regex;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::json;
 use tokio::net::TcpListener;
+#[cfg(feature = "voice")]
 use tokio::sync::oneshot;
 use workspace_core::WorkspaceVault;
 
@@ -167,14 +168,33 @@ pub struct Mercury {
     app: Router,
     state: CrewState,
     providers: Arc<Providers>,
-    /// Speech comes with the vault.
+    /// Speech comes with the vault (when compiled with the `voice` feature).
+    #[cfg(feature = "voice")]
     voice: Option<Arc<voice::Voice>>,
+    app_closing: Option<tokio_util::sync::CancellationToken>,
     token: String,
 }
 
 impl Mercury {
     /// The workspace, the vault and the interface behind one sign-in. `port` is the one already bound.
     pub fn open(vault: WorkspaceVault, program: String, port: u16, ui: Option<PathBuf>) -> Result<Self> {
+        Self::open_with_mode(
+            vault,
+            program,
+            port,
+            ui,
+            workspace_core::tenant::DeploymentMode::LocalDesktop,
+        )
+    }
+
+    /// Opens Mercury with an explicit `DeploymentMode` (`local`, `on-prem`, or `saas`).
+    pub fn open_with_mode(
+        vault: WorkspaceVault,
+        program: String,
+        port: u16,
+        ui: Option<PathBuf>,
+        mode: workspace_core::tenant::DeploymentMode,
+    ) -> Result<Self> {
         let config = Config {
             models: RwLock::new(models()),
             user: workspaces::LOCAL.into(),
@@ -183,47 +203,105 @@ impl Mercury {
             ..Config::default()
         };
         let token = token()?;
-        let state = CrewState::open(workspace_file(vault.root())?, config, port, &token)?;
-        let vault = AppState::new(vault, program, format!("http://127.0.0.1:{port}"));
+        let metrics = crate::telemetry::Metrics::new(mode);
+        let state = CrewState::open_with_mode(workspace_file(vault.root())?, config, port, &token, mode, metrics.clone())?;
+        let app_state = AppState::with_mode_and_metrics(
+            vault,
+            program,
+            format!("http://127.0.0.1:{port}"),
+            mode,
+            metrics.clone(),
+        );
         let providers = Providers::new({
-            let vault = vault.clone();
+            let vault = app_state.clone();
             move || vault.registry()
         });
-        let voice = Some(vault.voice.clone());
-        let app = behind_sign_in(&state, build_router(vault, None)).merge(router(state.clone(), ui));
-        Ok(Self { app, state, providers, voice, token })
+        #[cfg(feature = "voice")]
+        let voice = Some(app_state.voice.clone());
+        let app_closing = Some(app_state.closing.clone());
+        let protected = behind_sign_in(&state, build_router(app_state, None)).merge(router(state.clone(), ui));
+        let app = crate::telemetry::probe_routes(metrics.clone(), Some(state.store.clone()))
+            .merge(protected)
+            .layer(axum::middleware::from_fn_with_state(
+                metrics,
+                crate::telemetry::request_trace_middleware,
+            ));
+        Ok(Self {
+            app,
+            state,
+            providers,
+            #[cfg(feature = "voice")]
+            voice,
+            app_closing,
+            token,
+        })
     }
 
     pub fn token(&self) -> &str {
         &self.token
     }
 
-    /// Serves until `stop` resolves, then lets the background work end.
+    /// Serves until `stop` resolves, then drains, stops background workers, and checkpoints WAL.
     pub async fn serve(self, listener: TcpListener, stop: impl Future<Output = ()> + Send + 'static) -> Outcome {
-        let Self { app, state, providers, voice, .. } = self;
+        let Self {
+            app,
+            state,
+            providers,
+            #[cfg(feature = "voice")]
+            voice,
+            app_closing,
+            ..
+        } = self;
         let background = state.start(providers.clone());
         let store = state.store.clone();
+        let store_for_checkpoint = state.store.clone();
         tokio::spawn(async move { providers.refresh(&store.config).await });
+        #[cfg(feature = "voice")]
         let (silent, speech) = oneshot::channel();
         let stop = async move {
             stop.await;
+            state.metrics.set_draining(true);
+            if let Some(closing) = app_closing {
+                closing.cancel();
+            }
             // First, because an answer still being heard would keep the server open.
+            #[cfg(feature = "voice")]
             let _ = silent.send(tokio::task::spawn_blocking(move || voice.inspect(|voice| voice.close())));
             // Streams end here, so the server does not wait for them.
             state.close();
         };
         let served = axum::serve(listener, app).with_graceful_shutdown(stop).await;
-        tokio::task::spawn_blocking(move || background.stop()).await?;
+        tokio::task::spawn_blocking(move || {
+            background.stop();
+            let _ = store_for_checkpoint.checkpoint_truncate();
+        })
+        .await?;
+        #[cfg(feature = "voice")]
         if let Ok(speech) = speech.await {
             speech.await?;
         }
         Ok(served?)
     }
 
-    /// Prints the address to open and serves until the process is asked to stop.
+    /// Prints the address to open (in LocalDesktop mode only — never logs launch tokens in On-Prem/SaaS)
+    /// and serves until the process is asked to stop.
     pub async fn serve_process(self, listener: TcpListener) -> Outcome {
         let port = listener.local_addr()?.port();
-        println!("{}", json!({"url": format!("http://127.0.0.1:{port}/?k={}", self.token)}));
+        if self.state.deployment_mode == workspace_core::tenant::DeploymentMode::LocalDesktop {
+            println!("{}", json!({"url": format!("http://127.0.0.1:{port}/?k={}", self.token)}));
+        } else {
+            println!(
+                "{}",
+                json!({
+                    "status": "listening",
+                    "mode": self.state.deployment_mode.as_str(),
+                    "port": port,
+                    "healthz": format!("http://127.0.0.1:{port}/healthz"),
+                    "readyz": format!("http://127.0.0.1:{port}/readyz"),
+                    "metrics": format!("http://127.0.0.1:{port}/metrics"),
+                })
+            );
+        }
         self.serve(listener, stopped()).await
     }
 }
@@ -241,9 +319,29 @@ pub async fn run(flags: Flags, vault: Option<PathBuf>) -> Outcome {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, flags.port)).await?;
     let port = listener.local_addr()?.port();
     let token = token().map_err(|error| error.message)?;
-    let state = CrewState::open(db, config, port, &token).map_err(|error| error.message)?;
-    let app = router(state.clone(), flags.ui_dir);
-    Mercury { app, state, providers, voice: None, token }.serve_process(listener).await
+    let mode = std::env::var("MERCURY_MODE")
+        .ok()
+        .and_then(|raw| workspace_core::tenant::DeploymentMode::parse(&raw).ok())
+        .unwrap_or(workspace_core::tenant::DeploymentMode::LocalDesktop);
+    let metrics = crate::telemetry::Metrics::new(mode);
+    let state = CrewState::open_with_mode(db, config, port, &token, mode, metrics.clone()).map_err(|error| error.message)?;
+    let app = crate::telemetry::probe_routes(metrics.clone(), Some(state.store.clone()))
+        .merge(router(state.clone(), flags.ui_dir))
+        .layer(axum::middleware::from_fn_with_state(
+            metrics,
+            crate::telemetry::request_trace_middleware,
+        ));
+    Mercury {
+        app,
+        state,
+        providers,
+        #[cfg(feature = "voice")]
+        voice: None,
+        app_closing: None,
+        token,
+    }
+    .serve_process(listener)
+    .await
 }
 
 async fn stopped() {
@@ -265,6 +363,7 @@ async fn stopped() {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "voice")]
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
@@ -319,8 +418,10 @@ mod tests {
     }
 
     /// Remembers that it was closed.
+    #[cfg(feature = "voice")]
     struct Ear(Arc<AtomicBool>);
 
+    #[cfg(feature = "voice")]
     impl voice::Engine for Ear {
         fn choose(&self, _: Option<&str>, _: &str) -> voice::Result<String> {
             Err(voice::Error::Cancelled)
@@ -333,6 +434,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "voice")]
     #[tokio::test]
     async fn stopping_frees_the_speech_model() {
         let dir = tempfile::tempdir().unwrap();
@@ -347,6 +449,7 @@ mod tests {
             state: CrewState::open(dir.path().join("workspace.sqlite"), config, port, "token").unwrap(),
             providers: Providers::new(|| Err("No models here.".into())),
             voice: Some(speech),
+            app_closing: None,
             token: "token".into(),
         };
         mercury.serve(listener, async {}).await.unwrap();

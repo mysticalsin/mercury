@@ -4,9 +4,17 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["voice"]
+voice = ["dep:voice"]
+
 [[bin]]
 name = "local-brain"
 path = "src/main.rs"
+
+[[test]]
+name = "voice_http"
+required-features = ["voice"]
 
 [dependencies]
 agent-engine.workspace = true
@@ -34,7 +42,7 @@ tower-http.workspace = true
 tracing = { workspace = true }
 tracing-subscriber.workspace = true
 uuid.workspace = true
-voice.workspace = true
+voice = { workspace = true, optional = true }
 workspace-core = { path = "../workspace-core" }
 
 [dev-dependencies]

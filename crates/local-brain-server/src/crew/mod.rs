@@ -50,6 +50,9 @@ pub struct Inner {
     /// The only identity this process answers for.
     pub actor: String,
     pub client: Client,
+    pub deployment_mode: workspace_core::tenant::DeploymentMode,
+    pub metrics: Arc<crate::telemetry::Metrics>,
+    pub rate_limiter: crate::tenant_guard::TenantRateLimiter,
     instance: String,
     token: guard::Token,
     contact: Contact,
@@ -69,6 +72,18 @@ impl std::ops::Deref for CrewState {
 impl CrewState {
     /// `port` is the one already bound, so a failed launch never touches the running one's session.
     pub fn open(db: PathBuf, config: Config, port: u16, token: &str) -> Result<Self> {
+        let mode = workspace_core::tenant::DeploymentMode::LocalDesktop;
+        Self::open_with_mode(db, config, port, token, mode, crate::telemetry::Metrics::new(mode))
+    }
+
+    pub fn open_with_mode(
+        db: PathBuf,
+        config: Config,
+        port: u16,
+        token: &str,
+        deployment_mode: workspace_core::tenant::DeploymentMode,
+        metrics: Arc<crate::telemetry::Metrics>,
+    ) -> Result<Self> {
         let actor = workspaces::address(&config.user)?;
         let config = Config { user: actor.clone(), ..config };
         let folder_config = folder_config::FolderConfig::open(&db, &config);
@@ -85,6 +100,9 @@ impl CrewState {
             folder_config,
             actor,
             client,
+            deployment_mode,
+            metrics,
+            rate_limiter: crate::tenant_guard::TenantRateLimiter::new(),
             instance,
             token: guard::Token::new(token)?,
             contact: Contact::default(),
@@ -185,7 +203,10 @@ impl Background {
 /// The workspace routes and, for every other path, the interface files. Everything needs the token.
 pub fn router(state: CrewState, ui: Option<PathBuf>) -> Router {
     let missing = || async { Refusal(Error::new(404, "Not Found")) };
-    let router = routes().merge(events::routes()).route("/api/{*rest}", axum::routing::any(missing));
+    let router = routes()
+        .merge(events::routes())
+        .merge(crate::enterprise_admin::routes())
+        .route("/api/{*rest}", axum::routing::any(missing));
     let router = router.method_not_allowed_fallback(|| async { Refusal(Error::new(405, "Method Not Allowed")) });
     let router = match ui {
         Some(folder) => {

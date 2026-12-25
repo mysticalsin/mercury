@@ -125,6 +125,19 @@ fn refuse(why: impl Into<String>) -> Fault {
 
 // ---- Address and token ----
 
+fn env_bridge_origin() -> Option<(Url, String)> {
+    let raw = std::env::var("MERCURY_ENTERPRISE_BRIDGE_URL").ok()?;
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let url = Url::parse(trimmed).ok()?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    Some((url, trimmed.to_string()))
+}
+
 /// "dev" for the hosts of the development server, and so on.
 fn environment(host: &str) -> Option<&str> {
     let name = host.strip_suffix(SITE)?;
@@ -132,31 +145,38 @@ fn environment(host: &str) -> Option<&str> {
     (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).then_some(name)
 }
 
-fn parsed(raw: &str) -> std::result::Result<(Url, bool), String> {
+fn parsed(raw: &str) -> std::result::Result<(Url, bool, Option<String>), String> {
     let wrong = "This is not the address of the Rain department server. Copy it there from Settings > Mercury Desktop Gateway > Connect Mercury.";
     let url = Url::parse(raw.trim()).map_err(|_| wrong)?;
     let host = url.host_str().unwrap_or_default();
     let here = url.scheme() == "http" && matches!(host, "localhost" | "127.0.0.1" | "[::1]");
     let known = url.scheme() == "https" && url.port().is_none() && environment(host).is_some();
-    if !(here || known) || !url.username().is_empty() || url.password().is_some() {
+    let pinned = env_bridge_origin().and_then(|(allowed, full)| {
+        let same_origin = url.origin() == allowed.origin() && url.scheme() == "https";
+        same_origin.then_some(full)
+    });
+    if !(here || known || pinned.is_some()) || !url.username().is_empty() || url.password().is_some() {
         return Err(wrong.into());
     }
-    Ok((url, here))
+    Ok((url, here, pinned))
 }
 
 /// The bridge behind any address of the department server. The token goes nowhere else.
 pub fn validate_enterprise_url(raw: &str) -> std::result::Result<String, String> {
-    let (url, here) = parsed(raw)?;
+    let (url, here, pinned) = parsed(raw)?;
     if here {
         return Ok(format!("{}{}", url.origin().ascii_serialization(), url.path().trim_end_matches('/')));
+    }
+    if let Some(custom) = pinned {
+        return Ok(custom);
     }
     Ok(format!("https://secondary-mcp-{}{SITE}/bridge", environment(url.host_str().unwrap_or_default()).unwrap_or_default()))
 }
 
 /// The page of the department server where a person makes a token.
 pub fn sign_in_page(raw: &str) -> std::result::Result<String, String> {
-    let (url, here) = parsed(raw)?;
-    if here {
+    let (url, here, pinned) = parsed(raw)?;
+    if here || pinned.is_some() {
         return Ok(format!("{}/settings", url.origin().ascii_serialization()));
     }
     Ok(format!("https://secondary-api-{}{SITE}/settings", environment(url.host_str().unwrap_or_default()).unwrap_or_default()))
@@ -193,7 +213,7 @@ fn save(root: &Path, config: &Stored) -> Result<()> {
 
 fn token_of(root: &Path, config: &Stored) -> std::result::Result<String, String> {
     let known: Vec<&str> = match parsed(&config.server_url) {
-        Ok((_, false)) => vec![config.server_url.as_str()],
+        Ok((_, false, _)) => vec![config.server_url.as_str()],
         _ => Vec::new(),
     };
     let token = open_bound_as(root, &config.token, "enterprise_pat", &config.server_url, &known)
@@ -406,23 +426,32 @@ pub async fn push_to_enterprise(vault: &WorkspaceVault, req: EnterprisePushReque
     if content.encode_utf16().count() > MOST_CHARS {
         return Err(Fault::new(StatusCode::PAYLOAD_TOO_LARGE, "This text is too long to send. The department server takes 48,000 characters at a time. Send a shorter part of it.").with("code", "payload_too_large"));
     }
-    // Private lines and credentials must not leave this computer, not even to be checked
-    // elsewhere. The department server checks the rest again.
+    // Private lines, credentials, financial DLP, and prompt-injection payloads must not leave
+    // this computer, not even to be checked elsewhere. The department server checks the rest again.
     let mut checked = preview_privacy_firewall(&title, &content);
     checked.redacted_secrets.extend(scrub_secrets(&title).classes);
     if !checked.redacted_secrets.is_empty() {
         let kinds = checked.redacted_secrets;
         return Err(refuse(format!("This text holds a password or key ({}). Take it out before you send it.", kinds.join(", ").replace('_', " "))).with("code", "memory_defense_blocked").with("matchedTypes", kinds));
     }
-    if checked.clean_text.trim().is_empty() {
-        return Err(refuse("Every line of this text is private, so there is nothing to send.").with("code", "nothing_left_after_firewall"));
+    if !checked.prompt_threats.is_empty() {
+        let rules: Vec<String> = checked.prompt_threats.iter().map(|t| t.rule_id.clone()).collect();
+        return Err(refuse(format!(
+            "This text contains untrusted prompt-injection instructions ({}). Remove them before sending to a department.",
+            rules.join(", ")
+        ))
+        .with("code", "prompt_injection_blocked")
+        .with("matchedTypes", rules));
     }
+    let cleared = checked
+        .clear_for_enterprise()
+        .map_err(|_| refuse("Every line of this text is private, so there is nothing to send.").with("code", "nothing_left_after_firewall"))?;
     let body = json!({
         "sourceType": "inline",
         "sourceApp": "Mercury",
         "targetBrainId": target.brain_id,
-        "title": checked.clean_title,
-        "content": checked.clean_text,
+        "title": cleared.clean_title,
+        "content": cleared.clean_text,
         "mode": req.mode.or(rule.map(|r| r.push_mode)).unwrap_or_else(|| "meeting_notes".into()),
         "dryRun": req.dry_run,
         "acknowledgedFlags": req.acknowledged_flags,

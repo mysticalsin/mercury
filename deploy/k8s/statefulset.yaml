@@ -1,0 +1,138 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mercury-enterprise
+  namespace: mercury
+  labels:
+    app.kubernetes.io/name: mercury
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: mercury-enterprise
+spec:
+  serviceName: mercury-enterprise
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mercury
+      app.kubernetes.io/component: server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mercury
+        app.kubernetes.io/component: server
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "47200"
+        prometheus.io/path: "/metrics"
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mercury
+          image: ghcr.io/mysticalsin/mercury-enterprise:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 47200
+              protocol: TCP
+          env:
+            - name: MERCURY_MODE
+              value: "on-prem"
+            - name: MERCURY_HOST
+              value: "0.0.0.0"
+            - name: MERCURY_PORT
+              value: "47200"
+            - name: MERCURY_VAULT
+              value: "/var/lib/mercury/vault"
+            - name: MERCURY_STATE_DIR
+              value: "/var/lib/mercury/state"
+            - name: MERCURY_LOG_FORMAT
+              value: "json"
+            - name: MERCURY_ALLOWED_HOSTS
+              valueFrom:
+                configMapKeyRef:
+                  name: mercury-config
+                  key: allowed_hosts
+            - name: MERCURY_ALLOWED_ORIGINS
+              valueFrom:
+                configMapKeyRef:
+                  name: mercury-config
+                  key: allowed_origins
+            - name: MERCURY_LAUNCH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: mercury-secrets
+                  key: launch_token
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "2000m"
+              memory: "2Gi"
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          volumeMounts:
+            - name: mercury-data
+              mountPath: /var/lib/mercury
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 256Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: mercury-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 50Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mercury-enterprise
+  namespace: mercury
+  labels:
+    app.kubernetes.io/name: mercury
+    app.kubernetes.io/component: server
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: mercury
+    app.kubernetes.io/component: server
+  ports:
+    - name: http
+      port: 47200
+      targetPort: http
+      protocol: TCP

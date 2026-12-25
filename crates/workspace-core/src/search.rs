@@ -341,9 +341,10 @@ impl Index {
                 }) += 1.0 / (FUSION + place as f64 + 1.0);
             }
         };
+        let meaning = self.by_meaning(query, limit.max(CANDIDATES));
         let db = self.read.lock().expect("index lock");
         rank(self.by_word(&db, &words, limit.max(CANDIDATES)).unwrap_or_default());
-        rank(self.by_meaning(query, limit.max(CANDIDATES)));
+        rank(meaning);
         order.sort_by(|a, b| scores[b].total_cmp(&scores[a]));
         let results = order.iter().take(limit).filter_map(|row| hit(&db, *row, scores[row], &words).ok()).collect();
         SearchResults { engine: self.engine().into(), elapsed_ms: started.elapsed().as_secs_f64() * 1000.0, results }
@@ -521,6 +522,7 @@ fn connect(file: &Path) -> Result<Connection> {
              COMMIT;"
         ))?;
     }
+    db.execute_batch("CREATE INDEX IF NOT EXISTS docs_by_model ON docs(model);")?;
     db.execute_batch(&format!(
         "CREATE VIRTUAL TABLE temp.one USING fts5(title, tags, body, tokenize = '{TOKENIZE}');
          CREATE VIRTUAL TABLE temp.one_terms USING fts5vocab(temp, one, instance);

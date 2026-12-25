@@ -8,13 +8,16 @@
 //! - `local-brain doctor`  : Inspect vault health, unlinked mentions, and detected MCP / local LLM status
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use crew_core::brain_mcp::BrainServer;
 use local_brain_server::crew::launch::{self, Mercury};
+use local_brain_server::telemetry;
 use mcp_server::connect::{detect_clients, install_client_config};
 use mcp_server::run_stdio_server;
 use workspace_core::WorkspaceVault;
+use workspace_core::tenant::DeploymentMode;
 
 #[derive(Parser)]
 #[command(
@@ -27,6 +30,10 @@ struct Cli {
     #[arg(long, global = true, env = "MERCURY_VAULT")]
     vault: Option<PathBuf>,
 
+    /// Structured log format (`text` or `json`)
+    #[arg(long, global = true, env = "MERCURY_LOG_FORMAT")]
+    log_format: Option<String>,
+
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -35,13 +42,21 @@ struct Cli {
 enum Commands {
     /// Start Mercury and print the address to open
     Serve {
-        #[arg(long, default_value = "127.0.0.1")]
+        #[arg(long, env = "MERCURY_HOST", default_value = "127.0.0.1")]
         host: String,
-        #[arg(long, default_value_t = 47200)]
+        #[arg(long, env = "MERCURY_PORT", default_value_t = 47200)]
         port: u16,
+        /// Deployment topology (`local`, `on-prem`, or `saas`)
+        #[arg(long, env = "MERCURY_MODE", default_value = "local")]
+        mode: String,
         /// Optional static web UI dist directory
-        #[arg(long)]
+        #[arg(long, env = "MERCURY_UI_DIR")]
         ui_dir: Option<PathBuf>,
+    },
+    /// Probe `/healthz` or `/readyz` from inside a distroless container (exits 0 on HTTP 200)
+    Healthcheck {
+        #[arg(long, env = "MERCURY_HEALTH_URL", default_value = "http://127.0.0.1:47200/healthz")]
+        url: String,
     },
     /// Start the agent workspace on loopback. Prints one JSON line with the address to open
     Crew(launch::Flags),
@@ -81,27 +96,32 @@ fn current_binary_path() -> String {
         .unwrap_or_else(|_| "local-brain".into())
 }
 
-/// Standard output belongs to the address line and to the stdio MCP protocol.
-fn log_to_stderr() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
-    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
-}
-
 #[tokio::main]
 async fn main() -> launch::Outcome {
     let cli = Cli::parse();
     let vault = cli.vault.clone();
     let vault_dir = cli.vault.unwrap_or_else(launch::default_vault);
+    let log_format = cli.log_format.clone();
     let bin = current_binary_path();
 
     match cli.command.unwrap_or(Commands::Serve {
-        host: "127.0.0.1".into(),
-        port: 47200,
-        ui_dir: None,
+        host: std::env::var("MERCURY_HOST").unwrap_or_else(|_| "127.0.0.1".into()),
+        port: std::env::var("MERCURY_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(47200),
+        mode: std::env::var("MERCURY_MODE").unwrap_or_else(|_| "local".into()),
+        ui_dir: std::env::var_os("MERCURY_UI_DIR").map(PathBuf::from),
     }) {
         Commands::Crew(flags) => {
-            log_to_stderr();
+            telemetry::init_logging(log_format.as_deref());
             launch::run(flags, vault).await?;
+        }
+        Commands::Healthcheck { url } => {
+            let client = guard::net::client_builder()
+                .timeout(Duration::from_secs(5))
+                .build()?;
+            let resp = client.get(&url).send().await?;
+            if !resp.status().is_success() {
+                return Err(format!("healthcheck failed: HTTP {}", resp.status()).into());
+            }
         }
         Commands::Mcp => {
             // Never log to stdout in stdio MCP mode!
@@ -171,8 +191,9 @@ async fn main() -> launch::Outcome {
                 );
             }
         }
-        Commands::Serve { host, port, ui_dir } => {
-            log_to_stderr();
+        Commands::Serve { host, port, mode, ui_dir } => {
+            telemetry::init_logging(log_format.as_deref());
+            let deployment_mode = DeploymentMode::parse(&mode)?;
             let vault = WorkspaceVault::open_or_init(&vault_dir, "Mercury")?;
             let static_dir = ui_dir.or_else(|| {
                 let candidate = PathBuf::from("apps/desktop/dist");
@@ -180,8 +201,14 @@ async fn main() -> launch::Outcome {
             });
             let listener = tokio::net::TcpListener::bind(format!("{host}:{port}")).await?;
             let port = listener.local_addr()?.port();
-            let mercury = Mercury::open(vault, bin, port, static_dir).map_err(|error| error.message)?;
-            tracing::info!("Mercury listens on http://{host}:{port}");
+            let mercury = Mercury::open_with_mode(vault, bin, port, static_dir, deployment_mode)
+                .map_err(|error| error.message)?;
+            tracing::info!(
+                mode = deployment_mode.as_str(),
+                host = %host,
+                port = port,
+                "Mercury server listening"
+            );
             mercury.serve_process(listener).await?;
         }
     }

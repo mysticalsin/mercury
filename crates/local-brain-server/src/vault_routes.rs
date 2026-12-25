@@ -205,7 +205,37 @@ fn refused(error: FormatError) -> Fault {
 }
 
 async fn unlock_note(State(app): App, Path(id): Path<String>, Json(with): Json<Passphrase>) -> Answer {
-    app.work(move |v| Ok(Json(json!({ "ok": true, "note": v.unlock_note(&id, &with.passphrase, with.persist_unlocked).map_err(refused)? })))).await
+    let vault_key = app.current_vault().root().display().to_string();
+    if let Err(retry_after) = app.unlock_lockout.check_allowed(&vault_key, &id) {
+        return Err(Fault::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("Too many failed unlock attempts for this note. Try again in {retry_after} seconds."),
+        )
+        .with("retryAfterSeconds", retry_after));
+    }
+    let note_id = id.clone();
+    let result = app
+        .work(move |v| Ok(v.unlock_note(&note_id, &with.passphrase, with.persist_unlocked).map_err(refused)?))
+        .await;
+    match result {
+        Ok(note) => {
+            app.unlock_lockout.record_success(&vault_key, &id);
+            Ok(Json(json!({ "ok": true, "note": note })))
+        }
+        Err(err) => {
+            if err.status == StatusCode::UNAUTHORIZED {
+                app.metrics.inc_unlock_failure();
+                if let Some(retry_after) = app.unlock_lockout.record_failure(&vault_key, &id) {
+                    return Err(Fault::new(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        format!("Too many failed unlock attempts for this note. Locked for {retry_after} seconds."),
+                    )
+                    .with("retryAfterSeconds", retry_after));
+                }
+            }
+            Err(err)
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -236,7 +266,33 @@ async fn add_attachment(State(app): App, Path(id): Path<String>, Json(new): Json
 
 async fn attachment(app: AppState, id: String, name: String, passphrase: Option<String>) -> Reply {
     let locked = passphrase.is_some();
-    let (about, content) = app.work(move |v| v.read_attachment(&id, &name, passphrase.as_deref()).map_err(|e| if locked { refused(e) } else { e.into() })).await?;
+    let vault_key = app.current_vault().root().display().to_string();
+    if locked && let Err(retry_after) = app.unlock_lockout.check_allowed(&vault_key, &id) {
+        return Err(Fault::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("Too many failed unlock attempts for this note. Try again in {retry_after} seconds."),
+        )
+        .with("retryAfterSeconds", retry_after));
+    }
+    let note_id = id.clone();
+    let res = app
+        .work(move |v| v.read_attachment(&note_id, &name, passphrase.as_deref()).map_err(|e| if locked { refused(e) } else { e.into() }))
+        .await;
+    let (about, content) = match res {
+        Ok(pair) => {
+            if locked {
+                app.unlock_lockout.record_success(&vault_key, &id);
+            }
+            pair
+        }
+        Err(err) => {
+            if locked && err.status == StatusCode::UNAUTHORIZED {
+                app.metrics.inc_unlock_failure();
+                let _ = app.unlock_lockout.record_failure(&vault_key, &id);
+            }
+            return Err(err);
+        }
+    };
     // Only plain pictures are shown in the window. Anything else could run as a page.
     let picture = matches!(about.mime.as_str(), "image/png" | "image/jpeg" | "image/webp" | "image/gif");
     Ok(file(&about.name, if picture { &about.mime } else { "application/octet-stream" }, picture, content))

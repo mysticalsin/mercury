@@ -90,6 +90,15 @@ pub fn list_threads(vault_root: &Path) -> Vec<ChatThread> {
     out
 }
 
+pub fn load_thread(vault_root: &Path, id: &str) -> Option<ChatThread> {
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+        return None;
+    }
+    let p = vault_root.join(CHATS_DIR).join(format!("{id}.json"));
+    let bytes = fs::read(&p).ok()?;
+    serde_json::from_slice::<ChatThread>(&bytes).ok()
+}
+
 fn save_thread(vault_root: &Path, thread: &ChatThread) -> Result<(), String> {
     let content = serde_json::to_vec_pretty(thread).map_err(|e| e.to_string())?;
     atomic_write(&vault_root.join(CHATS_DIR).join(format!("{}.json", thread.id)), &content).map_err(|e| e.to_string())
@@ -241,7 +250,7 @@ pub async fn ask_mind(
     let mut thread = req
         .thread_id
         .as_deref()
-        .and_then(|tid| list_threads(vault.root()).into_iter().find(|t| t.id == tid))
+        .and_then(|tid| load_thread(vault.root(), tid))
         .unwrap_or_else(|| ChatThread {
             id: format!("chat_{}", &Uuid::new_v4().simple().to_string()[..8]),
             title: prompt.chars().take(54).collect(),

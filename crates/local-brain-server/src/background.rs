@@ -49,11 +49,14 @@ fn key(vault: &Path, id: &str) -> String {
     format!("{}\n{id}", vault.display())
 }
 
-/// Runs until the program ends.
+/// Runs until the server's cancellation token fires.
 pub(crate) async fn run(app: AppState) {
     let mut before = Local::now();
     loop {
-        tokio::time::sleep(TICK).await;
+        tokio::select! {
+            () = app.closing.cancelled() => break,
+            () = tokio::time::sleep(TICK) => {}
+        }
         let now = Local::now();
         tick(&app, before, now).await;
         before = now;
