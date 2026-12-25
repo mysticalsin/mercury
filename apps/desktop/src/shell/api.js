@@ -2,8 +2,18 @@ let instance,sessionEpoch
 export class ApiError extends Error {
   constructor(message, status=0) { super(message); this.status = status }
 }
+function activeTenantHeader() {
+  try {
+    const tid = sessionStorage.getItem('mercury:active-tenant')
+    return tid && tid !== 'tnt_local' ? tid : ''
+  } catch {
+    return ''
+  }
+}
 export async function api(path, data, nonce) {
   const init = {headers:{'X-Mercury':'local'}}
+  const activeTid = activeTenantHeader()
+  if (activeTid) init.headers['X-Tenant-Id'] = activeTid
   if (sessionEpoch!==undefined) init.headers['X-Session-Epoch']=String(sessionEpoch)
   if (instance) init.headers['X-Account-Instance']=instance
   if (nonce) init.headers['X-Request-Id'] = nonce

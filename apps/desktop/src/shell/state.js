@@ -372,5 +372,6 @@ window.addEventListener('storage',event=>{
 })
 window.addEventListener('online',()=>{pollBackoffMs=1500;return s.ws?check():start(renderer)})
 window.addEventListener('offline',()=>offline(true))
+window.addEventListener('mercury-posture-changed',()=>{void refreshPosture()})
 document.addEventListener('visibilitychange',check)
 setInterval(poll,500)

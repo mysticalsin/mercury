@@ -483,12 +483,52 @@ export class ApiError extends Error {
   }
 }
 
+const ACTIVE_TENANT_STORAGE_KEY = "mercury:active-tenant";
+
+export function getActiveTenantId(): string {
+  try {
+    return window.sessionStorage.getItem(ACTIVE_TENANT_STORAGE_KEY) || "tnt_local";
+  } catch {
+    return "tnt_local";
+  }
+}
+
+export function setActiveTenantId(tenantId: string): void {
+  try {
+    if (!tenantId || tenantId === "tnt_local") {
+      window.sessionStorage.removeItem(ACTIVE_TENANT_STORAGE_KEY);
+    } else {
+      window.sessionStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, tenantId);
+    }
+  } catch {
+    // Ignore storage unavailability.
+  }
+  try {
+    window.dispatchEvent(new Event("mercury-posture-changed"));
+  } catch {
+    // Ignore non-browser environments.
+  }
+}
+
+export function notifyPostureChanged(): void {
+  try {
+    window.dispatchEvent(new Event("mercury-posture-changed"));
+  } catch {
+    // Ignore non-browser environments.
+  }
+}
+
 async function apiReq<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const activeTid = getActiveTenantId();
+  const baseHeaders: Record<string, string> = {
+    "X-Mercury": "local",
+    ...(activeTid && activeTid !== "tnt_local" ? { "X-Tenant-Id": activeTid } : {}),
+    ...(init.body && !(init.body instanceof Uint8Array) ? { "Content-Type": "application/json" } : {}),
+  };
   const res = await fetch(path, {
     ...init,
     headers: {
-      "X-Mercury": "local",
-      ...(init.body && !(init.body instanceof Uint8Array) ? { "Content-Type": "application/json" } : {}),
+      ...baseHeaders,
       ...init.headers,
     },
   });
@@ -847,6 +887,80 @@ export const client = {
     apiReq<{ ok: boolean; legalHold: EnterpriseLegalHold }>(
       `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/legal-holds/${encodeURIComponent(holdId)}/release`,
       { method: "POST", body: JSON.stringify({}) },
+    ),
+  enterpriseTenants: () =>
+    apiReq<{ ok: boolean; tenants: EnterpriseTenantRecord[] }>("/api/enterprise/tenants"),
+  onboardTenant: (input: {
+    id?: string;
+    slug: string;
+    name: string;
+    ownerAddress: string;
+    ownerName?: string;
+    isolationMode?: "pooled" | "bridged" | "silo";
+    dataResidency?: string;
+    initialWorkspaceName?: string;
+    onboardingKey?: string;
+  }) =>
+    apiReq<OnboardTenantResponse>("/api/enterprise/tenants", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateTenantConfig: (tenantId: string, config: EnterpriseTenantConfig) =>
+    apiReq<{ ok: boolean; tenant: EnterpriseTenantRecord }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/config`,
+      { method: "PATCH", body: JSON.stringify(config) },
+    ),
+  getTenantQuotas: (tenantId: string) =>
+    apiReq<{ ok: boolean; quotas: EnterpriseTenantQuotas }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/quotas`,
+    ),
+  updateTenantQuotas: (tenantId: string, quotas: EnterpriseTenantQuotas) =>
+    apiReq<{ ok: boolean; quotas: EnterpriseTenantQuotas }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/quotas`,
+      { method: "PUT", body: JSON.stringify(quotas) },
+    ),
+  tenantMembers: (tenantId: string) =>
+    apiReq<{ ok: boolean; members: EnterpriseTenantMember[] }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/members`,
+    ),
+  setTenantMember: (tenantId: string, address: string, role: EnterpriseTenantRole) =>
+    apiReq<{ ok: boolean; member: EnterpriseTenantMember }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/members`,
+      { method: "POST", body: JSON.stringify({ address, role }) },
+    ),
+  tenantTokens: (tenantId: string) =>
+    apiReq<{ ok: boolean; tokens: EnterprisePrincipalToken[] }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/tokens`,
+    ),
+  createTenantToken: (tenantId: string, actor: string, label: string, expiresInSecs?: number) =>
+    apiReq<{ ok: boolean; created: CreatedPrincipalTokenResponse }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/tokens`,
+      { method: "POST", body: JSON.stringify({ actor, label, expiresInSecs }) },
+    ),
+  revokeTenantToken: (tenantId: string, tokenId: string) =>
+    apiReq<{ ok: boolean; revoked: string }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/tokens/${encodeURIComponent(tokenId)}`,
+      { method: "DELETE" },
+    ),
+  backupTenant: (tenantId: string) =>
+    apiReq<{ ok: boolean; snapshot: EnterpriseTenantSnapshot }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/backup`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+  restoreTenant: (tenantId: string, snapshot: EnterpriseTenantSnapshot) =>
+    apiReq<{ ok: boolean; restoredEntries: number }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/restore`,
+      { method: "POST", body: JSON.stringify(snapshot) },
+    ),
+  suspendTenant: (tenantId: string, reason: string) =>
+    apiReq<{ ok: boolean; tenant: EnterpriseTenantRecord }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/suspend`,
+      { method: "POST", body: JSON.stringify({ reason }) },
+    ),
+  offboardTenant: (tenantId: string, reason: string) =>
+    apiReq<{ ok: boolean; tenant: EnterpriseTenantRecord; purgedBridgedStore?: boolean }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/offboard`,
+      { method: "POST", body: JSON.stringify({ reason }) },
     ),
   gatewayRules: () => apiReq<{ rules: DepartmentRoutingRule[] }>("/api/gateway/rules"),
   createGatewayRule: (body: {
@@ -1383,12 +1497,72 @@ export interface EnterpriseTenantRecord {
   updated: number;
 }
 
+export type EnterpriseTenantRole = "owner" | "admin" | "compliance_auditor" | "member" | "viewer";
+
+export interface EnterpriseTenantQuotas {
+  maxWorkspaces: number;
+  maxConcurrentJobs: number;
+  maxRequestsPerSec: number;
+  maxBurstRequests: number;
+  maxStorageBytes: number;
+  maxTokensPerDay: number;
+}
+
+export interface EnterpriseTenantMember {
+  tenantId: string;
+  address: string;
+  role: EnterpriseTenantRole;
+  status: string;
+  created: number;
+  updated: number;
+}
+
+export interface EnterprisePrincipalToken {
+  id: string;
+  tenantId: string;
+  actor: string;
+  label: string;
+  scopes: string[];
+  expiresAt: number;
+  revokedAt: number;
+  createdBy: string;
+  createdAt: number;
+  lastUsedAt: number;
+}
+
+export interface CreatedPrincipalTokenResponse {
+  record: EnterprisePrincipalToken;
+  token: string;
+}
+
+export interface EnterpriseTenantSnapshot {
+  version: number;
+  exportedAt: number;
+  tenant: EnterpriseTenantRecord;
+  quotas: EnterpriseTenantQuotas;
+  memberships: EnterpriseTenantMember[];
+  workspaces: { id: string; name: string; created: number; entries: unknown[] }[];
+  checksumSha256: string;
+}
+
+export interface OnboardTenantResponse {
+  ok: boolean;
+  result: {
+    tenant: EnterpriseTenantRecord;
+    initialWorkspaceId: string;
+    idempotentReplay: boolean;
+  };
+  initialOwnerToken?: string | null;
+}
+
 export interface EnterprisePosture {
   ok: boolean;
   deploymentMode: "local" | "on-prem" | "saas" | string;
   isolationModel: "pooled" | "bridged" | "silo" | string;
   tenant: EnterpriseTenantRecord;
+  quotas?: EnterpriseTenantQuotas;
   actor: string;
+  authMethod?: string;
   role: string;
   tenantsCount: number;
   activeLegalHoldsCount: number;

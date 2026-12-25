@@ -20,6 +20,9 @@ import {
 import { useEffect, useState } from "react";
 import {
   client,
+  getActiveTenantId,
+  notifyPostureChanged,
+  setActiveTenantId,
   type AuditChainVerification,
   type BatchPushOutcome,
   type DepartmentRoutingRule,
@@ -27,10 +30,12 @@ import {
   type EnterpriseLegalHold,
   type EnterprisePosture,
   type EnterpriseStatus,
+  type EnterpriseTenantRecord,
   type LocalFirewallPreview,
   type RoutingSuggestion,
   type VaultOverview,
 } from "../api/client";
+import { EnterpriseTenantControlPlane, type GovernanceTab } from "./EnterpriseTenantControlPlane";
 
 interface EnterpriseGatewayViewProps {
   overview: VaultOverview;
@@ -85,6 +90,8 @@ export function EnterpriseGatewayView({
 
   // Enterprise Governance, Multi-Tenant Posture, Legal Holds & Tamper-Evident WORM Audit Trail
   const [posture, setPosture] = useState<EnterprisePosture | null>(null);
+  const [tenants, setTenants] = useState<EnterpriseTenantRecord[]>([]);
+  const [govTab, setGovTab] = useState<GovernanceTab>("audit");
   const [auditEvents, setAuditEvents] = useState<EnterpriseAuditEvent[]>([]);
   const [auditChain, setAuditChain] = useState<AuditChainVerification | null>(null);
   const [auditActionFilter, setAuditActionFilter] = useState("");
@@ -94,11 +101,20 @@ export function EnterpriseGatewayView({
   const [holdReason, setHoldReason] = useState("");
   const [holdBusy, setHoldBusy] = useState(false);
 
-  const loadGovernance = async (actionFilter = auditActionFilter, decisionFilter = auditDecisionFilter) => {
+  const loadGovernance = async (
+    actionFilter = auditActionFilter,
+    decisionFilter = auditDecisionFilter,
+    overrideTenantId?: string,
+  ) => {
     try {
-      const p = await client.enterprisePosture();
+      const requestedTid = overrideTenantId ?? getActiveTenantId();
+      const [p, tRes] = await Promise.all([
+        client.enterprisePosture(requestedTid),
+        client.enterpriseTenants().catch(() => ({ ok: true, tenants: [] as EnterpriseTenantRecord[] })),
+      ]);
       if (!p?.ok || !p?.tenant?.id) return;
       setPosture(p);
+      setTenants(tRes?.tenants?.length ? tRes.tenants : [p.tenant]);
       setAuditChain(p.auditChain ?? null);
       const [aud, holds] = await Promise.all([
         client.enterpriseAudit({
@@ -115,6 +131,13 @@ export function EnterpriseGatewayView({
     } catch {
       // Governance routes require the unified Crew + Vault server; fail cleanly in isolated mocks.
     }
+  };
+
+  const switchTenant = async (nextTid: string) => {
+    setActiveTenantId(nextTid);
+    await loadGovernance(auditActionFilter, auditDecisionFilter, nextTid);
+    notifyPostureChanged();
+    onRefresh();
   };
 
   const verifyAuditChainNow = async () => {
@@ -140,6 +163,7 @@ export function EnterpriseGatewayView({
     try {
       await client.placeLegalHold(posture.tenant.id, holdReason.trim());
       setHoldReason("");
+      notifyPostureChanged();
       say("Placed compliance Legal Hold (workspace deletion & tenant offboarding are now blocked).");
       await loadGovernance();
     } catch (ex) {
@@ -154,6 +178,7 @@ export function EnterpriseGatewayView({
     setHoldBusy(true);
     try {
       await client.releaseLegalHold(posture.tenant.id, holdId);
+      notifyPostureChanged();
       say("Released Legal Hold and recorded immutable audit receipt.");
       await loadGovernance();
     } catch (ex) {
@@ -651,6 +676,64 @@ export function EnterpriseGatewayView({
             </div>
           </div>
 
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }} role="tablist" aria-label="Enterprise governance sections">
+              {(
+                [
+                  ["audit", "Audit & Legal Holds"],
+                  ["policy", "Policy & Quotas"],
+                  ["access", "Members & API Tokens"],
+                  ["lifecycle", "Backup & Lifecycle"],
+                  ["onboard", "+ Onboard Tenant"],
+                ] as const
+              ).map(([tabId, label]) => (
+                <button
+                  key={tabId}
+                  type="button"
+                  role="tab"
+                  aria-selected={govTab === tabId}
+                  className={`btn sm ${govTab === tabId ? "primary" : "ghost"}`}
+                  onClick={() => setGovTab(tabId)}
+                  data-testid={`lb-gov-tab-${tabId}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+              <span style={{ color: "var(--ink-muted)" }}>Tenant:</span>
+              <select
+                className="select"
+                value={posture.tenant.id}
+                onChange={(e) => void switchTenant(e.target.value)}
+                data-testid="lb-tenant-switcher"
+              >
+                {tenants.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} ({t.id} · {t.isolationMode})
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <EnterpriseTenantControlPlane
+            posture={posture}
+            tenants={tenants}
+            activeTab={govTab}
+            activeLegalHoldsCount={legalHolds.filter((h) => h.releasedAt === 0).length}
+            onTenantSwitched={async (nextTid) => {
+              await loadGovernance(auditActionFilter, auditDecisionFilter, nextTid);
+              setGovTab("policy");
+              onRefresh();
+            }}
+            onRefreshGovernance={async () => {
+              await loadGovernance();
+            }}
+            say={say}
+          />
+
+          {govTab === "audit" ? (
           <div className="split" style={{ gridTemplateColumns: "minmax(0, 1.4fr) minmax(260px, 0.85fr)", alignItems: "start" }}>
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
@@ -770,6 +853,7 @@ export function EnterpriseGatewayView({
               )}
             </div>
           </div>
+          ) : null}
         </section>
       ) : null}
 
