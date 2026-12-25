@@ -275,8 +275,9 @@ impl Folder {
         if !after.locked {
             // No version when only the properties changed.
             return match self.vault.keep_replaced(path, old, &after) {
-                Ok(true) => Ok(()),
-                Ok(false) => to_trash(),
+                // Under another note's history the words would be as good as gone.
+                Ok(true) if before.id == after.id => Ok(()),
+                Ok(_) => to_trash(),
                 Err(error) => Err(error.to_string()),
             };
         }
@@ -285,7 +286,8 @@ impl Folder {
             return to_trash();
         }
         let _ = self.vault.drop_versions(&before.id);
-        self.vault.drop_open_copies(&[lock_id(&before), lock_id(&after)], path);
+        // Only the open note's own id: what the arriving file calls itself may be another note.
+        self.vault.drop_open_copies(&[lock_id(&before)], path);
         let sealed_are_here = after.attachments.iter().all(|file| self.vault.root().join(&file.path).is_file());
         if sealed_are_here && after.attachments.len() >= before.attachments.len() {
             for file in before.attachments.iter().filter(|file| after.attachments.iter().all(|kept| kept.path != file.path)) {
@@ -427,6 +429,9 @@ impl Side for Folder {
                 // Refused while it holds something.
                 let _ = target.parent().map(fs::remove_dir);
             }
+            if let (true, Ok(words)) = (old == new && is_note(&path), std::str::from_utf8(&old)) {
+                self.vault.note_moved(&path, &to, words);
+            }
             self.vault.forget(&path);
             places::prune(self.vault.root(), path.rsplit_once('/').map_or("", |parts| parts.0));
         } else if let Err(why) = self.vault.trash_file(&path) {
@@ -475,7 +480,8 @@ impl Side for Folder {
         if let Err(why) = self.vault.drop_versions(note) {
             return Ok(refused(why));
         }
-        self.vault.drop_open_copies(&[note, locked], &path);
+        // Not `locked`: that is the other side's word, and may name another note.
+        self.vault.drop_open_copies(&[note], &path);
         let target = self.vault.root().join(&path);
         if let Err(why) = fs::remove_file(&target) {
             return Ok(refused(why));

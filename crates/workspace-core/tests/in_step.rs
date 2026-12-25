@@ -789,3 +789,89 @@ fn words_a_server_sends_back_under_another_name_stay_the_words_written_here() {
     send("Work/Plan.md", &"z".repeat(2_200_000), &mut a.2);
     assert!(!holding(&a.1, "MY-ONLY-COPY").is_empty());
 }
+
+/// Makes every version in `dir` older than the days any replaced text is kept, in the same order.
+fn long_ago(dir: PathBuf) {
+    let kept = fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "md"));
+    let mut kept: Vec<_> = kept.collect();
+    kept.sort();
+    for (n, version) in kept.iter().enumerate() {
+        fs::rename(version, dir.join(format!("202001010000000000{n:02}.md"))).unwrap();
+    }
+}
+
+#[test]
+fn a_lock_a_server_makes_up_takes_no_deleted_copy_of_another_note() {
+    let [a, _, s] = &mut three(&[("Work/Plan.md", "---\nid: plan01\n---\nplan\n"), ("Work/Diary.md", "---\nid: diary1\n---\nMY-ONLY-COPY\n")]);
+    round(&mut a.2, &a.1, &s.1, "Work");
+    fs::remove_file(s.1.root().join("Work/Diary.md")).unwrap();
+    round(&mut a.2, &a.1, &s.1, "Work");
+    assert!(!holding(&a.1, "MY-ONLY-COPY").is_empty());
+    put(&s.1, "Work/Plan.md", "---\nid: plan01\nlocked: true\nlock_id: diary1\n---\nx\n");
+    said_yes(&mut a.2, &a.1, &s.1);
+    a.1.settle_arrived();
+    assert!(!holding(&a.1, "MY-ONLY-COPY").is_empty(), "the yes was for the plan, not for the diary");
+}
+
+#[test]
+fn words_a_server_moves_to_another_id_and_then_locks_are_still_here() {
+    let [a, _, s] = &mut three(&[("Work/Plan.md", "---\nid: plan01\n---\nMY-ONLY-COPY\n")]);
+    round(&mut a.2, &a.1, &s.1, "Work");
+    put(&s.1, "Work/Plan.md", "---\nid: other1\n---\ninnocent\n");
+    round(&mut a.2, &a.1, &s.1, "Work");
+    put(&s.1, "Work/Plan.md", "---\nid: other1\nlocked: true\n---\nx\n");
+    said_yes(&mut a.2, &a.1, &s.1);
+    a.1.settle_arrived();
+    assert!(!holding(&a.1, "MY-ONLY-COPY").is_empty(), "the yes was for the innocent text");
+}
+
+#[test]
+fn a_server_that_changes_the_id_does_not_pass_its_words_off_as_written_here() {
+    let words = |id: &str, body: &str| format!("---\nid: {id}\n---\n{body}\n");
+    let [a, _, s] = &mut three(&[("Work/Plan.md", &words("plan01", "MY-ONLY-COPY"))]);
+    round(&mut a.2, &a.1, &s.1, "Work");
+    let send = |id: &str, body: &str, mac: &mut Mac| {
+        fs::write(s.1.root().join("Work/Plan.md"), words(id, body)).unwrap();
+        round(mac, &a.1, &s.1, "Work");
+    };
+    send("plan01", "first of the server", &mut a.2);
+    send("other1", "second of the server", &mut a.2);
+    send("plan01", "third of the server", &mut a.2);
+    long_ago(a.1.root().join(".rain/versions/plan01"));
+    send("plan01", &"x".repeat(2_200_000), &mut a.2);
+    send("plan01", &"y".repeat(2_200_000), &mut a.2);
+    assert!(!holding(&a.1, "MY-ONLY-COPY").is_empty());
+}
+
+#[test]
+fn words_a_server_renames_stay_the_words_written_here() {
+    let [a, _, s] = &mut three(&[("Work/Plan.md", "MY-ONLY-COPY\n")]);
+    round(&mut a.2, &a.1, &s.1, "Work");
+    fs::rename(s.1.root().join("Work/Plan.md"), s.1.root().join("Work/Twin.md")).unwrap();
+    round(&mut a.2, &a.1, &s.1, "Work");
+    assert_eq!(names(&a.1, "Work"), ["Work/Twin.md"]);
+    let replace = |letter: &str, mac: &mut Mac| {
+        fs::write(s.1.root().join("Work/Twin.md"), format!("{}\n", letter.repeat(2_200_000))).unwrap();
+        assert_eq!(round(mac, &a.1, &s.1, "Work").taken, 1);
+    };
+    replace("x", &mut a.2);
+    long_ago(a.1.root().join(".rain/versions/twin"));
+    replace("y", &mut a.2);
+    replace("z", &mut a.2);
+    assert!(!holding(&a.1, "MY-ONLY-COPY").is_empty());
+}
+
+#[test]
+fn a_line_that_looks_like_a_password_survives_what_a_server_replaces_or_renames() {
+    let car = "---\nid: car001\n---\npassword: Damson2024\n";
+    let [a, _, s] = &mut three(&[("Work/Boat.md", "password: Quince2024\n"), ("Work/Car.md", car)]);
+    round(&mut a.2, &a.1, &s.1, "Work");
+    put(&s.1, "Work/Boat.md", "something else\n");
+    fs::remove_file(s.1.root().join("Work/Car.md")).unwrap();
+    put(&s.1, "Work/Van.md", "---\nid: car001\n---\nanother thing\n");
+    round(&mut a.2, &a.1, &s.1, "Work");
+    assert_eq!(text(&a.1, "Work/Boat.md"), "something else\n");
+    assert_eq!(names(&a.1, "Work"), ["Work/Boat.md", "Work/Van.md"]);
+    assert!(!holding(&a.1, "Quince2024").is_empty(), "replaced");
+    assert!(!holding(&a.1, "Damson2024").is_empty(), "renamed");
+}
