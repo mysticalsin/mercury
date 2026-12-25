@@ -98,6 +98,8 @@ pub struct WorkspaceVault {
     for_assistants: bool,
     /// Notes that agents may not read do not exist either, see [`crate::Closed`].
     agents: bool,
+    /// When set, no other note exists here, see [`WorkspaceVault::only`].
+    only: Option<Arc<HashSet<String>>>,
     /// The day where the person says they are. `None` goes by this computer's clock.
     day: Option<chrono::NaiveDate>,
 }
@@ -253,7 +255,7 @@ impl WorkspaceVault {
             }
         };
         drop(open);
-        let vault = Self { root, shared, for_assistants: false, agents: false, day: None };
+        let vault = Self { root, shared, for_assistants: false, agents: false, only: None, day: None };
         vault.finish_locks();
         vault.drop_versions_of_locked();
         Ok(vault)
@@ -263,6 +265,16 @@ impl WorkspaceVault {
     /// agents may not read do not exist.
     pub fn for_assistants(&self) -> Self {
         Self { for_assistants: true, agents: true, ..self.clone() }
+    }
+
+    /// The same vault holding these notes and no other, for a key that was given some of them:
+    /// lists, names, links and the search find nothing else.
+    pub fn only(&self, ids: &[String]) -> Self {
+        Self { only: Some(Arc::new(ids.iter().cloned().collect())), ..self.clone() }
+    }
+
+    fn chosen_here(&self, note: &NoteItem) -> bool {
+        self.only.as_ref().is_none_or(|ids| ids.contains(&note.id))
     }
 
     /// The same vault without locked notes, for what a person searches and sees. A vault that was
@@ -488,6 +500,7 @@ impl WorkspaceVault {
 
     fn notes_in(&self, files: &Files) -> Vec<NoteItem> {
         let mut notes = files.notes();
+        notes.retain(|n| self.chosen_here(n));
         if self.for_assistants {
             // A newer file that cannot be read may be a locked note.
             let unread = crate::files::Listing { files: Vec::new(), problems: files.problems.clone() };
@@ -594,6 +607,7 @@ impl WorkspaceVault {
         self.find(|i| if let Item::Note(n) = i { Some(n) } else { None }, id, |n: &NoteItem| &n.id)
             .filter(|n| !self.for_assistants || !n.locked && Stamp::at(&self.root.join(&n.path)).is_some_and(|now| self.shared.files.lock().expect("vault files").items.get(&n.path).is_some_and(|f| f.0 == now)))
             .filter(|n| self.closed_here().is_none_or(|closed| !closed.note(n)))
+            .filter(|n| self.chosen_here(n))
             .ok_or_else(|| missing("note"))
     }
 
@@ -636,7 +650,11 @@ impl WorkspaceVault {
         }
         // Closed notes are in the index for the person, so more is asked for to make up for them.
         let closed = self.closed_here();
-        let wanted = if closed.is_some() { limit.saturating_mul(4).saturating_add(50) } else { limit };
+        let mut wanted = if closed.is_some() { limit.saturating_mul(4).saturating_add(50) } else { limit };
+        // A few chosen notes may stand far down among all that fit.
+        if self.only.is_some() {
+            wanted = 100_000;
+        }
         let mut found = index.search(query, wanted);
         let mut unread = HashSet::new();
         // Other hits take the place of one that is gone, and they are checked too.
@@ -674,6 +692,11 @@ impl WorkspaceVault {
                 Some((_, Item::Note(note))) => !closed.note(note),
                 _ => !matches!(hit.kind.as_str(), "note" | "canvas") || !closed.file(&hit.path),
             });
+            found.results.truncate(limit);
+        }
+        if self.only.is_some() {
+            let files = self.shared.files.lock().expect("vault files");
+            found.results.retain(|hit| matches!(files.items.get(&hit.path), Some((_, Item::Note(note))) if self.chosen_here(note)));
             found.results.truncate(limit);
         }
         if self.for_assistants {

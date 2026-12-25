@@ -553,6 +553,10 @@ export interface OutsideKey {
   notes: boolean;
   brain?: { workspace: string } | null;
   rooms?: { room: string }[];
+  /** The only notes it sees. Missing: all of them. */
+  only?: string[];
+  /** When it stops working. */
+  ends?: string | null;
   reads?: Record<string, Record<string, number>>;
   lastUsed?: string | null;
 }
@@ -1107,12 +1111,12 @@ export const client = {
   outsideKeys: () => apiReq<OutsideKeys>("/api/connect/clients"),
   setAddingOnly: (on: boolean) =>
     apiReq<{ addingOnly: boolean }>("/api/connect/adding-only", { method: "POST", body: JSON.stringify({ on }) }),
-  addOutsideKey: (body: { name: string; program: string; access: string; notes: boolean; brain: string; rooms: string[] }) =>
+  addOutsideKey: (body: { name: string; program: string; access: string; notes: boolean; brain: string; rooms: string[]; only?: string[]; ends?: string }) =>
     apiReq<{ client: OutsideKey; token: string; stdio: string }>("/api/connect/clients", {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  changeOutsideKey: (id: string, body: { access: string; notes: boolean; brain: string; rooms: string[] }) =>
+  changeOutsideKey: (id: string, body: { access: string; notes: boolean; brain: string; rooms: string[]; only: string[]; ends?: string }) =>
     apiReq<{ ok: boolean }>(`/api/connect/clients/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(body),

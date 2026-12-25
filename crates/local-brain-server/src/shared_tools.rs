@@ -91,7 +91,7 @@ impl Shared {
             return self.at(&seat.workspace, &seat.person, false, |ctx| room_keys::read(ctx, &seat.room, seat.since));
         }
         if client.access < Access::Append {
-            return Some(Err(crew_core::Error::new(403, "This key may only read. A person can change that in Mercury under Settings > Connections.")));
+            return Some(Err(crew_core::Error::new(403, format!("This key may only read. {}", crew_core::brain_tools::CHANGE_KEY))));
         }
         self.at(&seat.workspace, &seat.person, true, |ctx| {
             room_keys::write(ctx, &client.id, &room_keys::shown(ctx, &client.name)?, arguments)

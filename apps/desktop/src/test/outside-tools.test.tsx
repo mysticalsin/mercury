@@ -64,7 +64,7 @@ describe("AI tools with a key", () => {
     ];
     show();
     const list = await screen.findByRole("list");
-    expect(list.textContent).toContain("Can change");
+    expect(list.textContent).toContain("Can add (changes are switched off above)");
     expect(list.textContent).toContain("My notes and Company Brain (Studio)");
     expect(list.textContent).toContain("Read in the last 7 days: 2 searches, 1 note");
     fireEvent.click(screen.getByRole("button", { name: "Change Cursor" }));
@@ -113,5 +113,43 @@ describe("AI tools with a key", () => {
     expect(copied).toHaveBeenCalledWith(SUMMARY_REQUEST);
     expect(SUMMARY_REQUEST).toContain("save_conversation");
     expect(screen.getByRole("region", { name: "AI tools with a key" }).textContent).toContain("cannot be connected");
+  });
+});
+
+describe("a key for some notes and for some time", () => {
+  it("makes a key that only reads the chosen notes and ends", async () => {
+    const answered = fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      new URL(String(input), "http://127.0.0.1").pathname === "/api/overview"
+        ? answer({ notes: [{ id: "n1", title: "Plan", folder: "" }, { id: "n2", title: "Secret", folder: "", locked: true }] })
+        : answered(input, init),
+    );
+    show();
+    await waitFor(() => expect((screen.getByRole("button", { name: /Add a tool/ }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /Add a tool/ }));
+    const dialog = screen.getByRole("dialog", { name: "Add a tool" });
+    fireEvent.change(within(dialog).getByLabelText("Which notes"), { target: { value: "some" } });
+    expect((within(dialog).getByRole("button", { name: "Make the key" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(await within(dialog).findByLabelText("Plan"));
+    expect(within(dialog).queryByLabelText("Secret")).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText("Access ends"), { target: { value: "hour" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Make the key" }));
+    await screen.findByRole("dialog", { name: "Connect Claude Code" });
+    const body = sent[0].body as { only: string[]; access: string; ends: string };
+    expect([body.only, body.access]).toEqual([["n1"], "read"]);
+    expect(new Date(body.ends).getTime() - Date.now()).toBeGreaterThan(3_500_000);
+  });
+
+  it("lists what each key is limited to, and says what a full key may do while the switch is on", async () => {
+    keys = [
+      { id: "k1", name: "Guest", access: "read", notes: true, only: ["n1", "n2"], ends: "2020-01-01T00:00:00Z" },
+      { id: "k2", name: "Writer", access: "full", notes: true },
+    ];
+    show();
+    const list = await screen.findByRole("list");
+    expect(list.textContent).toContain("Only 2 chosen notes");
+    expect(list.textContent).toContain("Ended");
+    expect(list.textContent).toContain("Can add (changes are switched off above)");
+    expect(list.textContent).not.toContain("Can change");
   });
 });
