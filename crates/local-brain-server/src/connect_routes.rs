@@ -151,6 +151,7 @@ async fn list(State(app): App) -> Answer {
     let (company, url) = (app.company.clone(), format!("{}/mcp", app.public_url));
     app.work(move |v| {
         let (mut keys, rooms) = (clients::list(v)?, rooms(company.get())?);
+        clients::name_chosen(v, &mut keys);
         // A room that was deleted or left is not counted.
         keys.iter_mut().for_each(|key| key.rooms.retain(|seat| rooms.iter().any(|room| room["id"] == seat.room.as_str())));
         let mut listed = json!({ "clients": keys, "workspaces": workspaces(company.get())?, "rooms": rooms, "url": url, "max": clients::MAX_KEYS });

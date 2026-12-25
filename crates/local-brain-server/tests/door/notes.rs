@@ -252,6 +252,29 @@ async fn an_automation_in_a_persons_notes_runs_with_nobody_there() {
     assert!(runs.as_array().is_some_and(|runs| !runs.is_empty()), "{runs}");
 }
 
+/// A restored server rests until its owner says so, and that holds for these too.
+#[tokio::test]
+async fn an_automation_does_not_run_on_a_restored_server_that_rests() {
+    let case = Case::with(Start { real_rules: true, ..Start::default() }).await;
+    let (_, member, _) = case.two().await;
+    let orb = json!({"name": "Tidy tasks", "instructions": "List the open tasks.", "tools": ["tasks__list"],
+        "triggers": ["schedule */5 * * * *"]});
+    member.post("/api/orbs", orb).await;
+    let rest = "INSERT INTO server_settings VALUES('resting','1')";
+    case.store().write(|db| Ok(db.execute_batch(rest)?)).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    case.let_pass(6 * 60_000);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let runs = member.get("/api/orbs").await["runs"].clone();
+    assert!(runs.as_array().is_some_and(Vec::is_empty), "{runs}");
+    case.store().write(crew_core::keep::server::start_schedules).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    case.let_pass(6 * 60_000);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let runs = member.get("/api/orbs").await["runs"].clone();
+    assert!(runs.as_array().is_some_and(|runs| !runs.is_empty()), "{runs}");
+}
+
 #[tokio::test]
 async fn an_automation_fires_at_the_time_of_the_zone_its_person_chose() {
     let case = Case::with(Start { real_rules: true, ..Start::default() }).await;

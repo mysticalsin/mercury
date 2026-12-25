@@ -274,8 +274,16 @@ impl WorkspaceVault {
         Self { only: Some(Arc::new(ids.iter().cloned().collect())), ..self.clone() }
     }
 
+    /// What a key keeps to know a chosen note again. A note without an id of its own goes by its file
+    /// name, which another file may have too, so the place of its file is kept with it.
+    pub fn choice(note: &NoteItem) -> String {
+        let name = note.path.rsplit('/').next().unwrap_or_default();
+        let stem = name.rsplit_once('.').map_or(name, |parts| parts.0);
+        if crate::slugify(stem) == note.id { format!("{}\n{}", note.id, note.path) } else { note.id.clone() }
+    }
+
     fn chosen_here(&self, note: &NoteItem) -> bool {
-        self.only.as_ref().is_none_or(|ids| ids.contains(&note.id))
+        self.only.as_ref().is_none_or(|ids| ids.contains(&Self::choice(note)))
     }
 
     /// The same vault without locked notes, for what a person searches and sees. A vault that was
@@ -693,11 +701,13 @@ impl WorkspaceVault {
                 Some((_, Item::Note(note))) => !closed.note(note),
                 _ => !matches!(hit.kind.as_str(), "note" | "canvas") || !closed.file(&hit.path),
             });
-            found.results.truncate(limit);
         }
         if self.only.is_some() {
             let files = self.shared.files.lock().expect("vault files");
             found.results.retain(|hit| matches!(files.items.get(&hit.path), Some((_, Item::Note(note))) if self.chosen_here(note)));
+        }
+        // Only now, so that what was left out takes nobody's place.
+        if wanted > limit {
             found.results.truncate(limit);
         }
         if self.for_assistants {
