@@ -17,7 +17,7 @@ What is checked: whatever the server confirmed is there at the end, on the old s
 one, with its words and its owner; neither person was ever sent a word of the other's private things;
 the schedule ran every hour; the agent finished while nobody was there; memory does not grow.
 Needs a model on 127.0.0.1:1234 (_relay/tools/scripted_model.py). Everything lies in a temporary folder."""
-import datetime, http.client, json, os, random, secrets, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, threading, time
+import datetime, http.client, json, os, random, re, secrets, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, threading, time
 
 KEPT = json.load(open(sys.argv[2] + "/day.json")) if sys.argv[1] == "check" else None
 PROGRAM, PAGES = (KEPT["program"], KEPT["pages"]) if KEPT else sys.argv[1:3]
@@ -28,6 +28,19 @@ MODEL = "LM Studio · scripted-test"
 folder = sys.argv[2] if KEPT else tempfile.mkdtemp(prefix="mercury-day-")
 faults, ledger, sizes, down, people, running, lock = [], [], [], [], [], [], threading.Lock()
 over = threading.Event()
+
+
+def sleeps():
+    """When this Mac was asleep, as (from, to). What falls due meanwhile can only start once it is awake."""
+    if sys.platform != "darwin": return []
+    spans, since = [], None
+    for line in subprocess.run(["pmset", "-g", "log"], capture_output=True, text=True, errors="replace").stdout.splitlines():
+        found = re.match(r"(\S+ \S+ \S+)\s+(Sleep\s+Entering Sleep|(?:Dark)?Wake\s+(?:Dark)?Wake from)", line)
+        if not found: continue
+        when = datetime.datetime.strptime(found[1], "%Y-%m-%d %H:%M:%S %z").timestamp()
+        if found[2].startswith("Sleep"): since = since or when
+        elif since: since = spans.append((since, when))
+    return spans
 
 
 def say(*words): print(datetime.datetime.now().strftime("%H:%M:%S"), *words, flush=True)
@@ -259,8 +272,11 @@ try:
     gone, here = missing(server, people)
     runs = sorted((e for e in here.values() if e["kind"] == "job" and e.get("schedule") == hourly), key=lambda e: e["created"])
     first = int(began // 3600 + 1) * 3600
-    due = [t for t in range(first, int(time.time()), 3600) if t < time.time() - 90]
-    late = [min((abs(run["created"] / 1000 - t) for run in runs), default=1e9) for t in due]
+    end = min(time.time(), began + LENGTH)
+    due = [t for t in range(first, int(end), 3600) if t < end - 90]
+    asleep = sleeps()
+    awake = lambda t: next((to for since, to in asleep if since <= t < to), t)
+    late = [min((abs(run["created"] / 1000 - awake(t)) for run in runs), default=1e9) for t in due]
     if any(l > 150 for l in late): faults.append(f"the hourly schedule missed {sum(l > 150 for l in late)} of {len(due)} hours")
     if any(run["status"] != "completed" for run in runs): faults.append("runs of the schedule that did not end well: " + ", ".join(run["status"] for run in runs if run["status"] != "completed"))
     alone = here.get(long_run, {})
@@ -296,7 +312,7 @@ try:
     print(f"\n{HOURS:g} hours, two people, {ana.asked + ben.asked} requests")
     print(f"confirmed by the server: {kinds['todo']} to-dos, {kinds['note']} notes, {kinds['job']} messages to agents; {sum(i['away'] for i in ledger)} of them while a Mac was off")
     print(f"missing at the end: {len(gone)}; missing on the restored server: {len(gone_after)}", *(gone + gone_after)[:10])
-    print(f"hourly schedule: {len(runs)} runs for {len(due)} full hours, at most {max(late, default=0):.0f} s from the hour" + (f", {sum(1 for t in due if at(.25) < t < at(.75))} of the hours while its owner's Mac was off" if due else ""))
+    print(f"hourly schedule: {len(runs)} runs for {len(due)} full hours, at most {max(late, default=0):.0f} s from the hour" + (f" or from when this Mac woke up, which it did after {n} of them" if (n := sum(awake(t) > t for t in due)) else "") + (f", {sum(1 for t in due if at(.25) < t < at(.75))} of the hours while its owner's Mac was off" if due else ""))
     print(f"agent runs that did not end well: {len(unfinished)}" + (" (" + ", ".join(sorted({e.get('status', '?') for e in unfinished})) + ")" if unfinished else ""))
     print("the run nobody watched:", alone.get("status"))
     print(f"away: deploy {down[0][1] - down[0][0]:.1f} s, crash {down[1][1] - down[1][0]:.1f} s" if len(down) == 2 else "")

@@ -194,3 +194,21 @@ The restore worked on the page ("Your backup is back: 4 people, 5 notes, 7 chats
 | Pages, `look.mjs`, `410f434` | 64 for one person, 60 for a server's owner, 60 for a member, 60 on a phone: no finding. With the largest text one overlap on a phone, seen by eye and repaired (`a14361b7`) |
 | Security review | 102 findings, 102 closed (`SECURITY-REVIEW.md`) |
 | Use by hand | 211 faults, 4 open (`USED.md`, `../plans/open-repairs/README.md`) |
+
+## Two people on one server for ten hours, with one Mac off (24 Dec, 18:11, to 25 Dec 2026, 04:11 Toronto)
+
+`_relay/tools/server-day.py` with the small server program, one worker, a pretend model and made-up people. At half-time a real update was deployed (`5653695` to `c1abedf`).
+
+| Looked at | Result |
+| --- | --- |
+| Requests | 25,861 in ten hours |
+| Confirmed by the server | 136 to-dos, 130 notes, 200 messages to agents; 122 of them while Ana's Mac was off |
+| Missing at the end, and missing on a server restored from the last backup | 0 and 0 |
+| Ana's hourly schedule | 10 runs for 10 full hours, 5 of the hours while her Mac was off |
+| The two-minute run while nobody had a window open | completed |
+| Agent runs that did not end well | 0 |
+| Away | 2.4 s for the update, 0.8 s after the program was killed |
+| Memory | 37 MB in the first third, 46 MB in the last, 66 MB at most |
+| Errors in the server's log | 0 |
+
+The computer that ran all this was itself asleep, with short interruptions, from 21:33 to 23:12, so nobody worked for about 1 h 40 min of the ten hours. The first result therefore named one fault, "missed 2 of 10 hours": the runs of 22:00 and 23:00 had begun at 22:04:14 and 23:11:22, the seconds in which the computer woke up. The test now reads when its Mac slept and counts from the moment it woke. The same day checked again: at most 1 s late, no fault.

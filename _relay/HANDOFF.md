@@ -22,9 +22,9 @@ Every ticket of `_relay/plans/brain-and-backend/README.md` that does not wait fo
 - 25 people on one server: 4 % of one core, 173 MB at most.
 - Installed `/Applications/Mercury.app` is still the old build of `aaef4ad`.
 
-## Running
+## The ten-hour day
 
-- The ten-hour day of two people on one server, on the owner's Mac, until about 04:11 Toronto: after 7.1 h "282 things confirmed, 0 faults". Two notes for its result: the Mac slept with a closed lid from 21:33 to 23:12, and its charger gives 8 W, so it may sleep again when the battery is empty.
+Two people used one server for ten hours with one Mac off: nothing missing, no fault (`_relay/evidence/RESULTS.md`). It ran on `5653695`, updated to `c1abedf` at half-time, not on the newest code.
 
 ## Next steps
 
