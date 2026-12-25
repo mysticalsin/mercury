@@ -571,10 +571,12 @@ fn gather(vault: &WorkspaceVault, chosen_in: &Path, req: &AskMindRequest, record
                 ok: true,
             });
             // The meetings the search found answer the question. The newest ones stand in when it
-            // found none, or when the newest are what is asked for.
-            let found: Vec<&workspace_core::MeetingRecord> = citations.iter().filter(|c| c.kind == "meeting").filter_map(|c| meetings.iter().find(|m| m.id == c.id)).take(2).collect();
+            // found none, or when the newest are what is asked for. A question that names someone
+            // is never given somebody else's meeting.
+            let about: Vec<&workspace_core::MeetingRecord> = meetings.iter().filter(|m| retrieval::may_answer(prompt, &format!("{}\n{}", m.title, m.search_text()))).collect();
+            let found: Vec<&workspace_core::MeetingRecord> = citations.iter().filter(|c| c.kind == "meeting").filter_map(|c| about.iter().copied().find(|m| m.id == c.id)).take(2).collect();
             let newest = found.is_empty() || mentions(&words, &["recent", "last", "latest"]);
-            let shown = if newest { meetings.iter().take(2).collect() } else { found };
+            let shown = if newest { about.into_iter().take(2).collect() } else { found };
             let mut mtg_lines = Vec::new();
             for m in shown {
                 let idx = if let Some(existing) = citations.iter().find(|c| c.kind == "meeting" && c.id == m.id) {

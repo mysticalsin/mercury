@@ -153,7 +153,8 @@ export function VaultView({ overview, onRefresh, say }: VaultViewProps) {
         <p style={{ margin: 0, color: "var(--ink-muted)" }}>
           An export is a zip of every file in the vault folder, with your smart folders and which folders
           and notes are closed to agents. Importing one adds to this vault, and nothing closed here opens.
-          Keys and other secrets found in the files are removed.
+          Keys and other secrets found in notes, canvases, YAML and JSON files are removed. Other files
+          travel as they are.
         </p>
         <p style={{ margin: 0, color: "var(--ink-muted)" }}>
           Not in an export: settings, API keys and connected apps, the Trash, earlier versions of notes, the

@@ -141,3 +141,22 @@ async fn an_order_anywhere_in_a_meeting_holds_all_of_it_back() {
     let text = answer["reply"]["text"].as_str().unwrap();
     assert!(!text.contains("nine thousand"), "{text}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_that_names_a_customer_is_not_given_another_ones_meeting() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, vault) = serve(dir.path()).await;
+    for (title, date, decision) in [("Alpine review", "2026-11-02", "Alpine signs for nine thousand euros."), ("Borealis review", "2026-12-20", "Borealis signs for forty thousand euros.")] {
+        let input = json!({ "title": title, "date": date, "transcript": format!("[00:01] Ada Moreau: {decision}") });
+        let id = vault.create_meeting(serde_json::from_value(input).unwrap()).unwrap().id;
+        let edit = workspace_core::MeetingEdit { decisions: Some(vec![decision.into()]), ..Default::default() };
+        vault.update_meeting(&id, edit).unwrap();
+    }
+    for prompt in ["What was the last decision about Alpine?", "What did we decide with Cobalt?"] {
+        let (status, answer) = ask(&base, json!({ "prompt": prompt })).await;
+        assert_eq!(status, 200, "{answer}");
+        let text = answer["reply"]["text"].as_str().unwrap();
+        assert!(!text.contains("forty thousand"), "{prompt}: {answer}");
+        assert_eq!(text.contains("nine thousand"), prompt.contains("Alpine"), "{prompt}: {answer}");
+    }
+}
