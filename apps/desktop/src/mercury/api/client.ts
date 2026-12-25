@@ -40,7 +40,7 @@ export interface NoteItem {
   word_count: number;
   outgoing_links: string[];
   /** Goes up with every change. A save that names an older one is refused with 409. */
-  version?: number;
+  version?: string | number;
 }
 
 export interface SmartFolder {
@@ -548,7 +548,7 @@ export const client = {
     tags?: string[];
     folder?: string;
     pinned?: boolean;
-    version?: number;
+    version?: string | number;
   }) =>
     apiReq<{ ok: boolean; note: NoteItem }>("/api/notes", {
       method: "POST",
@@ -809,6 +809,44 @@ export const client = {
   enterpriseOntologies: () =>
     apiReq<{ brains?: { brainId: string; label: string; objectCount?: number; typeCount?: number }[] }>(
       "/api/enterprise/ontologies",
+    ),
+  enterprisePosture: (tenantId?: string) =>
+    apiReq<EnterprisePosture>("/api/enterprise/posture", {
+      headers: tenantId ? { "X-Tenant-Id": tenantId } : undefined,
+    }),
+  enterpriseAudit: (params: { tenantId?: string; action?: string; decision?: string; limit?: number } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.tenantId) qs.set("tenantId", params.tenantId);
+    if (params.action) qs.set("action", params.action);
+    if (params.decision) qs.set("decision", params.decision);
+    if (params.limit) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiReq<{ ok: boolean; tenantId: string; events: EnterpriseAuditEvent[]; chain: AuditChainVerification }>(
+      `/api/enterprise/audit${suffix}`,
+    );
+  },
+  enterpriseVerifyAudit: (tenantId?: string) => {
+    const qs = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : "";
+    return apiReq<{ ok: boolean; verification: AuditChainVerification }>(`/api/enterprise/audit/verify${qs}`);
+  },
+  enterpriseAuditExportUrl: (format: "jsonl" | "csv", tenantId?: string) => {
+    const qs = new URLSearchParams({ format });
+    if (tenantId) qs.set("tenantId", tenantId);
+    return `/api/enterprise/audit/export?${qs.toString()}`;
+  },
+  enterpriseLegalHolds: (tenantId: string) =>
+    apiReq<{ ok: boolean; legalHolds: EnterpriseLegalHold[] }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/legal-holds`,
+    ),
+  placeLegalHold: (tenantId: string, reason: string, workspaceId?: string) =>
+    apiReq<{ ok: boolean; legalHold: EnterpriseLegalHold }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/legal-holds`,
+      { method: "POST", body: JSON.stringify({ reason, workspaceId }) },
+    ),
+  releaseLegalHold: (tenantId: string, holdId: string) =>
+    apiReq<{ ok: boolean; legalHold: EnterpriseLegalHold }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/legal-holds/${encodeURIComponent(holdId)}/release`,
+      { method: "POST", body: JSON.stringify({}) },
     ),
   gatewayRules: () => apiReq<{ rules: DepartmentRoutingRule[] }>("/api/gateway/rules"),
   createGatewayRule: (body: {
@@ -1280,4 +1318,80 @@ export interface CreateShareGrantResponse {
   grant: PublicShareGrant;
   token: string;
   readUrl: string;
+}
+
+export interface AuditChainVerification {
+  tenantId: string;
+  valid: boolean;
+  totalEvents: number;
+  headSeq: number;
+  headHash: string;
+  firstBrokenSeq?: number | null;
+  failureReason?: string | null;
+}
+
+export interface EnterpriseAuditEvent {
+  tenantId: string;
+  seq: number;
+  tsMs: number;
+  traceId: string;
+  workspaceId: string;
+  callerId: string;
+  subjectId: string;
+  authMethod: string;
+  action: string;
+  resourceKind: string;
+  resourceId: string;
+  decision: string;
+  payloadSha256: string;
+  detail: unknown;
+  prevHash: string;
+  entryHash: string;
+}
+
+export interface EnterpriseLegalHold {
+  id: string;
+  tenantId: string;
+  workspaceId: string;
+  reason: string;
+  placedBy: string;
+  placedAt: number;
+  releasedAt: number;
+  releasedBy: string;
+}
+
+export interface EnterpriseTenantConfig {
+  dataResidency: string;
+  airGapped: boolean;
+  requireReviewBeforePush: boolean;
+  retentionDays: number;
+  enforceFinancialDlp: boolean;
+  enterpriseBridgeUrl?: string | null;
+  oidcIssuer?: string | null;
+}
+
+export interface EnterpriseTenantRecord {
+  id: string;
+  slug: string;
+  name: string;
+  isolationMode: string;
+  status: string;
+  dataResidency: string;
+  config: EnterpriseTenantConfig;
+  keyVersion: number;
+  created: number;
+  updated: number;
+}
+
+export interface EnterprisePosture {
+  ok: boolean;
+  deploymentMode: "local" | "on-prem" | "saas" | string;
+  isolationModel: "pooled" | "bridged" | "silo" | string;
+  tenant: EnterpriseTenantRecord;
+  actor: string;
+  role: string;
+  tenantsCount: number;
+  activeLegalHoldsCount: number;
+  auditChain: AuditChainVerification;
+  uptimeSeconds: number;
 }

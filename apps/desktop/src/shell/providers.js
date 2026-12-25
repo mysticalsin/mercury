@@ -1,7 +1,7 @@
 import {s,draw} from './state.js'
 import {api,apiDelete} from './api.js'
 import {icon} from './icons.js'
-import {$,h,button,on,dialog,field,footer,toast} from './ui.js'
+import {$,h,button,on,dialog,confirmAction,field,footer,toast} from './ui.js'
 import {block,setting,open,muted} from './settings-ui.js'
 
 const localPlan='OpenCode free models, Ollama'
@@ -83,7 +83,7 @@ export function plans(){
   return block('Your plans',rows,
     live.usageStatus,open('Check again','check-models'),'provider-list')+
     block('Your API keys',keyRows,'your provider bills you',live.supported&&configuredKeys.length?open('Add API key','provider-key-add'):'')+
-    block('On Mercury',setting('Cloud models',live.onDeviceOnly?'On-device only lock is active — cloud providers are blocked until you enable cloud mode in Privacy.':'Cloud providers are allowed for configured keys and CLIs.',open('Billing','go','settings/billing')),'remote services')+
+    block('On Mercury',setting('Cloud models',live.onDeviceOnly?'On-device only lock is active — cloud providers are blocked until you enable cloud mode in Privacy.':'Cloud providers are allowed for configured keys and CLIs.',open('Privacy','go','settings/privacy')),'remote services')+
     block('When your plan runs out',setting('Fallback','Failed runs stay visible with a retry option. There is no automatic provider switch.',muted('Off')))
 }
 
@@ -167,10 +167,20 @@ on('provider-key-edit',id=>{
   const existing=live.providers.find(p=>p.id===id)
   if(existing)openKeyDialog(existing)
 })
-on('provider-key-remove',async id=>{
-  await apiDelete('models/providers/'+encodeURIComponent(id))
-  toast('Provider removed.')
-  await loadLiveProviders(true)
+on('provider-key-remove',id=>{
+  const existing=live.providers.find(p=>p.id===id)
+  const label=existing?.name||id
+  confirmAction(
+    'Remove model provider?',
+    `Remove "${label}" and delete its encrypted API key from local Keychain?`,
+    'Remove provider',
+    async ()=>{
+      await apiDelete('models/providers/'+encodeURIComponent(id))
+      toast('Provider removed.')
+      await loadLiveProviders(true)
+    },
+    true,
+  )
 })
 on('provider-cli-enable',async kind=>{
   await api('models/providers',{kind,enabled:true})

@@ -5,10 +5,13 @@ import {
   Cloud,
   Download,
   ExternalLink,
+  FileSpreadsheet,
   Lock,
   LogOut,
   Plus,
+  RefreshCw,
   Route,
+  Scale,
   Send,
   Shield,
   ShieldCheck,
@@ -17,8 +20,12 @@ import {
 import { useEffect, useState } from "react";
 import {
   client,
+  type AuditChainVerification,
   type BatchPushOutcome,
   type DepartmentRoutingRule,
+  type EnterpriseAuditEvent,
+  type EnterpriseLegalHold,
+  type EnterprisePosture,
   type EnterpriseStatus,
   type LocalFirewallPreview,
   type RoutingSuggestion,
@@ -68,12 +75,93 @@ export function EnterpriseGatewayView({
   const [pullingSkills, setPullingSkills] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchPreviewed, setBatchPreviewed] = useState(false);
+  const [batchAcknowledgedFlags, setBatchAcknowledgedFlags] = useState(false);
   const [batchResults, setBatchResults] = useState<BatchPushOutcome[] | null>(null);
 
   // On-device Privacy Firewall simulator (real Rust /api/firewall/preview)
   const [simText, setSimText] = useState(SAMPLE_FIREWALL_NOTE);
   const [simResult, setSimResult] = useState<LocalFirewallPreview | null>(null);
   const [simBusy, setSimBusy] = useState(false);
+
+  // Enterprise Governance, Multi-Tenant Posture, Legal Holds & Tamper-Evident WORM Audit Trail
+  const [posture, setPosture] = useState<EnterprisePosture | null>(null);
+  const [auditEvents, setAuditEvents] = useState<EnterpriseAuditEvent[]>([]);
+  const [auditChain, setAuditChain] = useState<AuditChainVerification | null>(null);
+  const [auditActionFilter, setAuditActionFilter] = useState("");
+  const [auditDecisionFilter, setAuditDecisionFilter] = useState("");
+  const [verifyingChain, setVerifyingChain] = useState(false);
+  const [legalHolds, setLegalHolds] = useState<EnterpriseLegalHold[]>([]);
+  const [holdReason, setHoldReason] = useState("");
+  const [holdBusy, setHoldBusy] = useState(false);
+
+  const loadGovernance = async (actionFilter = auditActionFilter, decisionFilter = auditDecisionFilter) => {
+    try {
+      const p = await client.enterprisePosture();
+      if (!p?.ok || !p?.tenant?.id) return;
+      setPosture(p);
+      setAuditChain(p.auditChain ?? null);
+      const [aud, holds] = await Promise.all([
+        client.enterpriseAudit({
+          tenantId: p.tenant.id,
+          action: actionFilter.trim() || undefined,
+          decision: decisionFilter || undefined,
+          limit: 50,
+        }),
+        client.enterpriseLegalHolds(p.tenant.id),
+      ]);
+      setAuditEvents(aud?.events ?? []);
+      if (aud?.chain) setAuditChain(aud.chain);
+      setLegalHolds(holds?.legalHolds ?? []);
+    } catch {
+      // Governance routes require the unified Crew + Vault server; fail cleanly in isolated mocks.
+    }
+  };
+
+  const verifyAuditChainNow = async () => {
+    setVerifyingChain(true);
+    try {
+      const res = await client.enterpriseVerifyAudit(posture?.tenant.id);
+      setAuditChain(res.verification);
+      say(
+        res.verification.valid
+          ? `WORM Audit Chain cryptographically verified (${res.verification.totalEvents} event${res.verification.totalEvents === 1 ? "" : "s"}, head #${res.verification.headSeq}).`
+          : `AUDIT CHAIN INTEGRITY FAILURE at seq #${res.verification.firstBrokenSeq}: ${res.verification.failureReason}`,
+      );
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Could not verify audit chain");
+    } finally {
+      setVerifyingChain(false);
+    }
+  };
+
+  const createLegalHold = async () => {
+    if (!posture || !holdReason.trim() || holdBusy) return;
+    setHoldBusy(true);
+    try {
+      await client.placeLegalHold(posture.tenant.id, holdReason.trim());
+      setHoldReason("");
+      say("Placed compliance Legal Hold (workspace deletion & tenant offboarding are now blocked).");
+      await loadGovernance();
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Could not place legal hold");
+    } finally {
+      setHoldBusy(false);
+    }
+  };
+
+  const releaseHold = async (holdId: string) => {
+    if (!posture || holdBusy) return;
+    setHoldBusy(true);
+    try {
+      await client.releaseLegalHold(posture.tenant.id, holdId);
+      say("Released Legal Hold and recorded immutable audit receipt.");
+      await loadGovernance();
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Could not release legal hold");
+    } finally {
+      setHoldBusy(false);
+    }
+  };
 
   const runFirewallSim = async (text = simText) => {
     if (!text.trim()) return;
@@ -102,6 +190,7 @@ export function EnterpriseGatewayView({
       setRules(sug.rules);
       setSuggestions(sug.suggestions);
       setBatchPreviewed(false);
+      setBatchAcknowledgedFlags(false);
 
       if (ent.connected) {
         void client
@@ -119,6 +208,7 @@ export function EnterpriseGatewayView({
   useEffect(() => {
     void loadGateway();
     void runFirewallSim(SAMPLE_FIREWALL_NOTE);
+    void loadGovernance();
   }, []);
 
   const openBrowserPairing = async () => {
@@ -211,10 +301,19 @@ export function EnterpriseGatewayView({
     }
   };
 
+  const previewSensitivityFlags = (batchResults ?? []).flatMap(
+    (b) => b.result?.firewall.sensitivityFlags ?? [],
+  );
+  const batchNeedsFlagAck = previewSensitivityFlags.length > 0 && !batchAcknowledgedFlags;
+
   const runBatchPush = async (dryRun: boolean) => {
     const chosen = suggestions.filter((s) => selectedIds[`${s.itemKind}:${s.itemId}`]);
     if (chosen.length === 0) {
       say("Select at least one queued note or meeting first");
+      return;
+    }
+    if (!dryRun && batchNeedsFlagAck) {
+      say("Review and explicitly acknowledge sensitivity flags before confirming send.");
       return;
     }
     setBatchBusy(true);
@@ -225,16 +324,18 @@ export function EnterpriseGatewayView({
           noteId: s.itemKind === "note" ? s.itemId : undefined,
           meetingId: s.itemKind === "meeting" ? s.itemId : undefined,
           targetBrainId: s.targetBrainId,
-          acknowledgedFlags: true,
+          acknowledgedFlags: dryRun ? false : batchAcknowledgedFlags,
         })),
       });
       setBatchResults(res.outcomes);
       const okCount = res.outcomes.filter((o) => o.ok).length;
       if (dryRun) {
         setBatchPreviewed(true);
+        setBatchAcknowledgedFlags(false);
         say(`Privacy Firewall preview cleared for ${okCount}/${res.outcomes.length} items — click Confirm & Send when ready`);
       } else {
         setBatchPreviewed(false);
+        setBatchAcknowledgedFlags(false);
         setSelectedIds({});
         say(`Confirmed & sent ${okCount}/${res.outcomes.length} items to Enterprise Brain`);
         await loadGateway();
@@ -246,6 +347,11 @@ export function EnterpriseGatewayView({
     }
   };
 
+  const titleById = new Map<string, string>(suggestions.map((s) => [s.itemId, s.itemTitle]));
+  const targetLabelById = new Map<string, string>([
+    ...(enterprise?.targets.map((t) => [t.brainId, t.label] as const) ?? []),
+    ...suggestions.map((s) => [s.targetBrainId, s.targetLabel] as const),
+  ]);
   const syncedEnterpriseSkills = overview.skills.filter((s) => s.status === "enterprise-synced");
   const deviceLabel = overview.device_name || "This Mac";
 
@@ -393,7 +499,8 @@ export function EnterpriseGatewayView({
             </div>
             <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
               Test how Mercury inspects a local note in Rust before anything ever leaves your device:
-              personal health, finance, and family lines stay local while leaked tokens are blocked.
+              personal health, finance, and family lines stay local while leaked tokens and financial
+              PII (PAN, SSN, IBAN, SWIFT) are blocked.
             </p>
             <textarea
               className="textarea"
@@ -460,6 +567,210 @@ export function EnterpriseGatewayView({
             </div>
           </section>
         </div>
+      ) : null}
+
+      {/* Enterprise Multi-Tenant Governance, Legal Holds & Tamper-Evident WORM Compliance Audit Trail */}
+      {posture ? (
+        <section className="panel-card" data-testid="lb-enterprise-governance-card">
+          <div className="panel-head">
+            <h2 className="panel-title">
+              <ShieldCheck size={15} /> Governance, Multi-Tenant Posture &amp; WORM Compliance Audit Trail
+            </h2>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+              <span className="chip pousse" data-testid="lb-posture-mode-chip">
+                {posture.deploymentMode} · {posture.isolationModel}
+              </span>
+              <span className={`chip ${auditChain?.valid ? "pousse" : "danger"}`} data-testid="lb-audit-chain-status">
+                {auditChain?.valid
+                  ? `Chain Verified · ${auditChain.totalEvents} event${auditChain.totalEvents === 1 ? "" : "s"}`
+                  : "Audit Chain Broken"}
+              </span>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={verifyingChain}
+                onClick={() => void verifyAuditChainNow()}
+                data-testid="lb-verify-audit-btn"
+              >
+                <RefreshCw size={12} /> {verifyingChain ? "Verifying…" : "Verify Chain"}
+              </button>
+              <a
+                className="btn sm"
+                href={client.enterpriseAuditExportUrl("jsonl", posture.tenant.id)}
+                download="mercury-audit.jsonl"
+                data-testid="lb-export-audit-jsonl"
+              >
+                <Download size={12} /> NDJSON
+              </a>
+              <a
+                className="btn sm"
+                href={client.enterpriseAuditExportUrl("csv", posture.tenant.id)}
+                download="mercury-audit.csv"
+                data-testid="lb-export-audit-csv"
+              >
+                <FileSpreadsheet size={12} /> CSV
+              </a>
+            </div>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 8 }}>
+            <div className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
+              <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>Active Tenant</span>
+              <strong style={{ fontSize: 13 }}>{posture.tenant.name}</strong>
+              <span style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}>
+                {posture.tenant.id} · {posture.tenant.dataResidency}
+              </span>
+            </div>
+            <div className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
+              <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>Retention &amp; Financial DLP</span>
+              <strong className="tabular-num" style={{ fontSize: 13 }}>
+                {posture.tenant.config.retentionDays} days ·{" "}
+                {posture.tenant.config.enforceFinancialDlp ? "DLP Enforced" : "DLP Off"}
+              </strong>
+              <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>
+                {posture.tenant.config.airGapped ? "Air-Gapped Egress Lock" : "SSRF + Review Guarded"}
+              </span>
+            </div>
+            <div className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
+              <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>Ledger Head Hash (SHA-256)</span>
+              <strong className="audit-seq" style={{ fontSize: 13 }}>
+                Seq #{auditChain?.headSeq ?? 0}
+              </strong>
+              <span style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}>
+                {(auditChain?.headHash ?? "").slice(0, 18)}…
+              </span>
+            </div>
+            <div className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
+              <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>Compliance Legal Holds</span>
+              <strong className="tabular-num" style={{ fontSize: 13 }}>
+                {legalHolds.filter((h) => h.releasedAt === 0).length} Active
+              </strong>
+              <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>
+                Key v{posture.tenant.keyVersion} · Role: {posture.role}
+              </span>
+            </div>
+          </div>
+
+          <div className="split" style={{ gridTemplateColumns: "minmax(0, 1.4fr) minmax(260px, 0.85fr)", alignItems: "start" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <input
+                  type="text"
+                  className="input"
+                  style={{ flex: 1, minWidth: 160 }}
+                  placeholder="Filter by action (e.g. legal_hold.place, tenant.onboard)"
+                  value={auditActionFilter}
+                  onChange={(e) => setAuditActionFilter(e.target.value)}
+                />
+                <select
+                  className="select"
+                  value={auditDecisionFilter}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setAuditDecisionFilter(next);
+                    void loadGovernance(auditActionFilter, next);
+                  }}
+                >
+                  <option value="">All decisions</option>
+                  <option value="ALLOW">ALLOW</option>
+                  <option value="DENY">DENY</option>
+                </select>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => void loadGovernance(auditActionFilter, auditDecisionFilter)}
+                >
+                  Filter
+                </button>
+              </div>
+              {auditEvents.length === 0 ? (
+                <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
+                  No tamper-evident WORM audit events recorded for this filter yet.
+                </p>
+              ) : (
+                <ul className="item-list" style={{ maxHeight: 240, overflowY: "auto" }} data-testid="lb-audit-events-list">
+                  {auditEvents.map((ev) => (
+                    <li key={`${ev.tenantId}-${ev.seq}`} className="item-row" style={{ fontSize: 12 }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div>
+                          <span className="audit-seq" style={{ fontFamily: "var(--font-mono)", marginRight: 6 }}>
+                            #{ev.seq}
+                          </span>
+                          <strong>{ev.action}</strong>{" "}
+                          <span style={{ color: "var(--ink-muted)" }}>
+                            ({ev.resourceKind}:{ev.resourceId || "—"})
+                          </span>
+                        </div>
+                        <div className="audit-ts" style={{ fontSize: 11, color: "var(--ink-muted)", fontFamily: "var(--font-mono)" }}>
+                          {new Date(ev.tsMs).toISOString().slice(0, 19).replace("T", " ")}Z · caller={ev.callerId} · hash={ev.entryHash.slice(0, 12)}…
+                        </div>
+                      </div>
+                      <span className={`chip ${ev.decision === "DENY" ? "danger" : "pousse"}`}>
+                        {ev.decision}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <strong style={{ fontSize: 12.5, display: "inline-flex", alignItems: "center", gap: 5 }}>
+                <Scale size={13} /> Legal Holds (Blocks Deletion &amp; Offboarding)
+              </strong>
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  type="text"
+                  className="input"
+                  style={{ flex: 1 }}
+                  placeholder="Matter / regulatory hold reason…"
+                  value={holdReason}
+                  onChange={(e) => setHoldReason(e.target.value)}
+                  data-testid="lb-legal-hold-input"
+                />
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={holdBusy || !holdReason.trim()}
+                  onClick={() => void createLegalHold()}
+                  data-testid="lb-legal-hold-place-btn"
+                >
+                  Place Hold
+                </button>
+              </div>
+              {legalHolds.length === 0 ? (
+                <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
+                  No compliance legal holds placed on this tenant.
+                </p>
+              ) : (
+                <ul className="item-list" style={{ maxHeight: 190, overflowY: "auto" }}>
+                  {legalHolds.map((hold) => (
+                    <li key={hold.id} className="item-row" style={{ fontSize: 12 }}>
+                      <div style={{ minWidth: 0 }}>
+                        <strong>{hold.reason}</strong>
+                        <div style={{ fontSize: 11, color: "var(--ink-muted)", fontFamily: "var(--font-mono)" }}>
+                          {hold.releasedAt === 0 ? "ACTIVE" : "RELEASED"} · by {hold.placedBy}
+                        </div>
+                      </div>
+                      {hold.releasedAt === 0 ? (
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          disabled={holdBusy}
+                          onClick={() => void releaseHold(hold.id)}
+                        >
+                          Release
+                        </button>
+                      ) : (
+                        <span className="chip">Released</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </section>
       ) : null}
 
       {/* Department Routing Rules + Batch Privacy-Firewalled Queue */}
@@ -555,12 +866,14 @@ export function EnterpriseGatewayView({
                 <button
                   type="button"
                   className="btn pousse sm"
-                  disabled={batchBusy || suggestions.length === 0 || !batchPreviewed}
+                  disabled={batchBusy || suggestions.length === 0 || !batchPreviewed || batchNeedsFlagAck}
                   onClick={() => void runBatchPush(false)}
                   title={
-                    batchPreviewed
-                      ? "Explicitly confirm sending clean redacted payload to Enterprise Brain"
-                      : "Run Privacy Firewall preview first before confirming send"
+                    batchNeedsFlagAck
+                      ? "Acknowledge the Privacy Firewall sensitivity notices first"
+                      : batchPreviewed
+                        ? "Explicitly confirm sending clean redacted payload to Enterprise Brain"
+                        : "Run Privacy Firewall preview first before confirming send"
                   }
                 >
                   <Send size={12} /> {batchBusy ? "Sending…" : "2. Confirm & Send to Enterprise Brain"}
@@ -587,6 +900,7 @@ export function EnterpriseGatewayView({
                           onChange={(e) => {
                             // Only what was previewed may be sent.
                             setBatchPreviewed(false);
+                            setBatchAcknowledgedFlags(false);
                             setSelectedIds((prev) => ({ ...prev, [key]: e.target.checked }));
                           }}
                         />
@@ -603,6 +917,20 @@ export function EnterpriseGatewayView({
               </ul>
             )}
 
+            {batchPreviewed && previewSensitivityFlags.length > 0 ? (
+              <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12.5 }} data-testid="lb-batch-ack-flags">
+                <input
+                  type="checkbox"
+                  checked={batchAcknowledgedFlags}
+                  onChange={(e) => setBatchAcknowledgedFlags(e.target.checked)}
+                />
+                <span>
+                  I reviewed all {previewSensitivityFlags.length} sensitivity notice(s) in the
+                  Privacy Firewall preview and explicitly confirm sending to Enterprise Brain.
+                </span>
+              </label>
+            ) : null}
+
             {batchResults ? (
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 <strong style={{ fontSize: 12 }}>Last Batch Firewall Report</strong>
@@ -610,9 +938,9 @@ export function EnterpriseGatewayView({
                   <div key={`${b.itemId}-${b.targetBrainId}`} className="item-row" style={{ fontSize: 12 }}>
                     <span>
                       {b.ok ? <CheckCircle2 size={13} style={{ verticalAlign: "-2px", marginRight: 4 }} /> : null}
-                      {b.itemId} → {b.targetBrainId}
+                      {titleById.get(b.itemId) ?? b.itemId} → {targetLabelById.get(b.targetBrainId) ?? b.targetBrainId}
                     </span>
-                    <span className="chip pousse">
+                    <span className={`chip ${b.ok ? "pousse" : "danger"}`}>
                       {b.ok
                         ? [
                             `${b.result?.firewall.excludedSegments.length ?? 0} private stripped`,
@@ -638,9 +966,10 @@ export function EnterpriseGatewayView({
               <li key={p.id} className="item-row">
                 <div>
                   <strong style={{ fontSize: 13 }}>{p.noteTitle}</strong>
-                  <div style={{ fontSize: 11.5, color: "var(--ink-muted)", fontFamily: "var(--font-mono)" }}>
+                  <div className="audit-ts" style={{ fontSize: 11.5, color: "var(--ink-muted)", fontFamily: "var(--font-mono)" }}>
                     → {p.targetLabel} ({p.route}) · {p.createdObjectsCount} ontology objects ·{" "}
                     {p.excludedPrivateCount} private stripped
+                    {p.pushedAt ? ` · ${p.pushedAt.slice(0, 19).replace("T", " ")}Z` : ""}
                   </div>
                 </div>
                 <span className="chip">{p.proposalId ?? "published"}</span>

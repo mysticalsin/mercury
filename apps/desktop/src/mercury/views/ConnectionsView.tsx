@@ -30,6 +30,7 @@ import {
   type PublicShareGrant,
 } from "../api/client";
 import { AppBrandTile } from "../components/BrandIcons";
+import { Modal } from "../components/Modal";
 
 interface ConnectionsViewProps {
   onRefresh: () => void;
@@ -103,6 +104,12 @@ export function ConnectionsView({
   const [shareTtlMinutes, setShareTtlMinutes] = useState(15);
   const [creatingShare, setCreatingShare] = useState(false);
   const [latestShare, setLatestShare] = useState<CreateShareGrantResponse | null>(null);
+  const [disconnectTarget, setDisconnectTarget] = useState<
+    | { kind: "oauth"; provider: OAuthProviderView }
+    | { kind: "mac"; connector: ConnectorDescriptor }
+    | null
+  >(null);
+  const [disconnecting, setDisconnecting] = useState(false);
   const pollRef = useRef<number | null>(null);
 
   const unlockedNotes = notes.filter((n) => !n.locked);
@@ -626,8 +633,8 @@ export function ConnectionsView({
                             type="button"
                             className="btn ghost sm"
                             style={{ marginLeft: "auto" }}
-                            onClick={() => void disconnectOAuthOne(p, true)}
-                            title="Revoke Keychain token and remove synced local copies"
+                            onClick={() => setDisconnectTarget({ kind: "oauth", provider: p })}
+                            title="Revoke Keychain token and choose whether to keep or remove synced local copies"
                           >
                             <Trash2 size={12} /> Disconnect
                           </button>
@@ -746,8 +753,8 @@ export function ConnectionsView({
                         type="button"
                         className="btn ghost sm"
                         style={{ marginLeft: "auto" }}
-                        onClick={() => void disconnectOne(c, true)}
-                        title="Disconnect and remove synced copies from Mercury (never touches source apps)"
+                        onClick={() => setDisconnectTarget({ kind: "mac", connector: c })}
+                        title="Disconnect and choose whether to keep or remove synced local copies (never touches source apps)"
                       >
                         <Trash2 size={12} /> Disconnect
                       </button>
@@ -935,9 +942,31 @@ export function ConnectionsView({
                       <span className="chip">
                         {grant.readCount} read{grant.readCount === 1 ? "" : "s"}
                       </span>
+                      {grant.lastReadAt ? (
+                        <span className="chip" style={{ marginLeft: 4 }}>
+                          Last read {grant.lastReadAt.slice(0, 16).replace("T", " ")}
+                        </span>
+                      ) : null}
                       <div style={{ fontSize: 11.5, color: "var(--ink-muted)", marginTop: 3 }}>
                         Notes: {grant.noteTitles.join(", ")}
                       </div>
+                      {grant.audit && grant.audit.length > 0 ? (
+                        <div
+                          style={{
+                            fontSize: 11,
+                            color: "var(--ink-muted)",
+                            fontFamily: "var(--font-mono)",
+                            marginTop: 4,
+                          }}
+                        >
+                          Audit log:{" "}
+                          {grant.audit
+                            .slice(-3)
+                            .reverse()
+                            .map((ev) => `${ev.at.slice(0, 19).replace("T", " ")} (${ev.noteIds.length} note${ev.noteIds.length === 1 ? "" : "s"})`)
+                            .join(" · ")}
+                        </div>
+                      ) : null}
                     </div>
                     {grant.active ? (
                       <button
@@ -1072,6 +1101,82 @@ export function ConnectionsView({
             </section>
           ) : null}
         </>
+      ) : null}
+
+      {disconnectTarget ? (
+        <Modal
+          label={`Disconnect ${disconnectTarget.kind === "oauth" ? disconnectTarget.provider.name : disconnectTarget.connector.name}`}
+          width={440}
+          testId="lb-disconnect-confirm-modal"
+          onClose={() => {
+            if (!disconnecting) setDisconnectTarget(null);
+          }}
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <h3 className="panel-title" style={{ margin: 0 }}>
+              Disconnect{" "}
+              {disconnectTarget.kind === "oauth"
+                ? disconnectTarget.provider.name
+                : disconnectTarget.connector.name}
+            </h3>
+            <p style={{ margin: 0, fontSize: 13, color: "var(--ink-secondary)", lineHeight: 1.5 }}>
+              {disconnectTarget.kind === "oauth"
+                ? `This revokes the Keychain token for ${disconnectTarget.provider.name} and stops future syncs.`
+                : `This disconnects ${disconnectTarget.connector.name} from Mercury. Source app data on your Mac is never modified.`}{" "}
+              Choose whether to keep or permanently remove the synced copies already stored in your vault.
+            </p>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4 }}>
+              <button
+                type="button"
+                className="btn pousse"
+                disabled={disconnecting}
+                data-testid="lb-disconnect-keep-btn"
+                onClick={() => {
+                  const target = disconnectTarget;
+                  setDisconnecting(true);
+                  const run =
+                    target.kind === "oauth"
+                      ? disconnectOAuthOne(target.provider, false)
+                      : disconnectOne(target.connector, false);
+                  void run.finally(() => {
+                    setDisconnecting(false);
+                    setDisconnectTarget(null);
+                  });
+                }}
+              >
+                Disconnect &amp; Keep Local Copies
+              </button>
+              <button
+                type="button"
+                className="btn danger"
+                disabled={disconnecting}
+                data-testid="lb-disconnect-purge-btn"
+                onClick={() => {
+                  const target = disconnectTarget;
+                  setDisconnecting(true);
+                  const run =
+                    target.kind === "oauth"
+                      ? disconnectOAuthOne(target.provider, true)
+                      : disconnectOne(target.connector, true);
+                  void run.finally(() => {
+                    setDisconnecting(false);
+                    setDisconnectTarget(null);
+                  });
+                }}
+              >
+                <Trash2 size={13} /> Disconnect &amp; Delete Synced Copies
+              </button>
+              <button
+                type="button"
+                className="btn ghost"
+                disabled={disconnecting}
+                onClick={() => setDisconnectTarget(null)}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </Modal>
       ) : null}
     </div>
   );

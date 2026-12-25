@@ -103,6 +103,7 @@ export function ConstellationCanvas({
   const [hovered, setHovered] = useState<HindsightGraphNode | null>(null);
   const [zoom, setZoom] = useState(1);
   const panRef = useRef({ x: 0, y: 0, dragging: false, lastX: 0, lastY: 0, moved: false });
+  const redrawRef = useRef<(() => void) | null>(null);
   const screenPosRef = useRef<Map<string, { x: number; y: number; r: number }>>(new Map());
   const hoveredRef = useRef<HindsightGraphNode | null>(null);
   hoveredRef.current = hovered;
@@ -341,8 +342,18 @@ export function ConstellationCanvas({
       }
     };
 
+    const requestRedraw = () => {
+      cancelAnimationFrame(raf);
+      prevTs = 0;
+      raf = requestAnimationFrame(draw);
+    };
+    redrawRef.current = requestRedraw;
+
     draw(0);
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      redrawRef.current = null;
+      cancelAnimationFrame(raf);
+    };
   }, [nodes, edges, highlightIds, selectedId, colorMode, showHulls, zoom, motionMode]);
 
   const hitTest = (clientX: number, clientY: number): HindsightGraphNode | null => {
@@ -396,6 +407,7 @@ export function ConstellationCanvas({
             panRef.current.y += dy;
             panRef.current.lastX = e.clientX;
             panRef.current.lastY = e.clientY;
+            redrawRef.current?.();
             return;
           }
           setHovered(hitTest(e.clientX, e.clientY));
@@ -444,6 +456,7 @@ export function ConstellationCanvas({
             panRef.current.x = 0;
             panRef.current.y = 0;
             setZoom(1);
+            redrawRef.current?.();
           }}
         >
           Reset

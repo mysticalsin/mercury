@@ -12,10 +12,10 @@ export default defineConfig({
           if (id.includes("/node_modules/react/") || id.includes("/node_modules/react-dom/") || id.includes("/node_modules/scheduler/")) {
             return "vendor-react";
           }
-          if (id.includes("/node_modules/lucide-react/")) {
-            return "vendor-icons";
+          if (id.includes("/node_modules/@tauri-apps/")) {
+            return "vendor-tauri";
           }
-          if (id.endsWith("/src/native.ts") || id.includes("/node_modules/@tauri-apps/")) {
+          if (id.endsWith("/src/native.ts")) {
             return "shell-core";
           }
           if (id.includes("/src/shell/")) {

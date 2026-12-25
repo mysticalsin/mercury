@@ -1393,7 +1393,7 @@ describe("Mercury section", () => {
           if (sentNote.version !== stored.version) {
             return new Response(JSON.stringify({ detail: "This note changed. Refresh and try again." }), { status: 409 });
           }
-          stored = { ...stored, body: sentNote.body, version: (stored.version ?? 0) + 1 };
+          stored = { ...stored, body: sentNote.body, version: Number(stored.version ?? 0) + 1 };
           return { ok: true, note: stored };
         },
       });
@@ -1690,8 +1690,12 @@ describe("Mercury section", () => {
       const send = screen.getByRole("button", { name: /2\. Confirm/ });
       expect(send).toBeDisabled();
       fireEvent.click(screen.getByRole("button", { name: "1. Preview Firewall" }));
+      expect(await screen.findByText(/check: Health/)).toBeInTheDocument();
+      // Poka-Yoke gate: flagged sensitivity items require explicit human acknowledgment.
+      expect(send).toBeDisabled();
+      const ackLabel = await screen.findByTestId("lb-batch-ack-flags");
+      fireEvent.click(ackLabel.querySelector("input") as HTMLInputElement);
       await waitFor(() => expect(send).toBeEnabled());
-      expect(screen.getByText(/check: Health/)).toBeInTheDocument();
       fireEvent.click(screen.getByRole("checkbox", { name: /Two/ }));
       expect(send).toBeDisabled();
     });

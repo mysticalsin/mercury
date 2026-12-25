@@ -201,9 +201,12 @@ export function NeuralBrainCanvas({
     pointerY: 0,
   });
 
+  const requestDrawRef = useRef<(() => void) | null>(null);
+
   // Sync external zoom controls cleanly
   useEffect(() => {
     cameraRef.current.zoom = zoom;
+    requestDrawRef.current?.();
   }, [zoom]);
 
   useEffect(() => {
@@ -214,6 +217,7 @@ export function NeuralBrainCanvas({
       cameraRef.current.panY = 0;
       cameraRef.current.zoom = 1;
       onZoomChange?.(1);
+      requestDrawRef.current?.();
     }
   }, [resetCounter, onZoomChange]);
 
@@ -221,6 +225,7 @@ export function NeuralBrainCanvas({
     if (centerCounter > 0) {
       cameraRef.current.panX = 0;
       cameraRef.current.panY = 0;
+      requestDrawRef.current?.();
     }
   }, [centerCounter]);
 
@@ -228,6 +233,9 @@ export function NeuralBrainCanvas({
   activeRef.current = active;
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  useEffect(() => {
+    requestDrawRef.current?.();
+  }, [paused, selectedId, hovered]);
   const selectedRef = useRef(selectedId);
   selectedRef.current = selectedId;
   const highlightRef = useRef<Set<string>>(new Set(highlightIds));
@@ -406,8 +414,10 @@ export function NeuralBrainCanvas({
     };
 
     const drawFrame = (ts: number) => {
-      if (!reduced && !document.hidden) {
+      if (!reduced && !pausedRef.current && !document.hidden) {
         raf = requestAnimationFrame(drawFrame);
+      } else {
+        raf = 0;
       }
 
       // Clock-timed delta (seconds) so 60Hz and 120Hz displays rotate identically (DESIGN.md / J03)
@@ -723,14 +733,22 @@ export function NeuralBrainCanvas({
       }
     };
 
+    const scheduleDraw = () => {
+      if (raf) return;
+      lastTs = 0;
+      raf = requestAnimationFrame(drawFrame);
+    };
+    requestDrawRef.current = scheduleDraw;
+
     resize();
     const ro = new ResizeObserver(resize);
     ro.observe(canvas);
     drawFrame(performance.now());
 
     const onVisibility = () => {
-      if (!document.hidden && !reduced) {
+      if (!document.hidden && !reduced && !pausedRef.current) {
         cancelAnimationFrame(raf);
+        raf = 0;
         lastTs = 0;
         raf = requestAnimationFrame(drawFrame);
       }
@@ -738,6 +756,7 @@ export function NeuralBrainCanvas({
     document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
+      requestDrawRef.current = null;
       cancelAnimationFrame(raf);
       ro.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
@@ -840,6 +859,7 @@ export function NeuralBrainCanvas({
             }
             dragRef.current.lastX = e.clientX;
             dragRef.current.lastY = e.clientY;
+            requestDrawRef.current?.();
             return;
           }
           if (variant === "studio") {
@@ -876,6 +896,7 @@ export function NeuralBrainCanvas({
           );
           cameraRef.current.zoom = next;
           onZoomChange?.(next);
+          requestDrawRef.current?.();
         }}
       />
       {draggingOver ? (

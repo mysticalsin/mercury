@@ -24,7 +24,7 @@ import {
   Unlock,
   Volume2,
 } from "lucide-react";
-import { type ChangeEvent, type DragEvent, type ReactNode, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { type ChangeEvent, type DragEvent, type ReactNode, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   ApiError,
   client,
@@ -65,13 +65,50 @@ interface Draft {
   tagsText: string;
   body: string;
   /** The version of the note these words started from. */
-  version?: number;
+  version?: string | number;
 }
 
 const NEW = "";
+const DRAFTS_STORAGE_KEY = "mercury:notes-studio-drafts:v1";
 const BLANK: Draft = { title: "", folder: "Notes", category: "note", department: "", tagsText: "", body: "" };
-/** Unsaved text by note, kept while the person visits other pages of this window. */
-const drafts = new Map<string, Draft>();
+
+function loadStoredDrafts(): Map<string, Draft> {
+  const map = new Map<string, Draft>();
+  try {
+    const raw = window.sessionStorage.getItem(DRAFTS_STORAGE_KEY);
+    if (!raw) return map;
+    const parsed = JSON.parse(raw) as Record<string, Draft>;
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v && typeof v === "object" && typeof v.body === "string") map.set(k, v);
+    }
+  } catch {
+    // Ignore storage unavailability or malformed data.
+  }
+  return map;
+}
+
+function persistDrafts(map: Map<string, Draft>): void {
+  try {
+    if (map.size === 0) {
+      window.sessionStorage.removeItem(DRAFTS_STORAGE_KEY);
+    } else {
+      window.sessionStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(Object.fromEntries(map.entries())));
+    }
+  } catch {
+    // Ignore storage quota or sandbox errors.
+  }
+}
+
+/** Unsaved text by note, persisted in sessionStorage across navigation and reloads. */
+const drafts = loadStoredDrafts();
+const setDraft = (key: string, value: Draft) => {
+  drafts.set(key, value);
+  persistDrafts(drafts);
+};
+const clearDraft = (key: string) => {
+  drafts.delete(key);
+  persistDrafts(drafts);
+};
 
 const saved = (note: NoteItem): Draft => ({
   title: note.title,
@@ -116,7 +153,10 @@ function formatShortDate(iso: string): string {
 /** A change the person made here must not make their own unsaved words look outdated. */
 const carry = (before: NoteItem, after: NoteItem) => {
   const draft = drafts.get(before.id);
-  if (draft && draft.version === before.version) draft.version = after.version;
+  if (draft && draft.version === before.version) {
+    draft.version = after.version;
+    persistDrafts(drafts);
+  }
 };
 
 const CHECKBOX = /^(\s*- \[)([ xX])(\] )/;
@@ -385,8 +425,9 @@ export function NotesStudio({
     return [...counts.entries()].sort((a, b) => b[1] - a[1]);
   }, [overview.notes]);
 
+  const deferredListQuery = useDeferredValue(listQuery);
   const filteredNotes = useMemo(() => {
-    const q = listQuery.trim().toLowerCase();
+    const q = deferredListQuery.trim().toLowerCase();
     return overview.notes.filter((n) => {
       if (filter.kind === "pinned" && !n.pinned) return false;
       if (filter.kind === "locked" && !n.locked) return false;
@@ -411,7 +452,7 @@ export function NotesStudio({
       }
       return true;
     });
-  }, [overview.notes, overview.smart_folders, filter, listQuery]);
+  }, [overview.notes, overview.smart_folders, filter, deferredListQuery]);
 
   // The list is sorted by its newest change. A note that is open stays open when another one moves up.
   const onScreen = useRef<string | null>(null);
@@ -438,9 +479,19 @@ export function NotesStudio({
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const edit = (change: Partial<Draft>) => {
     if (reading) return;
-    drafts.set(draftKey, { ...form, ...change });
+    setDraft(draftKey, { ...form, ...change });
     redraw();
   };
+
+  useEffect(() => {
+    if (!unsaved) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [unsaved]);
 
   useEffect(() => {
     if (isNew || !active) return;
@@ -495,9 +546,9 @@ export function NotesStudio({
       say(`Saved "${res.note.title}" in ${res.note.folder}`);
       await onRefresh();
       const typed = drafts.get(draftKey);
-      drafts.delete(draftKey);
+      clearDraft(draftKey);
       // Words typed while the note was being saved are still unsaved.
-      if (typed && typed !== form) drafts.set(res.note.id, { ...typed, version: res.note.version });
+      if (typed && typed !== form) setDraft(res.note.id, { ...typed, version: res.note.version });
       if (shown.current !== draftKey) return;
       setIsNew(false);
       onSelectNote(res.note.id);
@@ -513,7 +564,7 @@ export function NotesStudio({
   };
 
   const discard = () => {
-    drafts.delete(draftKey);
+    clearDraft(draftKey);
     setConflict(null);
     setIsNew(false);
     redraw();
@@ -557,6 +608,7 @@ export function NotesStudio({
     try {
       if (lockModalMode === "lock") {
         await client.lockNote(rawActive.id, passphrase);
+        clearDraft(rawActive.id);
         setUnlockedCache((prev) => {
           const copy = { ...prev };
           delete copy[rawActive.id];
@@ -611,9 +663,12 @@ export function NotesStudio({
     if (!active || isNew) return;
     try {
       const buf = new Uint8Array(await file.arrayBuffer());
-      let bin = "";
-      for (const b of buf) bin += String.fromCharCode(b);
-      const b64 = btoa(bin);
+      const CHUNK = 0x8000;
+      const parts: string[] = [];
+      for (let i = 0; i < buf.length; i += CHUNK) {
+        parts.push(String.fromCharCode(...buf.subarray(i, i + CHUNK)));
+      }
+      const b64 = btoa(parts.join(""));
       const res = await client.addAttachment(active.id, file.name, file.type || "application/octet-stream", b64);
       carry(active, res.note);
       say(`Attached "${res.attachment.name}" (${Math.max(1, Math.round(res.attachment.size_bytes / 1024))} KB)`);
@@ -651,7 +706,7 @@ export function NotesStudio({
     }
     try {
       await client.deleteNote(active.id);
-      drafts.delete(active.id);
+      clearDraft(active.id);
       setArmedDelete(false);
       onSelectNote(null);
       say(`Deleted "${active.title}"`);

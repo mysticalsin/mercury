@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import { expect, it } from "vitest";
+import rainCss from "../mercury/styles/rain.css?raw";
 import css from "../shell/style.css?raw";
 
 const surfaces = ["chrome", "base", "panel", "card", "input", "box", "raised", "bubble", "pop"];
@@ -29,4 +30,11 @@ it("keeps small grey text readable on every surface of every look", () => {
     );
   });
   expect(faint).toEqual([]);
+});
+
+it("maps all Mercury Cortex/Mind tokens in rain.css to adaptive shell tokens for Light and Dark modes", () => {
+  const mindBlock = rainCss.match(/\.mind\s*\{([^}]*)\}/)?.[1] ?? "";
+  for (const required of ["--bg:", "--surface-1:", "--ink-2:", "--ink-3:", "--edge-2:"]) {
+    expect(mindBlock, `rain.css .mind must define ${required} for Light-mode contrast`).toContain(required);
+  }
 });

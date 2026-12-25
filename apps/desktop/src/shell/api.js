@@ -42,6 +42,9 @@ export async function apiPatch(path, data) {
   let result
   try { result=await response.json() }
   catch { throw new ApiError('The local app returned an unreadable response.',response.status) }
+  if(response.status===410)window.dispatchEvent(new CustomEvent('account-closed',{
+    detail:response.headers.get('X-Session-Ended')==='signed-out'
+  }))
   if (!response.ok) throw new ApiError(result.detail || result.error || 'Couldn’t finish that action.',response.status)
   return result
 }
@@ -55,6 +58,9 @@ export async function apiDelete(path) {
   let result
   try { result=await response.json() }
   catch { throw new ApiError('The local app returned an unreadable response.',response.status) }
+  if(response.status===410)window.dispatchEvent(new CustomEvent('account-closed',{
+    detail:response.headers.get('X-Session-Ended')==='signed-out'
+  }))
   if (!response.ok) throw new ApiError(result.detail || result.error || 'Couldn’t finish that action.',response.status)
   return result
 }

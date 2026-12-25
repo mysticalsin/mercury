@@ -8,7 +8,7 @@ import {working,frame,settingsMap,accents,appIcons} from './shell.js'
 import {supported as canDetach} from './companion.js'
 import {pins} from './dock.js'
 import {icon,face,mark} from './icons.js'
-import {$,on,h,ib,button,menu,row,dialog,field,footer,disabled,toast,selected,select} from './ui.js'
+import {$,on,h,ib,button,menu,row,dialog,confirmAction,field,footer,disabled,toast,selected,select} from './ui.js'
 import {block,setting,open,toggle,range,selectPref,choicesPref,change,imageInput,muted} from './settings-ui.js'
 import {workspaceSettings} from './people.js'
 import {plans} from './providers.js'
@@ -234,10 +234,18 @@ on('vault-secret-add',()=>{
       }
     })
 })
-on('vault-secret-remove',async name=>{
-  await apiDelete('vault/command-secrets/'+encodeURIComponent(name))
-  toast(`Removed ${name} from Command Vault.`)
-  await loadCommandVault(true)
+on('vault-secret-remove',name=>{
+  confirmAction(
+    'Remove Command Vault secret?',
+    `Permanently remove "${name}" from the encrypted Command Vault? Commands referencing it will fail until re-added.`,
+    'Remove secret',
+    async ()=>{
+      await apiDelete('vault/command-secrets/'+encodeURIComponent(name))
+      toast(`Removed ${name} from Command Vault.`)
+      await loadCommandVault(true)
+    },
+    true,
+  )
 })
 window.addEventListener('beforeunload',e=>{
   if(!s.closed && s.ws?.personal.quitWarning && working().some(mine)){e.preventDefault();e.returnValue=true}

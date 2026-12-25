@@ -77,9 +77,19 @@ function navigation() {
 export function working() {
   return runs().filter(j=>['running','queued'].includes(j.status))
 }
+function postureBadge() {
+  const p=s.posture
+  const modeLabel=p?.deploymentMode==='on-prem'?'On-Prem Silo':p?.deploymentMode==='saas'?'SaaS Isolated':'Local · Air-Gapped'
+  const tid=p?.tenant?.slug||p?.tenant?.id||'local'
+  const chainValid=p?Boolean(p.auditChain?.valid):true
+  const holds=p?.activeLegalHoldsCount||0
+  const stateTag=holds>0?`<span class="warn">${holds} Hold${holds===1?'':'s'}</span>`:
+    `<span class="${chainValid?'ok':'warn'}">${chainValid?'Audit ✓':'Audit !'}</span>`
+  return button(`${icon('ShieldCheck',12)}<span>${h(modeLabel)}</span><span>·</span><span>${h(tid)}</span><span>·</span>${stateTag}`,'go','mind/enterprise','posture-pill','data-testid="shell-posture-badge" title="Open Enterprise Governance & WORM Compliance Audit Trail"')
+}
 function statusBar() {
   const work=working(), wait=waiting(), count=work.length+Number(!!reading())
-  return `<footer class="statusbar">${button(`<i class="dot ${count?'busy':''}"></i>${count} ${h(t('working'))}`,'status','','quiet')}${wait.length?button(wait.length+' '+h(t('need you')),'go','canvas','quiet'):''}<span class="fill"></span>${s.detached?button('Return dock','attach-dock','','quiet'):''}</footer>`
+  return `<footer class="statusbar">${button(`<i class="dot ${count?'busy':''}"></i>${count} ${h(t('working'))}`,'status','','quiet')}${wait.length?button(wait.length+' '+h(t('need you')),'go','canvas','quiet'):''}<span class="fill"></span>${postureBadge()}${s.detached?button('Return dock','attach-dock','','quiet'):''}</footer>`
 }
 export const frame=(list,main,cls='')=>`${list?`<aside class="side-list ${cls}-list">${list}</aside>`:''}<main class="frame ${cls}" tabindex="-1" id="page">${main}</main>`
 export function shell(page,dock='') {
@@ -134,7 +144,11 @@ on('support',()=>{
   dialog('Report a bug',`<p class="dialog-hint">Support is disconnected. Download a local report for review. No files or diagnostics will be sent.</p>${field('subject','What went wrong?','','required')}${area('summary','Steps to reproduce','','required rows="5"')}${footer('Download report')}`,{submit:({subject,summary})=>download('local-report.txt',subject+'\n\n'+summary)})
 })
 function searchable() {
+  const workspaces=(s.session?.workspaces||[])
+    .filter(w=>w.id!==s.ws?.id)
+    .map(w=>[`Switch workspace · ${w.name}`,'workspace',w.id,'Building2',`workspace switch ${w.name}`,'Workspace'])
   const targets=[
+    ...workspaces,
     ...destinations.map((v,i)=>[t(v),'go',v.toLowerCase(),nav[i][0],v]),
     ...Object.entries(mindViews).map(([k,v])=>[v.label,'go','mind/'+k,v.icon,'Mercury mind','Mercury mind']),
     ...Object.values(settingsMap).flatMap(group=>Object.entries(group).map(([k,v])=>[t(v),'go','settings/'+k,'Settings',v])),
@@ -159,7 +173,7 @@ function searchable() {
 }
 on('search',()=>{
   const box=dialog('Search or ask Mercury',searchField('Search or ask Mercury','autofocus name="term" maxlength="32000" aria-controls="search-matches" aria-describedby="match-count"')+
-    '<div id="match-count" class="sr" role="status"></div><div id="search-matches" role="group" aria-label="Results and actions" class="matches"></div>',{
+    '<div id="match-count" class="sr" role="status"></div><div id="search-matches" role="region" aria-label="Results and actions" class="matches"></div>',{
     cls:'palette',header:false,width:590,form:false
   })
   const input=$('input',box), list=$('.matches',box)
@@ -231,7 +245,7 @@ on('ask-search',async ()=>{
   }
 })
 document.addEventListener('keydown',e=>{
-  if (!s.ws || s.busy || $('#dialog[open]') || e.defaultPrevented) return
+  if (!s.ws || s.busy || $('dialog[open]') || e.defaultPrevented) return
   const mod=e.metaKey || e.ctrlKey
   if (!mod || e.altKey || e.shiftKey || (e.metaKey && e.ctrlKey) || e.isComposing) return
   const key=e.key.toLowerCase()

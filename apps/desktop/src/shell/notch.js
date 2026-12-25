@@ -23,7 +23,7 @@ export function notchSettings(){
     `<div class="flex end">${open('Reset','reset-notch')}</div>`,'','','notch-size')+
     block('Behaviour',setting('Live in the notch','Show work in progress. Questions and approval requests still appear when this is off.',toggle('live','Live in the notch'))+
       setting('Show answers as cards','Include recent local results in the activity list. Spoken answers require a voice integration, which is unavailable.',toggle('cards','Show answers as cards'))+
-      setting('At rest','Choose what to show when nothing is running.'+(outside?'':' In this build the notch stays at the top of the app window.'),choicesPref('rest','At rest',['Mercury','Mercury']))+
+      setting('At rest','Choose what to show when nothing is running.'+(outside?'':' In this build the notch stays at the top of the app window.'),choicesPref('rest','At rest',['Mercury','Orb']))+
       setting('On displays without a notch',`Keep the capsule visible at rest. Off, it appears only when there is activity${hotkey?' or you press '+hotkey+(outside?'':' in this window'):''}.`,toggle('showIdle','On displays without a notch'))+
       (outside?'':setting('Haptic feedback','Requires a Mac trackpad and a native host.',muted('Unavailable'))))+
     block('Cards',setting('Cards in the notch','Open an activity card while this window is in the background.',

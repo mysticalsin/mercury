@@ -12,14 +12,19 @@
   --eclaircie-border: color-mix(in srgb, var(--eclaircie) 32%, transparent);
   --danger-soft: color-mix(in srgb, var(--danger) 12%, transparent);
   --danger-border: color-mix(in srgb, var(--danger) 32%, transparent);
+  --bg: var(--base);
   --surface: var(--card);
+  --surface-1: var(--card);
   --surface-2: var(--raised);
   --surface-3: var(--box);
   --ink: var(--text);
+  --ink-2: var(--soft);
+  --ink-3: var(--muted);
   --ink-secondary: var(--soft);
   --ink-muted: var(--muted);
   --border: var(--line);
   --border-strong: var(--edge);
+  --edge-2: var(--border);
   --bevel: none;
   --surface-ring: none;
   --surface-ring-hover: none;
@@ -36,6 +41,21 @@
   --font-display: var(--font);
   --font-sans: var(--font);
   --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root[data-motion="reduced"] .mind *,
+:root[data-motion="reduced"] .mind *::before,
+:root[data-motion="reduced"] .mind *::after {
+  animation-duration: 0.001ms !important;
+  transition-duration: 0.001ms !important;
+}
+
+.mind .folder-count,
+.mind .chip,
+.mind .tabular-num,
+.mind .audit-seq,
+.mind .audit-ts {
+  font-variant-numeric: tabular-nums;
 }
 
 .mind .mind-note {
@@ -1851,8 +1871,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 11px 4px;
-  border-radius: 0;
+  padding: 11px 8px;
+  border-radius: 7px;
   border-bottom: 1px solid var(--line, #1b1b1b);
   text-align: left;
   color: var(--ink, #f7f7f7);
@@ -1860,8 +1880,6 @@
 
 .mind .cortex-conn-row:hover {
   background: var(--surface-2, #1a1a1a);
-  border-radius: 7px;
-  padding: 11px 8px;
 }
 
 .mind .cortex-conn-copy {

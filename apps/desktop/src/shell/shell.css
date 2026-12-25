@@ -15,8 +15,12 @@
 .frame {background:var(--base);border:1px solid var(--line);border-radius:11px;flex:1;overflow:hidden;box-shadow:var(--shadow);display:flex;position:relative;flex-direction:column;isolation:isolate}
 #page:focus {outline:none}
 .side-list {width:var(--list);flex-shrink:0;display:flex;flex-direction:column;position:relative}
-.statusbar {height:30px;padding:0 10px;display:flex;gap:8px;align-items:center}
+.statusbar {height:30px;padding:0 10px;display:flex;gap:8px;align-items:center;font-variant-numeric:tabular-nums}
 .statusbar button {position:relative;top:1px;color:var(--muted);font-size:.86rem;min-height:22px;padding:3px 6px}
+.statusbar .posture-pill {display:inline-flex;align-items:center;gap:5px;border-radius:6px;padding:2px 7px;background:var(--hover);border:1px solid var(--line);color:var(--soft);font-size:.79rem;font-variant-numeric:tabular-nums}
+.statusbar .posture-pill:hover {color:var(--text);border-color:var(--edge)}
+.statusbar .posture-pill .ok {color:var(--good)}
+.statusbar .posture-pill .warn {color:var(--danger)}
 .dot {width:6px;height:6px;display:inline-block;border-radius:50%;background:var(--accent)}
 .busy {animation:busy 1.4s infinite alternate}
 @keyframes busy {from{opacity:.4}to{opacity:1}}

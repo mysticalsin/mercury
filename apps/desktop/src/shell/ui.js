@@ -180,7 +180,7 @@ export function dismiss() {
   dlg.close()
   dlg.replaceChildren()
   const back=opener?.isConnected?opener:openedBy&&$(openedBy)
-  back?.focus({preventScroll:true})
+  if (typeof back?.focus==='function') back.focus({preventScroll:true})
 }
 on('dismiss',dismiss)
 export function confirmAction(title,message,label,fn,danger=false) {

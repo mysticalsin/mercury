@@ -170,7 +170,7 @@ export function EnterprisePushModal({
               </div>
 
               {active.firewall.redactedSecrets.length > 0 ? (
-                <div className="item-row" style={{ borderColor: "#D4644A", color: "#9C341F" }}>
+                <div className="item-row" style={{ borderColor: "var(--danger-border)", color: "var(--danger)" }}>
                   <AlertTriangle size={14} /> Blocked secrets:{" "}
                   {active.firewall.redactedSecrets.join(", ")}
                 </div>
@@ -234,7 +234,7 @@ export function EnterprisePushModal({
           )}
 
           {err ? (
-            <div style={{ color: "#9C341F", fontSize: 12.5 }} role="alert">
+            <div style={{ color: "var(--danger)", fontSize: 12.5 }} role="alert">
               {err}
             </div>
           ) : null}
