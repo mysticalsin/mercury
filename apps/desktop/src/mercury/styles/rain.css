@@ -1135,6 +1135,10 @@
   overflow-y: auto;
 }
 
+.mind .meetings-split > section {
+  padding-bottom: 72px;
+}
+
 /* ---- GenUI Canvas Grid ---- */
 .mind .genui-prompt-card {
   background: var(--surface);
