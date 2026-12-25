@@ -63,13 +63,21 @@ export async function fire(cmd,key,el,event) {
   if (!handler) throw new Error('Missing command '+cmd)
   return await handler(key,el,event)
 }
-export function toast(text,error=false) {
+export function toast(text,error=false,actionHtml='') {
   const item=document.createElement('div')
   item.className='toast'+(error?' error':'')
-  item.textContent=text
+  if (actionHtml) {
+    item.classList.add('flex')
+    const span=document.createElement('span')
+    span.textContent=text
+    item.append(span)
+    item.insertAdjacentHTML('beforeend',actionHtml)
+  } else {
+    item.textContent=text
+  }
   if (error) item.setAttribute('role','alert')
   $('#alerts').append(item)
-  setTimeout(()=>item.remove(),error?6500:3200)
+  setTimeout(()=>item.remove(),error||actionHtml?6500:3200)
 }
 export function fail(err) {
   const output=$('#dialog[open] .form-error')

@@ -20,6 +20,7 @@ import {notificationSettings} from './notifications.js'
 import {activityBlock} from './activity.js'
 import {shortcutSettings} from './shortcuts.js'
 import {notchSettings} from './notch.js'
+import {LANGUAGES,applyLanguage,languageLabel,t} from './i18n.js'
 
 const settingIcons={profile:'UserRound',appearance:'Palette',notifications:'Bell',devices:'Monitor',privacy:'Shield',vault:'KeyRound',mercury:'Mic',notch:'Monitor',plans:'Sparkles',run:'SlidersHorizontal',connected:'Plug',dock:'Laptop',workspace:'Building2',billing:'CreditCard',connections:'Plug'}
 const description={
@@ -40,7 +41,7 @@ const description={
   connections:'The apps your agents work in, and the AI tools that read your Brain.'
 }
 const hints={
-  profile:'name timezone account photo title sign out tokens streak active days keyboard shortcuts', appearance:'look graphite harbor umber dusk light colour accent text icon language size',
+  profile:'name timezone account photo title sign out tokens streak active days keyboard shortcuts', appearance:'look graphite harbor umber dusk light colour accent text icon language size rtl arabic hebrew liquid glass',
   notifications:'sounds quiet pause banner count', devices:'permissions storage accessibility microphone screen recording startup update',
   privacy:'cookies analytics export browser delete account always allowed scripts', vault:'secrets vault environment variables tokens keychain command', notch:'width height cards feedback', mercury:'voice chief',
   plans:'api key claude codex opencode ollama google grok antigravity', run:'concurrency thinking effort chat enter steps links schedules calendar models',
@@ -51,27 +52,48 @@ function sidebar(id) {
   return `<div class="settings-menu" data-scroll="settings-menu">
     <label class="search-field">${icon('Search',16)}<input type="search" aria-label="Search settings" placeholder="Search settings" data-focus="settings-search" value="${h(s.filters.settingQuery)}"><kbd>/</kbd></label>
     ${Object.entries(settingsMap).map(([group,items])=>`<section><small>${group}</small>${Object.entries(items).map(([key,label])=>
-       button(icon(settingIcons[key],16)+h(label),'go','settings/'+key,'setting-link'+selected(key===id),`data-search="${h((label+' '+hints[key]).toLowerCase())}" ${key===id?'aria-current="page"':''}`)).join('')}</section>`).join('')}
+       button(icon(settingIcons[key],16)+h(t(label)),'go','settings/'+key,'setting-link'+selected(key===id),`data-search="${h((label+' '+t(label)+' '+hints[key]).toLowerCase())}" ${key===id?'aria-current="page"':''}`)).join('')}</section>`).join('')}
     <div class="setting-results" hidden></div></div>`
 }
 function appearance(){
   const p=s.ws.personal
-  const looks=[['Graphite','Neutral greys','#101010','#1a1a1a','#cecece'],['Harbor','Cool slate','#0e131a','#171b23','#c7cedb'],['Umber','Warm greys','#14110e','#1c1815','#d2c9bc'],['Dusk','Violet dark','#100f16','#1b1821','#cec8d8'],['Light','Soft whites','#ebeae9','#fafaf9','#353535']]
+  const looks=[['Graphite','Neutral greys · Liquid Glass','#101010','#1a1a1a','#cecece'],['Harbor','Cool slate · Liquid Glass','#0e131a','#171b23','#c7cedb'],['Umber','Warm greys · Liquid Glass','#14110e','#1c1815','#d2c9bc'],['Dusk','Violet dark · Liquid Glass','#100f16','#1b1821','#cec8d8'],['Light','Soft whites · Solid','#ebeae9','#fafaf9','#353535']]
   const themes=looks.map(([name,subtitle,bg,paper,ink])=>button(`<span class="preview-look" style="--paper:${paper};--frame:${bg};--ink:${ink};--sample:${appIcons[name]||'#333'}"><i></i><i></i><i></i><i></i></span><span>${name}</span><small>${subtitle}</small>`,
     'setting','personal|look|'+name,'look'+selected(p.look===name),`aria-label="${name}" aria-pressed="${name===p.look}"`)).join('')
   const colors=Object.entries(accents).map(([name,color])=>button(`<i style="background:${color}"></i>`,'setting','personal|accent|'+name,'accent-swatch'+selected(p.accent===name),`aria-label="${name} accent" aria-pressed="${p.accent===name}"`)).join('')
-  const icons=Object.entries(appIcons).map(([name,color])=>button(mark(35),'setting','personal|icon|'+name,'icon-swatch'+selected(p.icon===name),`aria-label="${name} app icon" aria-pressed="${p.icon===name}" style="--icon-bg:${color};--icon-fg:${name==='Graphite'?'white':'#111'}"`)).join('')
-  return block('Look',`<div class="look-row">${themes}</div>`,'','','looks')+
-    block('Colour and text',
+  const icons=Object.entries(appIcons).map(([name,color])=>button(mark(35,name!=='Graphite'),'setting','personal|icon|'+name,'icon-swatch'+selected(p.icon===name),`aria-label="${name} app icon" aria-pressed="${p.icon===name}" style="--icon-bg:${color};--icon-fg:${name==='Graphite'?'white':'#111'}"`)).join('')
+  return block(t('Look'),`<div class="look-row">${themes}</div>`,'Liquid Glass on dark themes; solid with Reduce Transparency','','looks')+
+    block(t('Colour and text'),
       setting('Accent','Switches that are on, focus, and what’s live.',`<div class="swatches">${colors}</div>`)+
-      setting('App icon','In the local app while it runs.',`<div class="swatches">${icons}</div>`,'app-icon-row')+
+      setting('App icon','Rain mark in the local app while it runs.',`<div class="swatches">${icons}</div>`,'app-icon-row')+
       setting('Agent colours','Each agent in its own colour, or tinted to the Look.',choicesPref('tinted','Agent colours',[[false,'Their own'],[true,'Tinted']]))+
       setting('Text size','Text and spacing across the app.',choicesPref('scale','Text size',[[90,'Smaller'],[100,'Default'],[110,'Larger'],[125,'Largest']]))+
-      setting('Language','Menus, buttons and what Mercury writes to you.',button('Automatic · English '+icon('ChevronDown',12),'language','','btn'),'last')+
+      setting(t('Language'),'20 interface languages including Arabic & Hebrew RTL. Applies instantly.',button(h(languageLabel(p.language||'Automatic'))+' '+icon('ChevronDown',12),'language','','btn'),'last')+
       '<div class="type-sample">Ledger prepared 4 reminders this morning. Example Co. paid $1,200 at 9:30 AM.</div>','','','colours')
 }
-on('language',(_,el)=>menu(el,row('Check','Automatic · English','language-info'),{align:'end'}))
-on('language-info',()=>toast('English is the only installed interface language.'))
+async function setLanguage(next,showUndo=true){
+  const prev=s.ws?.personal?.language||'Automatic'
+  if(next===prev)return
+  applyLanguage(next)
+  await change('personal',{language:next},{language:prev})
+  if(showUndo){
+    const label=languageLabel(next)
+    toast(`${label} applied.`,false,button(h(t('Undo',next)),'language-undo',prev,'quiet'))
+  }else{
+    toast(`${languageLabel(next)} restored.`)
+  }
+}
+on('language',(_,el)=>{
+  const current=s.ws?.personal?.language||'Automatic'
+  const items=[
+    row(current==='Automatic'?'Check':'Globe','Automatic ('+languageLabel('Automatic').replace('Automatic · ','')+')','language-pick','Automatic'),
+    '<hr>',
+    ...LANGUAGES.map(l=>row(current===l.name?'Check':'Globe',`${l.name} · ${l.native}`,'language-pick',l.name,l.dir==='rtl'?'<small>RTL</small>':''))
+  ].join('')
+  menu(el,items,{align:'end',width:280})
+})
+on('language-pick',name=>setLanguage(name,true))
+on('language-undo',prev=>setLanguage(prev,false))
 function profile(){
   const p=s.ws.personal
   const name=p.name

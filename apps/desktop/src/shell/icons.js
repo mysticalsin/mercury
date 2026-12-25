@@ -14,7 +14,7 @@ export const faces = {
   camera:['#f499b8','Camera'], bank:['#6cc2a0','Landmark'], bubble:['#8cbbea','MessageCircle'],
   cup:['#f1b864','Trophy'],page:['#7dadf4','FileText'],plane:['#a894f7','Send'],star:['#e6bb6d','Star']
 }
-export const mark = (size=20)=>`<span class="mark" aria-hidden="true" style="--size:${size}px"><svg viewBox="0 0 40 40"><path d="M7 18 31 8 18 33l-1-11 9-10-12 9Z M25 27l6-12v12Z" fill="currentColor"/></svg></span>`
+export const mark = (size=20, tinted=false)=>`<span class="mark${tinted?' tinted':''}" aria-hidden="true" style="--size:${size}px"><svg viewBox="0 0 72 72" fill="none">${tinted?'':'<rect width="72" height="72" rx="18" fill="#16232A"/>'}<g fill="${tinted?'currentColor':'#C7DF4E'}"><rect x="16.81" y="12" width="8.39" height="31.2" rx="4.2"/><rect x="31.79" y="20.4" width="8.39" height="37.2" rx="4.2"/><rect x="46.8" y="12" width="8.39" height="20.4" rx="4.2"/></g><circle cx="51" cy="44.4" r="4.2" fill="${tinted?'currentColor':'#FF9A62'}"/></svg></span>`
 export function face(agent, size=26) {
   const key = (typeof agent === 'string' ? agent : agent?.face) || 'orbit'
   const [fallback,glyph] = faces[key] || faces.star

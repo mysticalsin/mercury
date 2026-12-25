@@ -5,6 +5,7 @@ import {api,download} from './api.js'
 import {s,action,all,runs,waiting,afterDraw,agents,lead,get,mainThread,navigate,switchWorkspace} from './state.js'
 import {$,$$,dialog,dismiss,footer,h,button,ib,field,area,row,menu,guard,on,fire,searchField,selected,empty} from './ui.js'
 import {icon,mark,face} from './icons.js'
+import {LANGUAGES,applyLanguage,t} from './i18n.js'
 
 export const accents={Default:'#f5f5f4',Iris:'#b4aaf9',Sky:'#98c1fa',Lagoon:'#88cae5',Orchid:'#d3a6ea',Rose:'#e7a9c1',Steel:'#b1bdd4'}
 export const appIcons={Graphite:'#1f1f1e',Paper:'#f5f5f4',Harbor:'#a4c2ec',Umber:'#c3a483',Dusk:'#c0b7f2',Sage:'#99bea2'}
@@ -30,6 +31,7 @@ export function applyTheme(prefs) {
   const html=document.documentElement
   html.dataset.look=prefs.look
   html.dataset.tint=prefs.tinted
+  applyLanguage(prefs.language||'Automatic')
   const css=html.style
   css.setProperty('--scale',prefs.scale/100)
   css.setProperty('--accent',prefs.accent==='Default'?defaultAccent[prefs.look]:accents[prefs.accent])
@@ -49,19 +51,19 @@ function workspaceButton() {
   return button(`${logo?`<img src="${h(logo)}" class="logo" alt="">`:mark()}<span class="clip">${h(s.ws.name)}</span>${icon('ChevronDown',13)}`,'switcher','','workspace','aria-haspopup="menu"')
 }
 function top() {
-  return `<header class="top" data-tauri-drag-region="deep">${workspaceButton()}${button(`${icon('Search',14)}<span>Search or ask Mercury</span><kbd>⌘K</kbd>`,'search','','omni','aria-keyshortcuts="Meta+k Control+k"')}${s.offline?button(icon('WifiOff')+' Offline · Retry','retry','','btn danger'):''}</header>`
+  return `<header class="top" data-tauri-drag-region="deep">${workspaceButton()}${button(`${icon('Search',14)}<span>${h(t('Search or ask Mercury'))}</span><kbd>⌘K</kbd>`,'search','','omni','aria-keyshortcuts="Meta+k Control+k"')}${s.offline?button(icon('WifiOff')+' Offline · Retry','retry','','btn danger'):''}</header>`
 }
 function navigation() {
   return `<nav class="nav-rail" aria-label="Main">
     ${nav.map(([glyph,name])=>{
       const key=name.toLowerCase()
       const chosen=s.page===key || (key==='artifacts'&&s.page==='pages') || (key==='agents' && s.page==='rooms')
-      return ib(glyph,name,'go',key,selected(chosen),18,chosen?'aria-current="page"':'')
+      return ib(glyph,t(name),'go',key,selected(chosen),18,chosen?'aria-current="page"':'')
     }).join('')}
-    ${ib('Waypoints','Mercury mind','go','mind',selected(s.page==='mind'),18,s.page==='mind'?'aria-current="page"':'')}
+    ${ib('Waypoints',t('Mercury mind'),'go','mind',selected(s.page==='mind'),18,s.page==='mind'?'aria-current="page"':'')}
     <div class="fill"></div>
-    ${ib('Bug','Report a bug','support','','',17)}
-    ${ib('Settings','Settings','go','settings/profile',selected(s.page==='settings'),17)}
+    ${ib('Bug',t('Report a bug'),'support','','',17)}
+    ${ib('Settings',t('Settings'),'go','settings/profile',selected(s.page==='settings'),17)}
     ${button(profile(),'profile','','ib','aria-label="Your profile" data-tip="Your profile" aria-haspopup="menu"')}
   </nav>`
 }
@@ -70,7 +72,7 @@ export function working() {
 }
 function statusBar() {
   const work=working(), wait=waiting(), count=work.length+Number(!!reading())
-  return `<footer class="statusbar">${button(`<i class="dot ${count?'busy':''}"></i>${count} working`,'status','','quiet')}${wait.length?button(wait.length+' need you','go','canvas','quiet'):''}<span class="fill"></span>${s.detached?button('Return dock','attach-dock','','quiet'):''}</footer>`
+  return `<footer class="statusbar">${button(`<i class="dot ${count?'busy':''}"></i>${count} ${h(t('working'))}`,'status','','quiet')}${wait.length?button(wait.length+' '+h(t('need you')),'go','canvas','quiet'):''}<span class="fill"></span>${s.detached?button('Return dock','attach-dock','','quiet'):''}</footer>`
 }
 export const frame=(list,main,cls='')=>`${list?`<aside class="side-list ${cls}-list">${list}</aside>`:''}<main class="frame ${cls}" tabindex="-1" id="page">${main}</main>`
 export function shell(page,dock='') {
@@ -120,15 +122,17 @@ on('status',(_,el)=>{
   const history=reading()?row('Search',discoveryStatus(),'find-agents'):''
   menu(el,jobs+history||'<small>No agents working right now</small>'+row('LayoutDashboard','Open Canvas','go','canvas'),{above:true,width:250})
 })
-on('profile',(_,el)=>menu(el,`<small>${h(s.ws.actor)}</small>${row('UserRound','Profile','go','settings/profile')}${row('Palette','Appearance','go','settings/appearance')}${row('Laptop','Agent dock','go','settings/dock')}${row('CircleHelp','Keyboard shortcuts','shortcuts')}`,{above:true}))
+on('profile',(_,el)=>menu(el,`<small>${h(s.ws.actor)}</small>${row('UserRound',t('Profile'),'go','settings/profile')}${row('Palette',t('Appearance'),'go','settings/appearance')}${row('Laptop',t('Agent dock'),'go','settings/dock')}${row('CircleHelp','Keyboard shortcuts','shortcuts')}`,{above:true}))
 on('support',()=>{
   dialog('Report a bug',`<p class="dialog-hint">Support is disconnected. Download a local report for review. No files or diagnostics will be sent.</p>${field('subject','What went wrong?','','required')}${area('summary','Steps to reproduce','','required rows="5"')}${footer('Download report')}`,{submit:({subject,summary})=>download('local-report.txt',subject+'\n\n'+summary)})
 })
 function searchable() {
   const targets=[
-    ...destinations.map((v,i)=>[v,'go',v.toLowerCase(),nav[i][0]]),
+    ...destinations.map((v,i)=>[t(v),'go',v.toLowerCase(),nav[i][0],v]),
     ...Object.entries(mindViews).map(([k,v])=>[v.label,'go','mind/'+k,v.icon,'Mercury mind','Mercury mind']),
-    ...Object.values(settingsMap).flatMap(group=>Object.entries(group).map(([k,v])=>[v,'go','settings/'+k,'Settings'])),
+    ...Object.values(settingsMap).flatMap(group=>Object.entries(group).map(([k,v])=>[t(v),'go','settings/'+k,'Settings',v])),
+    ['Language · Automatic','language-pick','Automatic','Globe','language automatic locale'],
+    ...LANGUAGES.map(lang=>[`Language · ${lang.name} (${lang.native})`,'language-pick',lang.name,'Globe',`language ${lang.name} ${lang.native} ${lang.code} ${lang.dir}`,lang.dir==='rtl'?'RTL':'Language']),
     ['New room','room-form','','Plus'],['New agent','hire','','Plus','Hire an agent'],
     ...(s.ws.admin?[['Invite people','invite','','UserPlus','Invite a teammate']]:[]),
     ['Talk to Mercury','go','settings/mercury','Mic','Voice input','Voice unavailable'],
