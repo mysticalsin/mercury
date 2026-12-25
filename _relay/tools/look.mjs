@@ -79,6 +79,18 @@ const check = never => {
       if (!covered && hit) { bad.push(["overlap", top.words.slice(0, 40) + "  <>  " + under.words.slice(0, 40), name(top.el), name(under.el), Math.round(Math.max(a.left, b.left)) + "," + Math.round(Math.max(a.top, b.top))].join(" | ")); break; }
     }
   }
+  // A part that is higher than its own box and so lies over the part below it.
+  for (const el of document.querySelectorAll("body *")) {
+    const next = el.nextElementSibling, style = getComputedStyle(el);
+    if (!next || !el.children.length || style.overflowY !== "visible" || !/static|relative/.test(style.position) || !/static|relative/.test(getComputedStyle(next).position)) continue;
+    const own = el.getBoundingClientRect(), below = next.getBoundingClientRect();
+    if (!own.height || !below.height || below.top < own.bottom - 1 || !shown(el) || !shown(next)) continue;
+    for (const child of el.children) {
+      const r = child.getBoundingClientRect();
+      if (/absolute|fixed|sticky/.test(getComputedStyle(child).position) || !r.height || r.bottom < below.top + 6 || r.right < below.left + 4 || r.left > below.right - 4 || !shown(child)) continue;
+      bad.push(["lies over the next part", child.textContent.trim().replace(/\s+/g, " ").slice(0, 50), name(child), name(next), Math.round(r.left) + "," + Math.round(r.top) + " by " + Math.round(r.bottom - below.top)].join(" | ")); break;
+    }
+  }
   for (const el of document.querySelectorAll("button,a[href],[role=button],input:not([type=hidden]),select,textarea")) {
     if (!shown(el) || !el.getClientRects().length) continue;
     const label = el.getAttribute("aria-label") || el.textContent.trim() || el.title || el.labels?.[0]?.textContent.trim() || (el.getAttribute("aria-labelledby") && document.getElementById(el.getAttribute("aria-labelledby").split(" ")[0])?.textContent) || el.querySelector("img[alt]")?.alt || el.value && el.type === "submit";

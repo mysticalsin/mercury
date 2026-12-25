@@ -146,7 +146,7 @@ button.setting-row {width:100%;border-radius:0}
 }
 
 .settings-page:has(.jump) .setting-row+.setting-row {border-top:none;box-shadow:inset 0 1px var(--line)}
-.provider-list .block-title {height:20px;margin-bottom:22px}
+.provider-list .block-title {margin-bottom:22px}
 .provider-list .setting-row {min-height:70px}
 .plan-row,.key-row {gap:12px;overflow-wrap:anywhere}
 .plan-row code {user-select:all}
@@ -224,7 +224,7 @@ button.setting-row {width:100%;border-radius:0}
   #app:has(.dock-assembly.right) .settings-page {position:relative;left:calc(var(--dock-space) / 2)}
   #app:has(.dock-assembly.left) .settings-page {position:relative;right:calc(var(--dock-space) / 2)}
 }
-.settings-page[data-section=connected] .setting-block:first-of-type .block-title {height:26px;margin-bottom:14px}
+.settings-page[data-section=connected] .setting-block:first-of-type .block-title {min-height:26px;margin-bottom:14px}
 .settings-page:is([data-section=plans],[data-section=connections]) .setting-block+.setting-block {margin-top:42px}
 .settings-page[data-section=plans] p+.setting-block:first-of-type {margin-top:20px}
 .settings-page[data-section=connected] .setting-block+.setting-block {margin-top:39px}
