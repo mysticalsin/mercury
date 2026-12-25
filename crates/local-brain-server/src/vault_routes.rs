@@ -215,7 +215,7 @@ async fn unlock_note(State(app): App, Path(id): Path<String>, Json(with): Json<P
     }
     let note_id = id.clone();
     let result = app
-        .work(move |v| Ok(v.unlock_note(&note_id, &with.passphrase, with.persist_unlocked).map_err(refused)?))
+        .work(move |v| v.unlock_note(&note_id, &with.passphrase, with.persist_unlocked).map_err(refused))
         .await;
     match result {
         Ok(note) => {

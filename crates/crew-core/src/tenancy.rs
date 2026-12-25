@@ -217,24 +217,40 @@ fn sha256_hex(bytes: &[u8]) -> String {
     digest(&SHA256, bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn compute_audit_hash(
-    prev_hash: &str,
+struct AuditHashFields<'a> {
+    prev_hash: &'a str,
     seq: i64,
     ts_ms: i64,
-    trace_id: &str,
-    tenant_id: &str,
-    workspace_id: &str,
-    caller_id: &str,
-    subject_id: &str,
-    auth_method: &str,
-    action: &str,
-    resource_kind: &str,
-    resource_id: &str,
-    decision: &str,
-    payload_sha256: &str,
-) -> String {
+    trace_id: &'a str,
+    tenant_id: &'a str,
+    workspace_id: &'a str,
+    caller_id: &'a str,
+    subject_id: &'a str,
+    auth_method: &'a str,
+    action: &'a str,
+    resource_kind: &'a str,
+    resource_id: &'a str,
+    decision: &'a str,
+    payload_sha256: &'a str,
+}
+
+fn compute_audit_hash(f: &AuditHashFields<'_>) -> String {
     let canonical = format!(
-        "{prev_hash}|{seq}|{ts_ms}|{trace_id}|{tenant_id}|{workspace_id}|{caller_id}|{subject_id}|{auth_method}|{action}|{resource_kind}|{resource_id}|{decision}|{payload_sha256}"
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        f.prev_hash,
+        f.seq,
+        f.ts_ms,
+        f.trace_id,
+        f.tenant_id,
+        f.workspace_id,
+        f.caller_id,
+        f.subject_id,
+        f.auth_method,
+        f.action,
+        f.resource_kind,
+        f.resource_id,
+        f.decision,
+        f.payload_sha256,
     );
     sha256_hex(canonical.as_bytes())
 }
@@ -251,22 +267,22 @@ pub fn record_audit_event(db: &Connection, input: AuditEventInput<'_>) -> Result
         .optional()?
         .unwrap_or_else(|| (0, GENESIS_HASH.to_string()));
     let seq = prev_seq + 1;
-    let entry_hash = compute_audit_hash(
-        &prev_hash,
+    let entry_hash = compute_audit_hash(&AuditHashFields {
+        prev_hash: &prev_hash,
         seq,
         ts_ms,
-        input.trace_id,
-        input.tenant_id,
-        input.workspace_id,
-        input.caller_id,
-        input.subject_id,
-        input.auth_method,
-        input.action,
-        input.resource_kind,
-        input.resource_id,
-        input.decision,
-        &payload_sha256,
-    );
+        trace_id: input.trace_id,
+        tenant_id: input.tenant_id,
+        workspace_id: input.workspace_id,
+        caller_id: input.caller_id,
+        subject_id: input.subject_id,
+        auth_method: input.auth_method,
+        action: input.action,
+        resource_kind: input.resource_kind,
+        resource_id: input.resource_id,
+        decision: input.decision,
+        payload_sha256: &payload_sha256,
+    });
     db.prepare_cached(
         "INSERT INTO audit_ledger(
             tenant_id, seq, ts_ms, trace_id, workspace_id, caller_id, subject_id,
@@ -377,22 +393,22 @@ pub fn verify_audit_chain(store: &Store, tenant_id: &str) -> Result<AuditChainVe
                     failure_reason: Some(format!("Detail payload digest mismatch at seq {seq}.")),
                 });
             }
-            let recomputed = compute_audit_hash(
-                &prev_hash,
+            let recomputed = compute_audit_hash(&AuditHashFields {
+                prev_hash: &prev_hash,
                 seq,
                 ts_ms,
-                &trace_id,
+                trace_id: &trace_id,
                 tenant_id,
-                &workspace_id,
-                &caller_id,
-                &subject_id,
-                &auth_method,
-                &action,
-                &resource_kind,
-                &resource_id,
-                &decision,
-                &payload_sha256,
-            );
+                workspace_id: &workspace_id,
+                caller_id: &caller_id,
+                subject_id: &subject_id,
+                auth_method: &auth_method,
+                action: &action,
+                resource_kind: &resource_kind,
+                resource_id: &resource_id,
+                decision: &decision,
+                payload_sha256: &payload_sha256,
+            });
             if recomputed != entry_hash {
                 return Ok(AuditChainVerification {
                     tenant_id: tenant_id.into(),

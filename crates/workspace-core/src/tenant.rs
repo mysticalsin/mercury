@@ -407,10 +407,11 @@ impl Default for TenantQuotaPolicy {
 }
 
 /// Outbound network egress policy driven by `DeploymentMode` and tenant posture.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EgressPolicy {
     /// Local desktop: public web + explicit loopback (Ollama/LM Studio/local MCP), blocks RFC1918 & IMDS.
+    #[default]
     LocalLoopback,
     /// Strict air-gap: zero outbound network requests permitted.
     AirGapped,
@@ -421,12 +422,6 @@ pub enum EgressPolicy {
     },
     /// Multi-tenant SaaS: strictly blocks loopback, RFC1918, CGNAT, ULA, link-local, IMDS, and proxies.
     SaasStrict,
-}
-
-impl Default for EgressPolicy {
-    fn default() -> Self {
-        Self::LocalLoopback
-    }
 }
 
 /// Server-verified tenant execution context.

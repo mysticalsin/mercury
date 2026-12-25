@@ -51,7 +51,8 @@ fn parse_host_header(raw: &str) -> Option<(String, Option<u16>)> {
         }
         let port = if after.is_empty() {
             None
-        } else if let Some(p) = after.strip_prefix(':') {
+        } else {
+            let p = after.strip_prefix(':')?;
             if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
@@ -60,8 +61,6 @@ fn parse_host_header(raw: &str) -> Option<(String, Option<u16>)> {
                 return None;
             }
             Some(parsed)
-        } else {
-            return None;
         };
         return Some((addr.to_string(), port));
     }

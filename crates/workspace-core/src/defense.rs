@@ -183,7 +183,7 @@ fn luhn_valid(digits: &[u8]) -> bool {
         sum += d;
         double = !double;
     }
-    sum % 10 == 0
+    sum.is_multiple_of(10)
 }
 
 /// ISO 13616 / ISO 7064 Mod-97-10 IBAN validation.
