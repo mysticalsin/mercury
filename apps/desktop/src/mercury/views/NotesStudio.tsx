@@ -40,6 +40,7 @@ import { EnterprisePushModal } from "./EnterprisePushModal";
 
 interface NotesStudioProps {
   overview: VaultOverview;
+  enterprise?: EnterpriseStatus | null;
   selectedNoteId: string | null;
   onSelectNote: (id: string | null) => void;
   onRefresh: () => Promise<void> | void;
@@ -325,6 +326,7 @@ function RichMarkdownPreview({
 
 export function NotesStudio({
   overview,
+  enterprise: initialEnterprise,
   selectedNoteId,
   onSelectNote,
   onRefresh,
@@ -354,7 +356,8 @@ export function NotesStudio({
   const [unlockedCache, setUnlockedCache] = useState<Record<string, NoteItem>>({});
 
   // Enterprise push modal state
-  const [enterprise, setEnterprise] = useState<EnterpriseStatus | null>(null);
+  const [fetchedEnterprise, setFetchedEnterprise] = useState<EnterpriseStatus | null>(null);
+  const enterprise = initialEnterprise !== undefined ? initialEnterprise : fetchedEnterprise;
   const [pushOpen, setPushOpen] = useState(false);
   const [speaking, setSpeaking] = useState(false);
 
@@ -365,11 +368,12 @@ export function NotesStudio({
   }, [selectedNoteId]);
 
   useEffect(() => {
+    if (initialEnterprise !== undefined) return;
     void client
       .enterpriseStatus()
-      .then(setEnterprise)
-      .catch(() => setEnterprise(null));
-  }, []);
+      .then(setFetchedEnterprise)
+      .catch(() => setFetchedEnterprise(null));
+  }, [initialEnterprise]);
 
   const allTags = useMemo(() => {
     const counts = new Map<string, number>();
