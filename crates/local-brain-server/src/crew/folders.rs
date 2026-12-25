@@ -45,9 +45,10 @@ struct PatchConfiguredReq {
 
 async fn list_configured(State(state): State<CrewState>) -> Reply {
     state.touch().await?;
+    let actor = state.request_actor();
     state
-        .run(|s| {
-            require(s.actor == s.store.config.user, 403, "Folder configuration belongs to the local identity.")?;
+        .run(move |s| {
+            require(actor == s.store.config.user, 403, "Folder configuration belongs to the local identity.")?;
             let folders = s.folder_config.list()?;
             Ok(Json(json!({ "folders": folders })))
         })
@@ -56,12 +57,13 @@ async fn list_configured(State(state): State<CrewState>) -> Reply {
 
 async fn add_configured(State(state): State<CrewState>, Body(req): Body<AddConfiguredReq>) -> Reply {
     state.touch().await?;
+    let actor = state.request_actor();
     let label = req.label.into_string();
     let path = req.path.into_string();
     let allow_save = req.allow_save;
     state
         .run(move |s| {
-            require(s.actor == s.store.config.user, 403, "Folder configuration belongs to the local identity.")?;
+            require(actor == s.store.config.user, 403, "Folder configuration belongs to the local identity.")?;
             let folder = s.folder_config.add(&s.store.config, &label, &path, allow_save)?;
             let folders = s.folder_config.list()?;
             Ok(Json(json!({ "folder": folder, "folders": folders })))
@@ -75,10 +77,11 @@ async fn patch_configured(
     Body(req): Body<PatchConfiguredReq>,
 ) -> Reply {
     state.touch().await?;
+    let actor = state.request_actor();
     let allow_save = req.allow_save;
     state
         .run(move |s| {
-            require(s.actor == s.store.config.user, 403, "Folder configuration belongs to the local identity.")?;
+            require(actor == s.store.config.user, 403, "Folder configuration belongs to the local identity.")?;
             let folder = s.folder_config.set_allow_save(&s.store.config, &label, allow_save)?;
             let folders = s.folder_config.list()?;
             Ok(Json(json!({ "folder": folder, "folders": folders })))
@@ -88,9 +91,10 @@ async fn patch_configured(
 
 async fn delete_configured(State(state): State<CrewState>, Part(Path(label)): Part<Path<String>>) -> Reply {
     state.touch().await?;
+    let actor = state.request_actor();
     state
         .run(move |s| {
-            require(s.actor == s.store.config.user, 403, "Folder configuration belongs to the local identity.")?;
+            require(actor == s.store.config.user, 403, "Folder configuration belongs to the local identity.")?;
             let removed = s.folder_config.remove(&s.store.config, &label)?;
             let folders = s.folder_config.list()?;
             Ok(Json(json!({ "removed": removed, "folders": folders })))

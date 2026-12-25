@@ -1,21 +1,22 @@
 //! Enterprise Multi-Tenant Administration, Governance Posture, Legal Holds,
-//! Selective Single-Tenant Backup/Restore, Usage Metering, and WORM Audit Trail HTTP API.
+//! Scoped Principal API Tokens, Selective Single-Tenant Backup/Restore, Usage Metering,
+//! and WORM Audit Trail HTTP API.
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use crew_core::tenancy::{
-    self, AuditQuery, OnboardTenantInput, TenantSnapshot,
-};
+use crew_core::tenancy::{self, AuditEventInput, AuditQuery, OnboardTenantInput, TenantSnapshot};
+use crew_core::{Result, allow, require, workspaces};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use workspace_core::tenant::{
-    LOCAL_TENANT_ID, TenantConfig, TenantQuotaPolicy, TenantRole,
+    DeploymentMode, IsolationModel, LOCAL_TENANT_ID, TenantConfig, TenantContext,
+    TenantQuotaPolicy, TenantRole,
 };
 
-use crate::crew::{Body, CrewState, Refusal, Reply};
+use crate::crew::{Body, CrewState, Inner, Reply};
 
 pub fn routes() -> Router<CrewState> {
     Router::new()
@@ -25,6 +26,8 @@ pub fn routes() -> Router<CrewState> {
         .route("/api/enterprise/tenants/{tid}/config", get(get_config).patch(update_config))
         .route("/api/enterprise/tenants/{tid}/quotas", get(get_quotas).put(update_quotas))
         .route("/api/enterprise/tenants/{tid}/members", get(list_members).post(set_member))
+        .route("/api/enterprise/tenants/{tid}/tokens", get(list_tokens).post(create_token))
+        .route("/api/enterprise/tenants/{tid}/tokens/{id}", delete(revoke_token))
         .route("/api/enterprise/tenants/{tid}/workspaces", post(create_workspace))
         .route("/api/enterprise/tenants/{tid}/suspend", post(suspend_tenant))
         .route("/api/enterprise/tenants/{tid}/offboard", post(offboard_tenant))
@@ -38,17 +41,58 @@ pub fn routes() -> Router<CrewState> {
         .route("/api/enterprise/audit/export", get(export_audit))
 }
 
-fn trace_id(headers: &HeaderMap) -> String {
-    headers
+#[derive(Clone)]
+struct RequestIdentity {
+    actor: String,
+    is_launch_token: bool,
+    bound_tenant_id: Option<String>,
+    auth_method: String,
+    trace_id: String,
+}
+
+fn capture_identity(state: &CrewState, headers: &HeaderMap) -> RequestIdentity {
+    let trace_id = headers
         .get("x-request-id")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.len() <= 128)
         .map(String::from)
-        .unwrap_or_else(|| format!("req_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]))
+        .unwrap_or_else(|| state.request_trace_id());
+    if let Some(p) = crate::auth::current_principal() {
+        RequestIdentity {
+            actor: p.actor,
+            is_launch_token: p.is_launch_token,
+            bound_tenant_id: (!p.is_launch_token).then_some(p.tenant_id),
+            auth_method: p.auth_method,
+            trace_id,
+        }
+    } else {
+        RequestIdentity {
+            actor: state.request_actor(),
+            is_launch_token: true,
+            bound_tenant_id: None,
+            auth_method: state.request_auth_method(),
+            trace_id,
+        }
+    }
 }
 
-fn target_tenant(headers: &HeaderMap, query_tid: Option<&str>) -> String {
+fn target_tenant(identity: &RequestIdentity, headers: &HeaderMap, query_tid: Option<&str>) -> String {
+    if let Some(bound) = identity.bound_tenant_id.as_deref() {
+        // Non-launch tokens are cryptographically bound to one tenant; never default to `tnt_local`.
+        return query_tid
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                headers
+                    .get("x-tenant-id")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or(bound)
+            .to_string();
+    }
     query_tid
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -63,17 +107,27 @@ fn target_tenant(headers: &HeaderMap, query_tid: Option<&str>) -> String {
         .to_string()
 }
 
+/// Resolves an authoritative `TenantContext` fail-closed.
+/// Every principal — including launch-token callers — MUST hold an active membership
+/// in `tenant_memberships` for `tid` (zero god-mode bypass across tenants).
+fn resolve_admin_context(s: &Inner, tid: &str, id: &RequestIdentity) -> Result<TenantContext> {
+    if let Some(bound) = id.bound_tenant_id.as_deref() {
+        require(bound == tid, 403, "Your credentials are scoped to a different tenant.")?;
+    }
+    tenancy::resolve_tenant_context(&s.store, tid, &id.actor, s.deployment_mode, &id.trace_id)
+}
+
 /// Governance & Compliance Posture summary surfaced in the persistent operator status chrome.
 async fn posture(State(state): State<CrewState>, headers: HeaderMap) -> Reply {
-    let tid = target_tenant(&headers, None);
-    let trace = trace_id(&headers);
+    let id = capture_identity(&state, &headers);
+    let tid = target_tenant(&id, &headers, None);
     state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
+            let ctx = resolve_admin_context(s, &tid, &id)?;
             let tenant = tenancy::get_tenant(&s.store, ctx.tenant_id().as_str())?;
             let quotas = tenancy::get_quotas(&s.store, ctx.tenant_id().as_str())?;
             let chain = tenancy::verify_audit_chain(&s.store, ctx.tenant_id().as_str())?;
-            let tenants = tenancy::list_tenants_for_actor(&s.store, &s.actor, s.deployment_mode)?;
+            let tenants = tenancy::list_tenants_for_actor(&s.store, &id.actor, s.deployment_mode)?;
             let active_holds = tenancy::list_legal_holds(&s.store, &ctx)
                 .map(|list| list.into_iter().filter(|h| h.released_at == 0).count())
                 .unwrap_or(0);
@@ -83,7 +137,8 @@ async fn posture(State(state): State<CrewState>, headers: HeaderMap) -> Reply {
                 "isolationModel": tenant.isolation_mode.as_str(),
                 "tenant": tenant,
                 "quotas": quotas,
-                "actor": s.actor,
+                "actor": id.actor,
+                "authMethod": id.auth_method,
                 "role": ctx.role().as_str(),
                 "tenantsCount": tenants.len(),
                 "activeLegalHoldsCount": active_holds,
@@ -94,10 +149,11 @@ async fn posture(State(state): State<CrewState>, headers: HeaderMap) -> Reply {
         .await
 }
 
-async fn list_tenants(State(state): State<CrewState>) -> Reply {
+async fn list_tenants(State(state): State<CrewState>, headers: HeaderMap) -> Reply {
+    let id = capture_identity(&state, &headers);
     state
-        .run(|s| {
-            let tenants = tenancy::list_tenants_for_actor(&s.store, &s.actor, s.deployment_mode)?;
+        .run(move |s| {
+            let tenants = tenancy::list_tenants_for_actor(&s.store, &id.actor, s.deployment_mode)?;
             Ok(Json(json!({ "ok": true, "tenants": tenants })))
         })
         .await
@@ -108,11 +164,53 @@ async fn onboard_tenant(
     headers: HeaderMap,
     Body(input): Body<OnboardTenantInput>,
 ) -> Reply<Response> {
-    let trace = trace_id(&headers);
-    let result = state
+    let id = capture_identity(&state, &headers);
+    let owner_addr = input.owner_address.trim().to_ascii_lowercase();
+    let ws_name = input
+        .initial_workspace_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Default Workspace")
+        .to_string();
+    let (result, initial_owner_token) = state
         .run(move |s| {
-            let created = tenancy::onboard_tenant(&s.store, input, &trace)?;
-            Ok(created)
+            require(
+                id.is_launch_token || s.deployment_mode == DeploymentMode::LocalDesktop,
+                403,
+                "Only platform administrators may onboard new tenants.",
+            )?;
+            let created = tenancy::onboard_tenant(&s.store, input, &id.trace_id)?;
+            let policy = guard::net::egress_policy_for(s.deployment_mode, created.tenant.config.air_gapped);
+            guard::net::set_tenant_egress_policy(&created.tenant.id, policy);
+            if created.tenant.isolation_mode == IsolationModel::Bridged && !created.initial_workspace_id.is_empty() {
+                s.tenant_pool.ensure_bridged_workspace(
+                    &created.tenant.id,
+                    &created.initial_workspace_id,
+                    &owner_addr,
+                    &ws_name,
+                )?;
+            }
+            let bootstrap_token = if !created.idempotent_replay {
+                let owner_ctx = tenancy::resolve_tenant_context(
+                    &s.store,
+                    &created.tenant.id,
+                    &owner_addr,
+                    s.deployment_mode,
+                    &id.trace_id,
+                )?;
+                let minted = tenancy::create_principal_token(
+                    &s.store,
+                    &owner_ctx,
+                    &owner_addr,
+                    "Initial Owner Bootstrap Token",
+                    None,
+                )?;
+                Some(minted.token)
+            } else {
+                None
+            };
+            Ok((created, bootstrap_token))
         })
         .await?;
     let status = if result.idempotent_replay {
@@ -120,7 +218,15 @@ async fn onboard_tenant(
     } else {
         StatusCode::CREATED
     };
-    Ok((status, Json(json!({ "ok": true, "result": result }))).into_response())
+    Ok((
+        status,
+        Json(json!({
+            "ok": true,
+            "result": result,
+            "initialOwnerToken": initial_owner_token,
+        })),
+    )
+        .into_response())
 }
 
 async fn get_tenant(
@@ -128,10 +234,10 @@ async fn get_tenant(
     Path(tid): Path<String>,
     headers: HeaderMap,
 ) -> Reply {
-    let trace = trace_id(&headers);
+    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
+            let ctx = resolve_admin_context(s, &tid, &id)?;
             let tenant = tenancy::get_tenant(&s.store, ctx.tenant_id().as_str())?;
             let quotas = tenancy::get_quotas(&s.store, ctx.tenant_id().as_str())?;
             Ok(Json(json!({ "ok": true, "tenant": tenant, "quotas": quotas, "role": ctx.role().as_str() })))
@@ -144,10 +250,10 @@ async fn get_config(
     Path(tid): Path<String>,
     headers: HeaderMap,
 ) -> Reply {
-    let trace = trace_id(&headers);
+    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
+            let ctx = resolve_admin_context(s, &tid, &id)?;
             let tenant = tenancy::get_tenant(&s.store, ctx.tenant_id().as_str())?;
             Ok(Json(json!({ "ok": true, "config": tenant.config })))
         })
@@ -160,10 +266,10 @@ async fn update_config(
     headers: HeaderMap,
     Body(config): Body<TenantConfig>,
 ) -> Reply {
-    let trace = trace_id(&headers);
+    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
+            let ctx = resolve_admin_context(s, &tid, &id)?;
             let tenant = tenancy::update_tenant_config(&s.store, &ctx, config)?;
             Ok(Json(json!({ "ok": true, "tenant": tenant })))
         })
@@ -175,10 +281,10 @@ async fn get_quotas(
     Path(tid): Path<String>,
     headers: HeaderMap,
 ) -> Reply {
-    let trace = trace_id(&headers);
+    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
+            let ctx = resolve_admin_context(s, &tid, &id)?;
             let quotas = tenancy::get_quotas(&s.store, ctx.tenant_id().as_str())?;
             Ok(Json(json!({ "ok": true, "quotas": quotas })))
         })
@@ -191,11 +297,13 @@ async fn update_quotas(
     headers: HeaderMap,
     Body(quotas): Body<TenantQuotaPolicy>,
 ) -> Reply {
-    let trace = trace_id(&headers);
+    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
+            let ctx = resolve_admin_context(s, &tid, &id)?;
             let saved = tenancy::update_tenant_quotas(&s.store, &ctx, quotas)?;
+            s.invalidate_quota_cache(ctx.tenant_id().as_str());
+            let _ = s.tenant_pool.sync_quotas(ctx.tenant_id().as_str(), &saved);
             Ok(Json(json!({ "ok": true, "quotas": saved })))
         })
         .await
@@ -206,10 +314,10 @@ async fn list_members(
     Path(tid): Path<String>,
     headers: HeaderMap,
 ) -> Reply {
-    let trace = trace_id(&headers);
+    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
+            let ctx = resolve_admin_context(s, &tid, &id)?;
             let members = tenancy::list_tenant_members(&s.store, &ctx)?;
             Ok(Json(json!({ "ok": true, "members": members })))
         })
@@ -229,12 +337,67 @@ async fn set_member(
     headers: HeaderMap,
     Body(req): Body<SetMemberReq>,
 ) -> Reply {
-    let trace = trace_id(&headers);
+    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
+            let ctx = resolve_admin_context(s, &tid, &id)?;
             let member = tenancy::set_tenant_member(&s.store, &ctx, &req.address, req.role)?;
             Ok(Json(json!({ "ok": true, "member": member })))
+        })
+        .await
+}
+
+async fn list_tokens(
+    State(state): State<CrewState>,
+    Path(tid): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    let id = capture_identity(&state, &headers);
+    state
+        .run(move |s| {
+            let ctx = resolve_admin_context(s, &tid, &id)?;
+            let tokens = tenancy::list_principal_tokens(&s.store, &ctx)?;
+            Ok(Json(json!({ "ok": true, "tokens": tokens })))
+        })
+        .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateTokenReq {
+    actor: String,
+    label: String,
+    #[serde(default)]
+    expires_in_secs: Option<i64>,
+}
+
+async fn create_token(
+    State(state): State<CrewState>,
+    Path(tid): Path<String>,
+    headers: HeaderMap,
+    Body(req): Body<CreateTokenReq>,
+) -> Reply<Response> {
+    let id = capture_identity(&state, &headers);
+    let created = state
+        .run(move |s| {
+            let ctx = resolve_admin_context(s, &tid, &id)?;
+            tenancy::create_principal_token(&s.store, &ctx, &req.actor, &req.label, req.expires_in_secs)
+        })
+        .await?;
+    Ok((StatusCode::CREATED, Json(json!({ "ok": true, "created": created }))).into_response())
+}
+
+async fn revoke_token(
+    State(state): State<CrewState>,
+    Path((tid, token_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Reply {
+    let id = capture_identity(&state, &headers);
+    state
+        .run(move |s| {
+            let ctx = resolve_admin_context(s, &tid, &id)?;
+            tenancy::revoke_principal_token(&s.store, &ctx, &token_id)?;
+            Ok(Json(json!({ "ok": true, "revoked": token_id })))
         })
         .await
 }
@@ -251,11 +414,42 @@ async fn create_workspace(
     headers: HeaderMap,
     Body(req): Body<CreateTenantWorkspaceReq>,
 ) -> Reply<Response> {
-    let trace = trace_id(&headers);
+    let id = capture_identity(&state, &headers);
     let wid = state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
-            tenancy::create_tenant_workspace(&s.store, &ctx, &req.name)
+            let ctx = resolve_admin_context(s, &tid, &id)?;
+            allow(ctx.role().can_manage_tenant())?;
+            if ctx.isolation() == IsolationModel::Bridged {
+                let bridged = s.tenant_pool.store_for_tenant(ctx.tenant_id().as_str())?;
+                let wid = bridged.write(|db| {
+                    workspaces::create_workspace_for_tenant(
+                        db,
+                        &bridged.config,
+                        ctx.caller().as_str(),
+                        ctx.tenant_id().as_str(),
+                        &req.name,
+                    )
+                })?;
+                tenancy::record_audit_best_effort(
+                    &s.store,
+                    AuditEventInput {
+                        tenant_id: ctx.tenant_id().as_str(),
+                        trace_id: ctx.trace_id(),
+                        workspace_id: &wid,
+                        caller_id: ctx.caller().as_str(),
+                        subject_id: ctx.caller().as_str(),
+                        auth_method: &id.auth_method,
+                        action: "workspace.create",
+                        resource_kind: "workspace",
+                        resource_id: &wid,
+                        decision: "ALLOW",
+                        detail: json!({ "name": req.name.trim(), "isolation": "bridged" }),
+                    },
+                );
+                Ok(wid)
+            } else {
+                tenancy::create_tenant_workspace(&s.store, &ctx, &req.name)
+            }
         })
         .await?;
     Ok((StatusCode::CREATED, Json(json!({ "ok": true, "id": wid }))).into_response())
@@ -273,10 +467,10 @@ async fn suspend_tenant(
     headers: HeaderMap,
     Body(req): Body<ReasonReq>,
 ) -> Reply {
-    let trace = trace_id(&headers);
+    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
+            let ctx = resolve_admin_context(s, &tid, &id)?;
             let tenant = tenancy::suspend_tenant(&s.store, &ctx, &req.reason)?;
             Ok(Json(json!({ "ok": true, "tenant": tenant })))
         })
@@ -289,12 +483,18 @@ async fn offboard_tenant(
     headers: HeaderMap,
     Body(req): Body<ReasonReq>,
 ) -> Reply {
-    let trace = trace_id(&headers);
+    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
+            let ctx = resolve_admin_context(s, &tid, &id)?;
             let tenant = tenancy::offboard_tenant(&s.store, &ctx, &req.reason)?;
-            Ok(Json(json!({ "ok": true, "tenant": tenant })))
+            s.invalidate_quota_cache(ctx.tenant_id().as_str());
+            let purged_bridged_db = s.tenant_pool.purge_bridged_store(ctx.tenant_id().as_str()).unwrap_or(false);
+            Ok(Json(json!({
+                "ok": true,
+                "tenant": tenant,
+                "purgedBridgedStore": purged_bridged_db,
+            })))
         })
         .await
 }
@@ -304,10 +504,10 @@ async fn list_legal_holds(
     Path(tid): Path<String>,
     headers: HeaderMap,
 ) -> Reply {
-    let trace = trace_id(&headers);
+    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
+            let ctx = resolve_admin_context(s, &tid, &id)?;
             let holds = tenancy::list_legal_holds(&s.store, &ctx)?;
             Ok(Json(json!({ "ok": true, "legalHolds": holds })))
         })
@@ -328,10 +528,10 @@ async fn place_legal_hold(
     headers: HeaderMap,
     Body(req): Body<PlaceLegalHoldReq>,
 ) -> Reply<Response> {
-    let trace = trace_id(&headers);
+    let id = capture_identity(&state, &headers);
     let hold = state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
+            let ctx = resolve_admin_context(s, &tid, &id)?;
             tenancy::place_legal_hold(&s.store, &ctx, req.workspace_id.as_deref(), &req.reason)
         })
         .await?;
@@ -343,10 +543,10 @@ async fn release_legal_hold(
     Path((tid, hold_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Reply {
-    let trace = trace_id(&headers);
+    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
+            let ctx = resolve_admin_context(s, &tid, &id)?;
             let hold = tenancy::release_legal_hold(&s.store, &ctx, &hold_id)?;
             Ok(Json(json!({ "ok": true, "legalHold": hold })))
         })
@@ -358,10 +558,10 @@ async fn backup_tenant(
     Path(tid): Path<String>,
     headers: HeaderMap,
 ) -> Reply {
-    let trace = trace_id(&headers);
+    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
+            let ctx = resolve_admin_context(s, &tid, &id)?;
             let snapshot = tenancy::export_tenant_snapshot(&s.store, &ctx)?;
             Ok(Json(json!({ "ok": true, "snapshot": snapshot })))
         })
@@ -374,10 +574,10 @@ async fn restore_tenant(
     headers: HeaderMap,
     Body(snapshot): Body<TenantSnapshot>,
 ) -> Reply {
-    let trace = trace_id(&headers);
+    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
+            let ctx = resolve_admin_context(s, &tid, &id)?;
             let restored = tenancy::restore_tenant_snapshot(&s.store, &ctx, &snapshot)?;
             Ok(Json(json!({ "ok": true, "restoredEntries": restored })))
         })
@@ -389,10 +589,10 @@ async fn tenant_usage(
     Path(tid): Path<String>,
     headers: HeaderMap,
 ) -> Reply {
-    let trace = trace_id(&headers);
+    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
+            let ctx = resolve_admin_context(s, &tid, &id)?;
             let summary = tenancy::usage_summary(&s.store, ctx.tenant_id().as_str())?;
             Ok(Json(json!({ "ok": true, "usage": summary })))
         })
@@ -404,13 +604,13 @@ async fn list_audit(
     headers: HeaderMap,
     Query(mut query): Query<AuditQuery>,
 ) -> Reply {
-    let tid = target_tenant(&headers, query.tenant_id.as_deref());
-    let trace = trace_id(&headers);
+    let id = capture_identity(&state, &headers);
+    let tid = target_tenant(&id, &headers, query.tenant_id.as_deref());
     query.tenant_id = Some(tid.clone());
     state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
-            crew_core::allow(ctx.role().can_read_audit())?;
+            let ctx = resolve_admin_context(s, &tid, &id)?;
+            allow(ctx.role().can_read_audit())?;
             let events = tenancy::query_audit_events(&s.store, &query)?;
             let chain = tenancy::verify_audit_chain(&s.store, ctx.tenant_id().as_str())?;
             Ok(Json(json!({ "ok": true, "tenantId": tid, "events": events, "chain": chain })))
@@ -430,12 +630,12 @@ async fn verify_audit(
     headers: HeaderMap,
     Query(q): Query<TenantQuery>,
 ) -> Reply {
-    let tid = target_tenant(&headers, q.tenant_id.as_deref());
-    let trace = trace_id(&headers);
+    let id = capture_identity(&state, &headers);
+    let tid = target_tenant(&id, &headers, q.tenant_id.as_deref());
     state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
-            crew_core::allow(ctx.role().can_read_audit())?;
+            let ctx = resolve_admin_context(s, &tid, &id)?;
+            allow(ctx.role().can_read_audit())?;
             let verification = tenancy::verify_audit_chain(&s.store, ctx.tenant_id().as_str())?;
             Ok(Json(json!({ "ok": true, "verification": verification })))
         })
@@ -446,14 +646,14 @@ async fn export_audit(
     State(state): State<CrewState>,
     headers: HeaderMap,
     Query(q): Query<TenantQuery>,
-) -> Result<Response, Refusal> {
-    let tid = target_tenant(&headers, q.tenant_id.as_deref());
-    let trace = trace_id(&headers);
+) -> Reply<Response> {
+    let id = capture_identity(&state, &headers);
+    let tid = target_tenant(&id, &headers, q.tenant_id.as_deref());
     let fmt = q.format.unwrap_or_else(|| "jsonl".into()).to_ascii_lowercase();
     let (content_type, ext, body) = state
         .run(move |s| {
-            let ctx = tenancy::resolve_tenant_context(&s.store, &tid, &s.actor, s.deployment_mode, &trace)?;
-            crew_core::allow(ctx.role().can_read_audit())?;
+            let ctx = resolve_admin_context(s, &tid, &id)?;
+            allow(ctx.role().can_read_audit())?;
             match fmt.as_str() {
                 "csv" => Ok((
                     "text/csv; charset=utf-8",

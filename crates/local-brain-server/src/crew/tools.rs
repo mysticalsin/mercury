@@ -17,7 +17,8 @@ pub fn routes() -> Router<CrewState> {
 }
 
 async fn listed(state: CrewState, wid: String, listing: Listing) -> Reply {
-    let server = local_tools::catalog(state.store.clone(), wid, state.actor.clone(), listing).await?;
+    let actor = state.request_actor();
+    let server = local_tools::catalog(state.store.clone(), wid, actor, listing).await?;
     Ok(Json(server.view()))
 }
 

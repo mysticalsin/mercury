@@ -39,6 +39,7 @@ pub struct ShareAuditEntry {
 #[derive(Debug, Clone)]
 struct ShareGrant {
     id: String,
+    tenant_id: String,
     vault_root: PathBuf,
     client_name: String,
     token_hash: [u8; 32],
@@ -186,8 +187,11 @@ async fn create_grant(State(app): State<AppState>, Json(req): Json<CreateGrantRe
     let token = format!("merc_share_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let now = Utc::now();
     let expires_at = now + Duration::minutes(i64::from(req.ttl_minutes));
+    let tenant_id = crate::auth::current_tenant_id()
+        .unwrap_or_else(|| workspace_core::tenant::LOCAL_TENANT_ID.to_string());
     let grant = ShareGrant {
         id: format!("shr_{}", &Uuid::new_v4().simple().to_string()[..10]),
+        tenant_id,
         vault_root,
         client_name,
         token_hash: hash_token(&token),
@@ -199,12 +203,22 @@ async fn create_grant(State(app): State<AppState>, Json(req): Json<CreateGrantRe
         audit: vec![],
     };
     let public = grant.to_public(now);
+    let grant_id = public.id.clone();
+    let shared_count = public.note_ids.len();
+    let shared_client = public.client_name.clone();
     {
         let mut grants = app.shares.grants.lock().expect("shares lock");
         let cutoff = now - Duration::hours(24);
         grants.retain(|g| (!g.revoked && g.expires_at > now) || g.created_at > cutoff);
         grants.push(grant);
     }
+    app.audit(
+        "share.create",
+        "share_grant",
+        grant_id,
+        "ALLOW",
+        json!({ "clientName": shared_client, "noteCount": shared_count }),
+    );
 
     Ok(Json(json!({
         "ok": true,
@@ -222,6 +236,14 @@ async fn revoke_grant(State(app): State<AppState>, Path(id): Path<String>) -> An
     };
     grant.revoked = true;
     let public = grant.to_public(Utc::now());
+    drop(grants);
+    app.audit(
+        "share.revoke",
+        "share_grant",
+        id,
+        "ALLOW",
+        json!({ "clientName": public.client_name }),
+    );
     Ok(Json(json!({ "ok": true, "grant": public })))
 }
 
@@ -247,13 +269,12 @@ async fn read_shared_notes(
     }
     let want_hash = hash_token(raw_auth);
     let now = Utc::now();
-    let current = canonical_vault(app.current_vault().root());
 
-    let (client_name, expires_at, allowed_ids) = {
+    let (grant_id, grant_tenant_id, expected_vault, client_name, expires_at, allowed_ids) = {
         let grants = app.shares.grants.lock().expect("shares lock");
         let mut matched: Option<&ShareGrant> = None;
         for grant in grants.iter() {
-            if token_matches(&grant.token_hash, &want_hash) && grant.vault_root == current {
+            if token_matches(&grant.token_hash, &want_hash) {
                 matched = Some(grant);
             }
         }
@@ -263,8 +284,22 @@ async fn read_shared_notes(
         if grant.revoked || now >= grant.expires_at {
             return Err(Fault::new(StatusCode::UNAUTHORIZED, INVALID_SHARE_MSG));
         }
-        (grant.client_name.clone(), grant.expires_at.to_rfc3339(), grant.note_ids.clone())
+        (
+            grant.id.clone(),
+            grant.tenant_id.clone(),
+            grant.vault_root.clone(),
+            grant.client_name.clone(),
+            grant.expires_at.to_rfc3339(),
+            grant.note_ids.clone(),
+        )
     };
+
+    let parsed_tid = workspace_core::tenant::TenantId::parse(&grant_tenant_id)
+        .map_err(|_| Fault::new(StatusCode::UNAUTHORIZED, INVALID_SHARE_MSG))?;
+    let vault = app.vault_for_tenant(&parsed_tid);
+    if canonical_vault(vault.root()) != expected_vault {
+        return Err(Fault::new(StatusCode::UNAUTHORIZED, INVALID_SHARE_MSG));
+    }
 
     let target_ids = if let Some(ref single) = query.id {
         if !allowed_ids.contains(single) {
@@ -276,43 +311,44 @@ async fn read_shared_notes(
     };
 
     let fetch_ids = target_ids.clone();
-    let expected_vault = current.clone();
-    let notes: Vec<Value> = app
-        .work(move |v| {
-            // Re-verify the active vault didn't switch while dispatching the blocking read.
-            if canonical_vault(v.root()) != expected_vault {
-                return Err(Fault::new(StatusCode::UNAUTHORIZED, INVALID_SHARE_MSG));
+    let expected_vault_check = expected_vault.clone();
+    let notes: Vec<Value> = tokio::task::spawn_blocking(move || {
+        // Re-verify the active vault didn't switch while dispatching the blocking read.
+        if canonical_vault(vault.root()) != expected_vault_check {
+            return Err(Fault::new(StatusCode::UNAUTHORIZED, INVALID_SHARE_MSG));
+        }
+        let mut out = Vec::new();
+        for id in &fetch_ids {
+            // Re-verify on every read: if a note was locked or deleted since sharing, exclude it immediately.
+            if let Ok(note) = vault.note(id)
+                && !note.locked
+            {
+                out.push(json!({
+                    "id": note.id,
+                    "title": note.title,
+                    "folder": note.folder,
+                    "tags": note.tags,
+                    "updated": note.updated,
+                    "body": note.body,
+                }));
             }
-            let mut out = Vec::new();
-            for id in &fetch_ids {
-                // Re-verify on every read: if a note was locked or deleted since sharing, exclude it immediately.
-                if let Ok(note) = v.note(id)
-                    && !note.locked
-                {
-                    out.push(json!({
-                        "id": note.id,
-                        "title": note.title,
-                        "folder": note.folder,
-                        "tags": note.tags,
-                        "updated": note.updated,
-                        "body": note.body,
-                    }));
-                }
-            }
-            Ok(out)
-        })
-        .await?;
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|_| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, "Mercury could not read the shared notes."))??;
 
     let returned_ids: Vec<String> = notes
         .iter()
         .filter_map(|n| n["id"].as_str().map(String::from))
         .collect();
+    let returned_count = returned_ids.len();
     {
         let now_after = Utc::now();
         let mut grants = app.shares.grants.lock().expect("shares lock");
         let Some(grant) = grants
             .iter_mut()
-            .find(|g| token_matches(&g.token_hash, &want_hash) && g.vault_root == current)
+            .find(|g| token_matches(&g.token_hash, &want_hash) && g.vault_root == expected_vault)
         else {
             return Err(Fault::new(StatusCode::UNAUTHORIZED, INVALID_SHARE_MSG));
         };
@@ -328,6 +364,16 @@ async fn read_shared_notes(
             grant.audit.drain(0..drop_n);
         }
     }
+    app.audit_for_tenant(
+        &grant_tenant_id,
+        &format!("share:{client_name}"),
+        "share_token",
+        "share.read",
+        "share_grant",
+        grant_id,
+        "ALLOW",
+        json!({ "clientName": client_name, "noteCount": returned_count }),
+    );
 
     Ok(Json(json!({
         "ok": true,

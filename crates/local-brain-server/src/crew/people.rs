@@ -50,36 +50,48 @@ pub fn routes() -> Router<CrewState> {
 
 async fn session(State(state): State<CrewState>) -> Reply {
     state.touch().await?;
-    let session = state.read(|db, s| {
-        let config = &s.store.config;
-        let mut result = workspaces::session(db, &s.actor)?;
-        result.insert("local".into(), serde_json::to_value(&s.client)?);
-        let capabilities = json!({
-            "models": config.models(), "sites": config.sites, "anySite": config.sites.is_empty(),
-            "saveFolders": config.save_folders(), "folders": config.folder_names(),
-            "localTools": !config.tool_urls.is_empty(),
-        });
-        result.insert("capabilities".into(), capabilities);
-        result.insert("archive".into(), exports::status(db, &s.actor, now())?);
-        Ok(Json(result.into()))
+    let actor = state.request_actor();
+    let tid = state.request_tenant_id();
+    let session = state.run(move |s| {
+        let store = s.tenant_pool.store_for_tenant(&tid).unwrap_or_else(|_| s.store.clone());
+        let tenant_filter = (s.deployment_mode == workspace_core::tenant::DeploymentMode::SaasMultiTenant
+            || tid != workspace_core::tenant::LOCAL_TENANT_ID)
+            .then_some(tid.as_str());
+        store.write(|db| {
+            let config = &store.config;
+            let mut result = workspaces::session_for_tenant(db, &actor, tenant_filter)?;
+            result.insert("local".into(), serde_json::to_value(&s.client)?);
+            let capabilities = json!({
+                "models": config.models(), "sites": config.sites, "anySite": config.sites.is_empty(),
+                "saveFolders": config.save_folders(), "folders": config.folder_names(),
+                "localTools": !config.tool_urls.is_empty(),
+            });
+            result.insert("capabilities".into(), capabilities);
+            result.insert("archive".into(), exports::status(db, &actor, now())?);
+            Ok(Json(result.into()))
+        })
     });
     session.await
 }
 
 async fn sessions(State(state): State<CrewState>) -> Reply<Json<Vec<Value>>> {
-    state.read(|db, s| local_sessions::listing(db, &s.actor, s.client.id).map(Json)).await
+    let actor = state.request_actor();
+    state.read(move |db, s| local_sessions::listing(db, &actor, s.client.id).map(Json)).await
 }
 
 async fn sign_out(State(state): State<CrewState>, Body(request): Body<local_sessions::End>) -> Reply {
-    state.write(move |db, s| local_sessions::end(db, &s.actor, s.client.id, &request).map(Json)).await
+    let actor = state.request_actor();
+    state.write(move |db, s| local_sessions::end(db, &actor, s.client.id, &request).map(Json)).await
 }
 
 async fn removal_preview(State(state): State<CrewState>) -> Reply {
-    state.read(|db, s| account_removal::preview(db, &s.actor).map(Json)).await
+    let actor = state.request_actor();
+    state.read(move |db, _| account_removal::preview(db, &actor).map(Json)).await
 }
 
 async fn remove_account(State(state): State<CrewState>, Body(request): Body<Confirmation>) -> Reply {
-    state.write(move |db, s| account_removal::remove(db, &s.store.config, &s.actor, &request).map(Json)).await
+    let actor = state.request_actor();
+    state.write(move |db, s| account_removal::remove(db, &s.store.config, &actor, &request).map(Json)).await
 }
 
 async fn models(State(state): State<CrewState>) -> Reply {
@@ -98,11 +110,33 @@ struct NewWorkspace {
 }
 
 async fn create_workspace(State(state): State<CrewState>, Body(p): Body<NewWorkspace>) -> Reply {
-    let create = move |db: &_, s: &super::Inner| {
-        let id = workspaces::create_workspace(db, &s.store.config, &s.actor, &p.name)?;
-        Ok(Json(json!({"id": id})))
-    };
-    state.write(create).await
+    let actor = state.request_actor();
+    let tid = state.request_tenant_id();
+    let trace = state.request_trace_id();
+    let auth_method = state.request_auth_method();
+    state
+        .run(move |s| {
+            let store = s.tenant_pool.store_for_tenant(&tid).unwrap_or_else(|_| s.store.clone());
+            let id = store.write(|db| workspaces::create_workspace_for_tenant(db, &store.config, &actor, &tid, &p.name))?;
+            crew_core::tenancy::record_audit_best_effort(
+                &s.store,
+                crew_core::tenancy::AuditEventInput {
+                    tenant_id: &tid,
+                    trace_id: &trace,
+                    workspace_id: &id,
+                    caller_id: &actor,
+                    subject_id: &actor,
+                    auth_method: &auth_method,
+                    action: "workspace.create",
+                    resource_kind: "workspace",
+                    resource_id: &id,
+                    decision: "ALLOW",
+                    detail: json!({ "name": &*p.name }),
+                },
+            );
+            Ok(Json(json!({"id": id})))
+        })
+        .await
 }
 
 #[derive(Deserialize)]
@@ -112,15 +146,38 @@ struct Answer {
 }
 
 async fn answer_invite(State(state): State<CrewState>, Path(wid): Path<String>, Body(p): Body<Answer>) -> Reply {
-    let answer = move |db: &_, s: &super::Inner| {
-        workspaces::answer_invite(db, &s.store.config, &s.actor, &wid, p.accept)?;
-        Ok(Json(json!({"accepted": p.accept})))
-    };
-    state.write(answer).await
+    let actor = state.request_actor();
+    let tid = state.request_tenant_id();
+    let trace = state.request_trace_id();
+    let auth_method = state.request_auth_method();
+    state
+        .run(move |s| {
+            let store = s.tenant_pool.store_for_tenant(&tid).unwrap_or_else(|_| s.store.clone());
+            store.write(|db| workspaces::answer_invite(db, &store.config, &actor, &wid, p.accept))?;
+            crew_core::tenancy::record_audit_best_effort(
+                &s.store,
+                crew_core::tenancy::AuditEventInput {
+                    tenant_id: &tid,
+                    trace_id: &trace,
+                    workspace_id: &wid,
+                    caller_id: &actor,
+                    subject_id: &actor,
+                    auth_method: &auth_method,
+                    action: "workspace.invite.answer",
+                    resource_kind: "workspace",
+                    resource_id: &wid,
+                    decision: "ALLOW",
+                    detail: json!({ "accepted": p.accept }),
+                },
+            );
+            Ok(Json(json!({"accepted": p.accept})))
+        })
+        .await
 }
 
 async fn export_status(State(state): State<CrewState>) -> Reply {
-    state.read(|db, s| exports::status(db, &s.actor, now()).map(Json)).await
+    let actor = state.request_actor();
+    state.read(move |db, _| exports::status(db, &actor, now()).map(Json)).await
 }
 
 #[derive(Deserialize)]
@@ -131,28 +188,80 @@ struct ExportRequest {
 }
 
 async fn request_export(State(state): State<CrewState>, Body(p): Body<ExportRequest>) -> Reply {
-    state.write(move |db, s| exports::request(db, &s.actor, &p.previous).map(Json)).await
+    let actor = state.request_actor();
+    let tid = state.request_tenant_id();
+    let trace = state.request_trace_id();
+    let auth_method = state.request_auth_method();
+    state
+        .write(move |db, _| {
+            let out = exports::request(db, &actor, &p.previous)?;
+            let _ = crew_core::tenancy::record_audit_event(
+                db,
+                crew_core::tenancy::AuditEventInput {
+                    tenant_id: &tid,
+                    trace_id: &trace,
+                    workspace_id: "",
+                    caller_id: &actor,
+                    subject_id: &actor,
+                    auth_method: &auth_method,
+                    action: "export.request",
+                    resource_kind: "personal_export",
+                    resource_id: out["id"].as_str().unwrap_or(""),
+                    decision: "ALLOW",
+                    detail: json!({}),
+                },
+            );
+            Ok(Json(out))
+        })
+        .await
 }
 
 async fn remove_export(State(state): State<CrewState>, Path(key): Path<String>) -> Reply {
-    let remove = move |db: &_, s: &super::Inner| {
-        exports::remove(db, &s.actor, &key)?;
-        exports::status(db, &s.actor, now()).map(Json)
+    let actor = state.request_actor();
+    let remove = move |db: &_, _s: &super::Inner| {
+        exports::remove(db, &actor, &key)?;
+        exports::status(db, &actor, now()).map(Json)
     };
     state.write(remove).await
 }
 
 async fn download_export(State(state): State<CrewState>, Path(key): Path<String>) -> Reply<Response> {
+    let actor = state.request_actor();
+    let tid = state.request_tenant_id();
+    let trace = state.request_trace_id();
+    let auth_method = state.request_auth_method();
     let id = key.clone();
-    let size = state.read(move |db, s| exports::downloadable(db, &s.actor, &id, now())).await?;
+    let actor_check = actor.clone();
+    let size = state.read(move |db, _| exports::downloadable(db, &actor_check, &id, now())).await?;
+    let store_audit = state.store.clone();
+    let key_audit = key.clone();
+    let actor_audit = actor.clone();
+    tokio::task::spawn_blocking(move || {
+        crew_core::tenancy::record_audit_best_effort(
+            &store_audit,
+            crew_core::tenancy::AuditEventInput {
+                tenant_id: &tid,
+                trace_id: &trace,
+                workspace_id: "",
+                caller_id: &actor_audit,
+                subject_id: &actor_audit,
+                auth_method: &auth_method,
+                action: "export.download",
+                resource_kind: "personal_export",
+                resource_id: &key_audit,
+                decision: "ALLOW",
+                detail: json!({ "bytes": size }),
+            },
+        );
+    });
     // Every part checks the export again. One that was withdrawn breaks off the download.
     let parts = try_unfold(0, move |offset| {
-        let (state, key) = (state.clone(), key.clone());
+        let (state, key, actor) = (state.clone(), key.clone(), actor.clone());
         async move {
             if offset >= size {
                 return Ok(None);
             }
-            let part = move |s: &super::Inner| exports::chunk(&s.store, &s.actor, &key, offset, exports::BLOCK);
+            let part = move |s: &super::Inner| exports::chunk(&s.store, &actor, &key, offset, exports::BLOCK);
             let part = state.run(part).await.map_err(|refusal| refusal.0)?.filter(|part| !part.is_empty());
             let part = part.ok_or_else(|| Error::new(404, "This export is unavailable."))?;
             let next = offset + part.len() as u64;
@@ -321,10 +430,50 @@ async fn act(
 ) -> Reply {
     let request_id = headers.get("x-request-id").map(|id| String::from_utf8_lossy(id.as_bytes()).to_string());
     let hash = payload_digest(&payload);
+    let op_audit = op.clone();
+    let wid_audit = wid.clone();
+    let actor = state.request_actor();
+    let tid = state.request_tenant_id();
+    let trace = state.request_trace_id();
+    let auth_method = state.request_auth_method();
     let act = move |ctx: &Ctx| {
         once(ctx, &op, &request_id.unwrap_or_default(), &hash, || execute(ctx, &op, payload.into()))
     };
-    state.edit(wid, act).await.map(public).map(Json)
+    let res = state.edit(wid, act).await.map(public)?;
+    if matches!(
+        op_audit.as_str(),
+        "people.invite"
+            | "people.remove"
+            | "people.role"
+            | "job.decide"
+            | "tool.review"
+            | "workspace.delete"
+            | "workspace.rename"
+            | "agent.hire"
+            | "agent.archive"
+    ) {
+        let store = state.store.clone();
+        let resource_id = res["id"].as_str().unwrap_or(&wid_audit).to_string();
+        tokio::task::spawn_blocking(move || {
+            crew_core::tenancy::record_audit_best_effort(
+                &store,
+                crew_core::tenancy::AuditEventInput {
+                    tenant_id: &tid,
+                    trace_id: &trace,
+                    workspace_id: &wid_audit,
+                    caller_id: &actor,
+                    subject_id: &actor,
+                    auth_method: &auth_method,
+                    action: &format!("action.{op_audit}"),
+                    resource_kind: "workspace_action",
+                    resource_id: &resource_id,
+                    decision: "ALLOW",
+                    detail: json!({ "op": op_audit }),
+                },
+            );
+        });
+    }
+    Ok(Json(res))
 }
 
 /// One record with its full text, which the snapshot can leave out.

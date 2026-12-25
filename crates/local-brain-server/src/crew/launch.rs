@@ -195,6 +195,19 @@ impl Mercury {
         ui: Option<PathBuf>,
         mode: workspace_core::tenant::DeploymentMode,
     ) -> Result<Self> {
+        let db = workspace_file(vault.root())?;
+        Self::open_with_mode_and_db(vault, db, program, port, ui, mode)
+    }
+
+    /// Opens Mercury with explicit `DeploymentMode` and SQLite path (hermetic for tests and containers).
+    pub fn open_with_mode_and_db(
+        vault: WorkspaceVault,
+        db: PathBuf,
+        program: String,
+        port: u16,
+        ui: Option<PathBuf>,
+        mode: workspace_core::tenant::DeploymentMode,
+    ) -> Result<Self> {
         let config = Config {
             models: RwLock::new(models()),
             user: workspaces::LOCAL.into(),
@@ -204,14 +217,15 @@ impl Mercury {
         };
         let token = token()?;
         let metrics = crate::telemetry::Metrics::new(mode);
-        let state = CrewState::open_with_mode(workspace_file(vault.root())?, config, port, &token, mode, metrics.clone())?;
+        let state = CrewState::open_with_mode(db, config, port, &token, mode, metrics.clone())?;
         let app_state = AppState::with_mode_and_metrics(
             vault,
             program,
             format!("http://127.0.0.1:{port}"),
             mode,
             metrics.clone(),
-        );
+        )
+        .with_audit_store(state.store.clone());
         let providers = Providers::new({
             let vault = app_state.clone();
             move || vault.registry()

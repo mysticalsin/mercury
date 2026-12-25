@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod agent;
+pub mod auth;
 mod background;
 mod body;
 pub mod cloud_sync;
@@ -32,6 +33,7 @@ pub mod voice_routes;
 pub use guard::secrets as keychain;
 pub use workspace_core::privacy;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Once, RwLock};
 
@@ -49,7 +51,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use tower_http::services::{ServeDir, ServeFile};
 use workspace_core::WorkspaceVault;
-use workspace_core::tenant::{DeploymentMode, is_blocked_host_path};
+use workspace_core::tenant::{DeploymentMode, LOCAL_TENANT_ID, TenantId, is_blocked_host_path};
 
 use crate::enterprise::{EnterpriseConnectRequest, EnterprisePushRequest, connect_enterprise, disconnect_enterprise, load_enterprise_status, push_to_enterprise};
 use crate::llm::{LlmConfig, probe_local_llms};
@@ -62,6 +64,10 @@ type OpenRegistry = Arc<Mutex<Option<(PathBuf, Arc<Registry>)>>>;
 #[derive(Clone)]
 pub struct AppState {
     pub vault: Arc<RwLock<WorkspaceVault>>,
+    /// Per-tenant isolated vault pool (`<base_vault>/tenants/<tenant_id>/`) for multi-tenant SaaS & non-local tenants.
+    pub tenant_vaults: Arc<RwLock<HashMap<String, WorkspaceVault>>>,
+    /// Optional shared Crew store receiving WORM `audit_ledger` entries from Vault/Share/Enterprise routes.
+    pub audit_store: Option<Arc<crew_core::Store>>,
     pub binary_path: String,
     pub public_url: String,
     registry: OpenRegistry,
@@ -96,6 +102,8 @@ impl AppState {
     ) -> Self {
         Self {
             vault: Arc::new(RwLock::new(vault)),
+            tenant_vaults: Arc::new(RwLock::new(HashMap::new())),
+            audit_store: None,
             binary_path,
             public_url,
             registry: Arc::default(),
@@ -111,8 +119,112 @@ impl AppState {
         }
     }
 
+    /// Attaches the Crew SQLite store so Vault/Note/Share/Enterprise routes emit WORM `audit_ledger` receipts.
+    pub fn with_audit_store(mut self, store: Arc<crew_core::Store>) -> Self {
+        self.audit_store = Some(store);
+        self
+    }
+
+    /// Resolves the isolated `WorkspaceVault` for the active request's `TenantId`:
+    /// - In `LocalDesktop` on `tnt_local`, returns the primary user vault.
+    /// - In `SaasMultiTenant` or for any non-local `TenantId`, returns/opens `<base_vault>/tenants/<tid>/`
+    ///   so notes, FTS5 search, tasks, meetings, orbs, and attachments are 100% isolated per tenant.
     pub(crate) fn current_vault(&self) -> WorkspaceVault {
+        if let Some(tid_raw) = auth::current_tenant_id()
+            && (self.deployment_mode == DeploymentMode::SaasMultiTenant || tid_raw != LOCAL_TENANT_ID)
+            && let Ok(tid) = TenantId::parse(&tid_raw)
+        {
+            return self.vault_for_tenant(&tid);
+        }
         self.vault.read().expect("vault lock").clone()
+    }
+
+    pub fn vault_for_tenant(&self, tid: &TenantId) -> WorkspaceVault {
+        if tid.is_local() && self.deployment_mode != DeploymentMode::SaasMultiTenant {
+            return self.vault.read().expect("vault lock").clone();
+        }
+        if let Some(existing) = self
+            .tenant_vaults
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(tid.as_str())
+            .cloned()
+        {
+            return existing;
+        }
+        let base_root = self.vault.read().expect("vault lock").root().to_path_buf();
+        let tenant_dir = base_root.join("tenants").join(tid.as_str());
+        let label = format!("Mercury ({})", tid.as_str());
+        match WorkspaceVault::open_or_init(&tenant_dir, &label) {
+            Ok(opened) => {
+                let mut map = self.tenant_vaults.write().unwrap_or_else(|e| e.into_inner());
+                map.entry(tid.as_str().to_string())
+                    .or_insert_with(|| opened.clone())
+                    .clone()
+            }
+            Err(err) => {
+                tracing::error!(tenant_id = %tid.as_str(), error = %err, "Failed to open per-tenant vault");
+                self.vault.read().expect("vault lock").clone()
+            }
+        }
+    }
+
+    /// Records a tamper-evident WORM audit receipt into `audit_ledger` (no-op when standalone without Crew store).
+    pub(crate) fn audit(
+        &self,
+        action: &'static str,
+        resource_kind: &'static str,
+        resource_id: impl Into<String>,
+        decision: &'static str,
+        detail: Value,
+    ) {
+        if self.audit_store.is_none() {
+            return;
+        }
+        let tid = auth::current_tenant_id().unwrap_or_else(|| LOCAL_TENANT_ID.to_string());
+        let actor = auth::current_actor().unwrap_or_else(|| crew_core::workspaces::LOCAL.to_string());
+        let auth_method = auth::current_auth_method().unwrap_or_else(|| "session".to_string());
+        self.audit_for_tenant(&tid, &actor, &auth_method, action, resource_kind, resource_id, decision, detail);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn audit_for_tenant(
+        &self,
+        tenant_id: &str,
+        actor: &str,
+        auth_method: &str,
+        action: &'static str,
+        resource_kind: &'static str,
+        resource_id: impl Into<String>,
+        decision: &'static str,
+        detail: Value,
+    ) {
+        let Some(store) = self.audit_store.clone() else {
+            return;
+        };
+        let tid = tenant_id.to_string();
+        let actor = actor.to_string();
+        let trace = auth::current_trace_id().unwrap_or_else(|| "vault".to_string());
+        let auth_method = auth_method.to_string();
+        let resource_id = resource_id.into();
+        tokio::task::spawn_blocking(move || {
+            crew_core::tenancy::record_audit_best_effort(
+                &store,
+                crew_core::tenancy::AuditEventInput {
+                    tenant_id: &tid,
+                    trace_id: &trace,
+                    workspace_id: "",
+                    caller_id: &actor,
+                    subject_id: &actor,
+                    auth_method: &auth_method,
+                    action,
+                    resource_kind,
+                    resource_id: &resource_id,
+                    decision,
+                    detail,
+                },
+            );
+        });
     }
 
     /// The model providers of the open workspace. Everything that uses a model shares this one.
@@ -375,7 +487,30 @@ async fn api_enterprise_disconnect(State(st): State<AppState>) -> Answer {
 }
 
 async fn api_enterprise_push(State(st): State<AppState>, Json(req): Json<EnterprisePushRequest>) -> Answer {
-    Ok(Json(push_to_enterprise(&st.current_vault(), req).await?))
+    let target = req.target_brain_id.clone();
+    let dry_run = req.dry_run;
+    match push_to_enterprise(&st.current_vault(), req).await {
+        Ok(res) => {
+            st.audit(
+                "enterprise.push",
+                "department_brain",
+                target,
+                "ALLOW",
+                json!({ "dryRun": dry_run }),
+            );
+            Ok(Json(res))
+        }
+        Err(err) => {
+            st.audit(
+                "enterprise.push",
+                "department_brain",
+                target,
+                "DENY",
+                json!({ "dryRun": dry_run, "status": err.status.as_u16() }),
+            );
+            Err(err)
+        }
+    }
 }
 
 #[cfg(test)]

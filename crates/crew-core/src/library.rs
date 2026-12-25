@@ -68,16 +68,19 @@ pub fn store_upload(
             fields.extend(part);
         }
     }
+    crate::tenancy::enforce_storage_quota(ctx.db, &ctx.wid, data.len() as u64)?;
     let item = ctx.create("artifact", fields, &audience.scope)?;
-    ctx.db.execute("INSERT INTO binaries VALUES(?,?)", params![item.id, data])?;
+    let sealed = crate::dek::encrypt_blob(ctx.db, &ctx.wid, &item.id, data)?;
+    ctx.db.execute("INSERT INTO binaries VALUES(?,?)", params![item.id, sealed])?;
     Ok(item)
 }
 
-/// The bytes of an uploaded file.
+/// The bytes of an uploaded file (transparently decrypted under the workspace tenant's DEK).
 pub fn content(ctx: &Ctx, artifact: &str) -> Result<Vec<u8>> {
     let read = "SELECT content FROM binaries WHERE entry=?";
-    let data = ctx.db.query_row(read, [artifact], |r| r.get(0)).optional()?;
-    data.ok_or_else(|| Error::new(422, "The original file is unavailable."))
+    let stored: Option<Vec<u8>> = ctx.db.query_row(read, [artifact], |r| r.get(0)).optional()?;
+    let bytes = stored.ok_or_else(|| Error::new(422, "The original file is unavailable."))?;
+    crate::dek::decrypt_blob(ctx.db, &ctx.wid, artifact, &bytes)
 }
 
 #[derive(Clone, Debug, Default)]

@@ -1,10 +1,11 @@
 //! Outbound request guard: DNS resolution plus private, metadata and mapped address blocking.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, RwLock};
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use workspace_core::tenant::EgressPolicy;
+use workspace_core::tenant::{DeploymentMode, EgressPolicy};
 
 /// Unconditionally blocked cloud metadata & link-local addresses (IMDSv1/v2, AWS/GCP/Azure/Alibaba).
 /// These are NEVER permitted even when an On-Prem operator configures an egress CIDR allowlist.
@@ -169,9 +170,111 @@ impl Resolve for GuardedDns {
     }
 }
 
-/// Starting point for every outbound client: no system proxy, no redirects, and guarded name resolution.
+static DEFAULT_EGRESS_POLICY: LazyLock<RwLock<EgressPolicy>> =
+    LazyLock::new(|| RwLock::new(EgressPolicy::LocalLoopback));
+
+static TENANT_EGRESS_POLICIES: LazyLock<RwLock<HashMap<String, EgressPolicy>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+/// Builds the baseline `EgressPolicy` from `DeploymentMode`, tenant `air_gapped` flag, and operator env allowlists.
+pub fn egress_policy_for(mode: DeploymentMode, air_gapped: bool) -> EgressPolicy {
+    if air_gapped {
+        return EgressPolicy::AirGapped;
+    }
+    match mode {
+        DeploymentMode::LocalDesktop => EgressPolicy::LocalLoopback,
+        DeploymentMode::SaasMultiTenant => EgressPolicy::SaasStrict,
+        DeploymentMode::OnPremSilo => {
+            let cidrs: Vec<String> = std::env::var("MERCURY_EGRESS_ALLOW_CIDRS")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect();
+            let hosts: Vec<String> = std::env::var("MERCURY_EGRESS_ALLOW_HOSTS")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect();
+            if cidrs.is_empty() && hosts.is_empty() {
+                EgressPolicy::SaasStrict
+            } else {
+                EgressPolicy::OnPremAllowlist { allowed_cidrs: cidrs, allowed_hosts: hosts }
+            }
+        }
+    }
+}
+
+/// Sets the process-wide default `EgressPolicy` enforced dynamically by `client_builder()` and `validate_outbound_url_ssrf()`.
+pub fn set_default_egress_policy(policy: EgressPolicy) {
+    *DEFAULT_EGRESS_POLICY.write().unwrap_or_else(|e| e.into_inner()) = policy;
+}
+
+/// Returns the currently active process-wide default `EgressPolicy`.
+pub fn active_default_egress_policy() -> EgressPolicy {
+    DEFAULT_EGRESS_POLICY.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Sets or updates a per-tenant `EgressPolicy` override (e.g. when a tenant admin enables `airGapped`).
+pub fn set_tenant_egress_policy(tenant_id: &str, policy: EgressPolicy) {
+    TENANT_EGRESS_POLICIES
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(tenant_id.to_string(), policy);
+}
+
+/// Resolves the live effective `EgressPolicy` for `tenant_id` (falling back to the process default).
+pub fn active_egress_policy_for_tenant(tenant_id: &str) -> EgressPolicy {
+    TENANT_EGRESS_POLICIES
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(tenant_id)
+        .cloned()
+        .unwrap_or_else(active_default_egress_policy)
+}
+
+/// Dynamic DNS resolver that consults `DEFAULT_EGRESS_POLICY` (or a per-tenant policy) on EVERY connection.
+struct DynamicGuardedDns {
+    tenant_id: Option<String>,
+}
+
+impl Resolve for DynamicGuardedDns {
+    fn resolve(&self, name: Name) -> Resolving {
+        let policy = match &self.tenant_id {
+            Some(tid) => active_egress_policy_for_tenant(tid),
+            None => active_default_egress_policy(),
+        };
+        Box::pin(async move {
+            let host = name.as_str();
+            if matches!(policy, EgressPolicy::AirGapped) {
+                return Err(format!("Air-gapped egress policy blocked outbound host '{host}'").into());
+            }
+            let found: Vec<SocketAddr> = tokio::net::lookup_host((host, 0)).await?.collect();
+            if found.is_empty() || found.iter().any(|addr| !is_ip_allowed_by_policy(addr.ip(), host, &policy)) {
+                return Err(format!("SSRF guard blocked host '{host}'").into());
+            }
+            Ok(Box::new(found.into_iter()) as Addrs)
+        })
+    }
+}
+
+/// Starting point for every outbound client: no system proxy, no redirects, and live dynamic `EgressPolicy` DNS guard.
 pub fn client_builder() -> reqwest::ClientBuilder {
-    client_builder_with_policy(EgressPolicy::LocalLoopback)
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(Arc::new(DynamicGuardedDns { tenant_id: None }))
+}
+
+/// Outbound HTTP client builder bound live to a specific tenant's `EgressPolicy`.
+pub fn client_builder_for_tenant(tenant_id: &str) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(Arc::new(DynamicGuardedDns { tenant_id: Some(tenant_id.to_string()) }))
 }
 
 /// Outbound HTTP client builder bound to an explicit deployment/tenant `EgressPolicy`.
@@ -180,6 +283,12 @@ pub fn client_builder_with_policy(policy: EgressPolicy) -> reqwest::ClientBuilde
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(GuardedDns { policy }))
+}
+
+/// Validates an outbound URL against a tenant's live `EgressPolicy`.
+pub async fn validate_outbound_url_for_tenant(raw_url: &str, tenant_id: &str) -> Result<String, String> {
+    let policy = active_egress_policy_for_tenant(tenant_id);
+    validate_outbound_url_with_policy(raw_url, &policy).await
 }
 
 /// Validates an outbound URL against an explicit `EgressPolicy` (failing closed on DNS errors).
@@ -238,9 +347,16 @@ pub async fn validate_outbound_url_with_policy(raw_url: &str, policy: &EgressPol
     Ok(trimmed.to_string())
 }
 
-/// Validates an outbound URL (Custom MCP / BYO LLM / Enterprise URL) against SSRF attacks.
-/// Blocks private LANs, cloud metadata endpoints, and IPv4-mapped IPv6 bypasses.
+/// Validates an outbound URL (Custom MCP / BYO LLM / Enterprise URL) against SSRF attacks
+/// and the active runtime `EgressPolicy` (e.g. `AirGapped` or `SaasStrict`).
 pub async fn validate_outbound_url_ssrf(raw_url: &str, allow_http_loopback: bool) -> Result<String, String> {
+    let active = active_default_egress_policy();
+    if matches!(active, EgressPolicy::AirGapped) {
+        return Err("Air-gapped deployment policy blocks all outbound network requests.".into());
+    }
+    if matches!(active, EgressPolicy::OnPremAllowlist { .. } | EgressPolicy::SaasStrict) {
+        return validate_outbound_url_with_policy(raw_url, &active).await;
+    }
     let trimmed = raw_url.trim().trim_end_matches('/');
     let scheme = "Outbound URL must use https:// (or http://localhost for local services).";
     // The client's own parser, so both agree on which address a request goes to.

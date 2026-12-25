@@ -6,8 +6,10 @@ mod guard;
 pub mod launch;
 pub mod models;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Request};
@@ -21,6 +23,8 @@ use crew_core::exports::Dispatcher;
 use crew_core::folder_sync::Monitor;
 use crew_core::local_sessions::{self, Client, Contact};
 use crew_core::model_run::Models;
+use crew_core::tenancy;
+use crew_core::tenant_pool::TenantStorePool;
 use crew_core::worker::Worker;
 use crew_core::{Config, Ctx, Error, Result, Store, workspaces};
 use rusqlite::Connection;
@@ -28,6 +32,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 use tower_http::services::ServeDir;
+use workspace_core::tenant::{DeploymentMode, LOCAL_TENANT_ID, TenantQuotaPolicy};
 
 /// Each feature is a file here with `pub fn routes() -> Router<CrewState>`.
 macro_rules! features {
@@ -43,16 +48,21 @@ features! {
     brain_client, files, folders, people, tools, web,
 }
 
+const QUOTA_CACHE_TTL: Duration = Duration::from_secs(5);
+
 pub struct Inner {
     pub store: Arc<Store>,
+    /// Physical per-tenant SQLite store router for `IsolationModel::Bridged`.
+    pub tenant_pool: TenantStorePool,
     /// Machine-local connected folder settings persisted beside `workspace.sqlite`.
     pub folder_config: folder_config::FolderConfig,
-    /// The only identity this process answers for.
+    /// Default local identity (used for `LocalDesktop` launch token; overridden per-request by `AuthenticatedPrincipal` in SaaS/On-Prem).
     pub actor: String,
     pub client: Client,
-    pub deployment_mode: workspace_core::tenant::DeploymentMode,
+    pub deployment_mode: DeploymentMode,
     pub metrics: Arc<crate::telemetry::Metrics>,
     pub rate_limiter: crate::tenant_guard::TenantRateLimiter,
+    quota_cache: Mutex<HashMap<String, (Instant, TenantQuotaPolicy)>>,
     instance: String,
     token: guard::Token,
     contact: Contact,
@@ -72,7 +82,7 @@ impl std::ops::Deref for CrewState {
 impl CrewState {
     /// `port` is the one already bound, so a failed launch never touches the running one's session.
     pub fn open(db: PathBuf, config: Config, port: u16, token: &str) -> Result<Self> {
-        let mode = workspace_core::tenant::DeploymentMode::LocalDesktop;
+        let mode = DeploymentMode::LocalDesktop;
         Self::open_with_mode(db, config, port, token, mode, crate::telemetry::Metrics::new(mode))
     }
 
@@ -81,13 +91,15 @@ impl CrewState {
         config: Config,
         port: u16,
         token: &str,
-        deployment_mode: workspace_core::tenant::DeploymentMode,
+        deployment_mode: DeploymentMode,
         metrics: Arc<crate::telemetry::Metrics>,
     ) -> Result<Self> {
         let actor = workspaces::address(&config.user)?;
         let config = Config { user: actor.clone(), ..config };
         let folder_config = folder_config::FolderConfig::open(&db, &config);
         let store = Store::open(db, Arc::new(config))?;
+        let _ = tenancy::sync_egress_policies_from_store(&store, deployment_mode);
+        let tenant_pool = TenantStorePool::new(store.clone());
         let (instance, client) = store.write(|db| {
             workspaces::introduce(db, &actor)?;
             let instance: String =
@@ -97,18 +109,71 @@ impl CrewState {
         store.bind(&actor, &instance, client.id);
         Ok(Self(Arc::new(Inner {
             store,
+            tenant_pool,
             folder_config,
             actor,
             client,
             deployment_mode,
             metrics,
             rate_limiter: crate::tenant_guard::TenantRateLimiter::new(),
+            quota_cache: Mutex::new(HashMap::new()),
             instance,
             token: guard::Token::new(token)?,
             contact: Contact::default(),
             closing: CancellationToken::new(),
         })))
     }
+
+    /// Authoritative authenticated actor for the current async request (falls back to process actor in LocalDesktop/tests).
+    pub fn request_actor(&self) -> String {
+        crate::auth::current_actor().unwrap_or_else(|| self.actor.clone())
+    }
+
+    /// Authoritative verified `TenantId` for the current async request.
+    pub fn request_tenant_id(&self) -> String {
+        crate::auth::current_tenant_id().unwrap_or_else(|| LOCAL_TENANT_ID.to_string())
+    }
+
+    /// Correlation trace ID for the current request.
+    pub fn request_trace_id(&self) -> String {
+        crate::auth::current_trace_id().unwrap_or_else(|| "crew".to_string())
+    }
+
+    pub fn request_auth_method(&self) -> String {
+        crate::auth::current_auth_method().unwrap_or_else(|| "launch_token".to_string())
+    }
+
+    /// Fast 5-second cached lookup of `tenant_quotas` so live rate limiting never hits SQLite on every request.
+    pub fn quotas_cached(&self, tenant_id: &str) -> TenantQuotaPolicy {
+        let now = Instant::now();
+        if let Ok(map) = self.quota_cache.lock()
+            && let Some((ts, cached)) = map.get(tenant_id)
+            && now.saturating_duration_since(*ts) < QUOTA_CACHE_TTL
+        {
+            return cached.clone();
+        }
+        let fresh = tenancy::get_quotas(&self.store, tenant_id).unwrap_or_default();
+        if let Ok(mut map) = self.quota_cache.lock() {
+            map.insert(tenant_id.to_string(), (now, fresh.clone()));
+        }
+        fresh
+    }
+
+    /// Evicts cached quotas immediately after `PUT /api/enterprise/tenants/{tid}/quotas`.
+    pub fn invalidate_quota_cache(&self, tenant_id: &str) {
+        self.0.invalidate_quota_cache(tenant_id);
+    }
+}
+
+impl Inner {
+    pub fn invalidate_quota_cache(&self, tenant_id: &str) {
+        if let Ok(mut map) = self.quota_cache.lock() {
+            map.remove(tenant_id);
+        }
+    }
+}
+
+impl CrewState {
 
     /// Database work never runs on the threads that serve requests.
     pub async fn run<T: Send + 'static>(&self, f: impl FnOnce(&Inner) -> Result<T> + Send + 'static) -> Reply<T> {
@@ -135,28 +200,50 @@ impl CrewState {
         self.run(move |s| s.store.write(|db| f(db, s))).await
     }
 
-    /// One read as this member of the workspace.
+    /// One read as the authenticated member of the workspace (enforcing tenant ownership + Bridged DB routing).
     pub async fn view<T: Send + 'static>(
         &self,
         workspace: String,
         f: impl FnOnce(&Ctx) -> Result<T> + Send + 'static,
     ) -> Reply<T> {
-        self.run(move |s| s.store.view(&workspace, &s.actor, f)).await
+        let actor = self.request_actor();
+        let tid = self.request_tenant_id();
+        self.run(move |s| {
+            let store = s.tenant_pool.store_for_tenant(&tid).unwrap_or_else(|_| s.store.clone());
+            if s.deployment_mode == DeploymentMode::SaasMultiTenant || tid != LOCAL_TENANT_ID {
+                store.read(|db| tenancy::assert_workspace_in_tenant(db, &tid, &workspace))?;
+            }
+            store.view(&workspace, &actor, f)
+        })
+        .await
     }
 
-    /// One write as this member of the workspace.
+    /// One write as the authenticated member of the workspace (enforcing tenant ownership + Bridged DB routing).
     pub async fn edit<T: Send + 'static>(
         &self,
         workspace: String,
         f: impl FnOnce(&Ctx) -> Result<T> + Send + 'static,
     ) -> Reply<T> {
-        self.run(move |s| s.store.edit(&workspace, &s.actor, f)).await
+        let actor = self.request_actor();
+        let tid = self.request_tenant_id();
+        self.run(move |s| {
+            let store = s.tenant_pool.store_for_tenant(&tid).unwrap_or_else(|_| s.store.clone());
+            if s.deployment_mode == DeploymentMode::SaasMultiTenant || tid != LOCAL_TENANT_ID {
+                store.read(|db| tenancy::assert_workspace_in_tenant(db, &tid, &workspace))?;
+            }
+            store.edit(&workspace, &actor, f)
+        })
+        .await
     }
 
     /// Records that a window is in contact. Refused once the session is over.
     pub async fn touch(&self) -> Reply<()> {
-        self.run(|s| {
-            s.contact.touch(&s.store, &s.actor, &s.client)?;
+        let actor = self.request_actor();
+        let is_launch = crate::auth::current_principal().is_none_or(|p| p.is_launch_token);
+        self.run(move |s| {
+            if is_launch {
+                s.contact.touch(&s.store, &actor, &s.client)?;
+            }
             s.store.read(|_| Ok(()))
         })
         .await

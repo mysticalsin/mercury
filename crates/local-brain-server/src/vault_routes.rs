@@ -131,7 +131,12 @@ async fn save_note(State(app): App, Json(mut edit): Json<NoteEdit>) -> Reply {
 }
 
 async fn delete_note(State(app): App, Path(id): Path<String>) -> Answer {
-    app.work(move |v| if v.delete_note(&id)? { Ok(Json(json!({ "ok": true, "deleted": id }))) } else { Err(Fault::missing("note")) }).await
+    let audit_id = id.clone();
+    let res = app
+        .work(move |v| if v.delete_note(&id)? { Ok(Json(json!({ "ok": true, "deleted": id }))) } else { Err(Fault::missing("note")) })
+        .await?;
+    app.audit("note.delete", "note", audit_id, "ALLOW", json!({}));
+    Ok(res)
 }
 
 async fn duplicate_note(State(app): App, Path(id): Path<String>) -> Reply {
@@ -188,13 +193,17 @@ struct Passphrase {
 }
 
 async fn lock_note(State(app): App, Path(id): Path<String>, Json(with): Json<Passphrase>) -> Answer {
-    app.work(move |v| {
-        let before = v.note(&id)?;
-        let note = v.lock_note(&id, &with.passphrase)?;
-        hide_locked(v.root(), &before).map_err(|why| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, format!("The note is locked, but {why}")))?;
-        Ok(Json(json!({ "ok": true, "note": note })))
-    })
-    .await
+    let audit_id = id.clone();
+    let res = app
+        .work(move |v| {
+            let before = v.note(&id)?;
+            let note = v.lock_note(&id, &with.passphrase)?;
+            hide_locked(v.root(), &before).map_err(|why| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, format!("The note is locked, but {why}")))?;
+            Ok(Json(json!({ "ok": true, "note": note })))
+        })
+        .await?;
+    app.audit("note.lock", "note", audit_id, "ALLOW", json!({}));
+    Ok(res)
 }
 
 fn refused(error: FormatError) -> Fault {
@@ -207,6 +216,7 @@ fn refused(error: FormatError) -> Fault {
 async fn unlock_note(State(app): App, Path(id): Path<String>, Json(with): Json<Passphrase>) -> Answer {
     let vault_key = app.current_vault().root().display().to_string();
     if let Err(retry_after) = app.unlock_lockout.check_allowed(&vault_key, &id) {
+        app.audit("note.unlock", "note", id.clone(), "DENY", json!({ "reason": "lockout", "retryAfterSeconds": retry_after }));
         return Err(Fault::new(
             StatusCode::TOO_MANY_REQUESTS,
             format!("Too many failed unlock attempts for this note. Try again in {retry_after} seconds."),
@@ -214,17 +224,20 @@ async fn unlock_note(State(app): App, Path(id): Path<String>, Json(with): Json<P
         .with("retryAfterSeconds", retry_after));
     }
     let note_id = id.clone();
+    let persist = with.persist_unlocked;
     let result = app
         .work(move |v| v.unlock_note(&note_id, &with.passphrase, with.persist_unlocked).map_err(refused))
         .await;
     match result {
         Ok(note) => {
             app.unlock_lockout.record_success(&vault_key, &id);
+            app.audit("note.unlock", "note", id, "ALLOW", json!({ "persistUnlocked": persist }));
             Ok(Json(json!({ "ok": true, "note": note })))
         }
         Err(err) => {
             if err.status == StatusCode::UNAUTHORIZED {
                 app.metrics.inc_unlock_failure();
+                app.audit("note.unlock", "note", id.clone(), "DENY", json!({ "reason": "invalid_passphrase" }));
                 if let Some(retry_after) = app.unlock_lockout.record_failure(&vault_key, &id) {
                     return Err(Fault::new(
                         StatusCode::TOO_MANY_REQUESTS,

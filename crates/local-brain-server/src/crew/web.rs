@@ -28,7 +28,8 @@ pub fn routes() -> Router<CrewState> {
 
 async fn audit(State(state): State<CrewState>, Part(Path(wid)): Part<Path<String>>) -> Reply {
     state.touch().await?;
-    let entry = updates::run_audit(&state.store, &wid, &state.actor, false).await?;
+    let actor = state.request_actor();
+    let entry = updates::run_audit(&state.store, &wid, &actor, false).await?;
     Ok(Json(entry.view()))
 }
 
@@ -38,7 +39,8 @@ async fn webpage(
     Body(input): Body<WebpageInput>,
 ) -> Reply {
     state.touch().await?;
-    let entry = updates::add_webpage(&state.store, &wid, &state.actor, input).await?;
+    let actor = state.request_actor();
+    let entry = updates::add_webpage(&state.store, &wid, &actor, input).await?;
     Ok(Json(entry.view()))
 }
 
@@ -55,7 +57,8 @@ async fn refresh_page(
     Body(input): Body<RefreshInput>,
 ) -> Reply {
     state.touch().await?;
-    let result = updates::refresh_page(&state.store, &wid, &state.actor, &input.id, input.version.0).await?;
+    let actor = state.request_actor();
+    let result = updates::refresh_page(&state.store, &wid, &actor, &input.id, input.version.0).await?;
     Ok(Json(result))
 }
 

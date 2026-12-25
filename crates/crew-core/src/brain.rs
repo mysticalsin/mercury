@@ -519,7 +519,9 @@ pub fn original(ctx: &Ctx, p: &Edit) -> Result<(Entry, Vec<u8>)> {
     let (_, _, file) = unread(ctx, p)?;
     let read = "SELECT content FROM binaries WHERE entry=?";
     let data: Option<Vec<u8>> = ctx.db.query_row(read, [&file.id], |r| r.get(0)).optional()?;
-    Ok((file, data.ok_or_else(|| Error::new(422, "No original file was found."))?))
+    let raw = data.ok_or_else(|| Error::new(422, "No original file was found."))?;
+    let plain = crate::dek::decrypt_blob(ctx.db, &ctx.wid, &file.id, &raw)?;
+    Ok((file, plain))
 }
 
 /// Stores what a newer version of Mercury could read from the same file.

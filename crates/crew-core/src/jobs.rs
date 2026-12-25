@@ -251,6 +251,8 @@ pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
     valid(!send.prompt.is_empty(), "Write a message first.")?;
     valid(send.prompt.chars().count() <= 32_000, "Use up to 32,000 characters in one message.")?;
     valid(send.attachments.len() <= 20, "Attach up to 20 files.")?;
+    crate::tenancy::enforce_concurrent_job_quota(ctx.db, &ctx.wid)?;
+    crate::tenancy::enforce_daily_token_quota(ctx.db, &ctx.wid)?;
     let mut thread = ctx.get(&send.thread, "thread")?;
     valid(!thread.has("closed"), "Reopen this chat before sending.")?;
     let (mut room, sender, agent) = participants(ctx, &thread, &send)?;

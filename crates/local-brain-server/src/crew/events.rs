@@ -29,16 +29,17 @@ fn revision(workspace: &str) -> Frame {
 }
 
 /// What this member's windows may learn from an event. Refused once the session is over.
-async fn frame(state: &CrewState, event: Event) -> Reply<Option<Frame>> {
+async fn frame(state: &CrewState, actor: &str, event: Event) -> Reply<Option<Frame>> {
     match event {
         Event::Delta { workspace, owner, job, thinking, text } => {
-            if owner != state.actor {
+            if owner != actor {
                 return Ok(None);
             }
             let ws_check = workspace.clone();
-            let member_now = state.read(move |db, s| {
+            let actor_owned = actor.to_string();
+            let member_now = state.read(move |db, _| {
                 let member = "SELECT 1 FROM members WHERE workspace=? AND address=?";
-                Ok(ws_check.is_empty() || exists(db, member, [&ws_check, &s.actor])?)
+                Ok(ws_check.is_empty() || exists(db, member, [&ws_check, &actor_owned])?)
             });
             if !member_now.await? {
                 return Ok(None);
@@ -48,9 +49,10 @@ async fn frame(state: &CrewState, event: Event) -> Reply<Option<Frame>> {
         }
         Event::Revision { workspace } => {
             let frame = revision(&workspace);
-            let known = state.read(move |db, s| {
+            let actor_owned = actor.to_string();
+            let known = state.read(move |db, _| {
                 let member = "SELECT 1 FROM members WHERE workspace=? AND address=?";
-                Ok(workspace.is_empty() || exists(db, member, [&workspace, &s.actor])?)
+                Ok(workspace.is_empty() || exists(db, member, [&workspace, &actor_owned])?)
             });
             Ok(known.await?.then_some(frame))
         }
@@ -58,13 +60,14 @@ async fn frame(state: &CrewState, event: Event) -> Reply<Option<Frame>> {
 }
 
 async fn events(State(state): State<CrewState>) -> Reply<Sse<impl Stream<Item = Result<Frame, Infallible>>>> {
+    let actor = state.request_actor();
     // Subscribe before the first read, so nothing falls between the two.
     let feed = state.store.events.subscribe();
     state.touch().await?;
     let first = Some(revision(""));
-    let stream = unfold((state, feed, first), |(state, mut feed, first)| async move {
+    let stream = unfold((state, actor, feed, first), |(state, actor, mut feed, first)| async move {
         if let Some(frame) = first {
-            return Some((Ok(frame), (state, feed, None)));
+            return Some((Ok(frame), (state, actor, feed, None)));
         }
         loop {
             let event = tokio::select! {
@@ -76,11 +79,11 @@ async fn events(State(state): State<CrewState>) -> Reply<Sse<impl Stream<Item = 
                 },
                 () = sleep(HEARTBEAT) => {
                     state.touch().await.ok()?;
-                    return Some((Ok(Frame::default().comment("")), (state, feed, None)));
+                    return Some((Ok(Frame::default().comment("")), (state, actor, feed, None)));
                 }
             };
-            if let Some(frame) = frame(&state, event).await.ok()? {
-                return Some((Ok(frame), (state, feed, None)));
+            if let Some(frame) = frame(&state, &actor, event).await.ok()? {
+                return Some((Ok(frame), (state, actor, feed, None)));
             }
         }
     });

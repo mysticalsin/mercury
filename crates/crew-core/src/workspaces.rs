@@ -32,8 +32,13 @@ pub fn introduce(db: &Connection, actor: &str) -> Result<()> {
     Ok(())
 }
 
-/// The profile, workspaces and open invitations of one account.
+/// The profile, workspaces and open invitations of one account (optionally scoped to one `tenant_id`).
 pub fn session(db: &Connection, actor: &str) -> Result<Map<String, Value>> {
+    session_for_tenant(db, actor, None)
+}
+
+pub fn session_for_tenant(db: &Connection, actor: &str, tenant_id: Option<&str>) -> Result<Map<String, Value>> {
+    introduce(db, actor)?;
     let user = db.query_row("SELECT address,name,prefs,revision,instance FROM accounts WHERE address=?", [actor], |r| {
         let prefs: String = r.get(2)?;
         Ok((
@@ -46,8 +51,20 @@ pub fn session(db: &Connection, actor: &str) -> Result<Map<String, Value>> {
     })?;
     let (mut user, prefs) = user;
     user["prefs"] = serde_json::from_str(&prefs)?;
-    let workspaces = db
-        .prepare_cached(
+    let workspaces: Vec<Value> = if let Some(tid) = tenant_id {
+        db.prepare_cached(
+            "SELECT w.id,w.name,m.role,w.revision FROM members m JOIN workspaces w ON m.workspace=w.id \
+             WHERE m.address=? AND w.tenant_id=? ORDER BY w.created",
+        )?
+        .query_map(params![actor, tid], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "role": r.get::<_, String>(2)?,
+                "revision": r.get::<_, i64>(3)?,
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    } else {
+        db.prepare_cached(
             "SELECT w.id,w.name,m.role,w.revision FROM members m JOIN workspaces w ON m.workspace=w.id \
              WHERE m.address=? ORDER BY w.created",
         )?
@@ -57,9 +74,22 @@ pub fn session(db: &Connection, actor: &str) -> Result<Map<String, Value>> {
                 "revision": r.get::<_, i64>(3)?,
             }))
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let invitations = db
-        .prepare_cached(
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let invitations: Vec<Value> = if let Some(tid) = tenant_id {
+        db.prepare_cached(
+            "SELECT w.id,w.name,i.role,i.created,i.inviter FROM invitations i JOIN workspaces w ON w.id=i.workspace \
+             WHERE i.address=? AND w.tenant_id=?",
+        )?
+        .query_map(params![actor, tid], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "role": r.get::<_, String>(2)?,
+                "created": r.get::<_, i64>(3)?, "inviter": r.get::<_, String>(4)?,
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    } else {
+        db.prepare_cached(
             "SELECT w.id,w.name,i.role,i.created,i.inviter FROM invitations i JOIN workspaces w ON w.id=i.workspace \
              WHERE i.address=?",
         )?
@@ -69,7 +99,8 @@ pub fn session(db: &Connection, actor: &str) -> Result<Map<String, Value>> {
                 "created": r.get::<_, i64>(3)?, "inviter": r.get::<_, String>(4)?,
             }))
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    };
     Ok(Map::from_iter([
         ("user".to_string(), user),
         ("workspaces".to_string(), workspaces.into()),
@@ -78,11 +109,27 @@ pub fn session(db: &Connection, actor: &str) -> Result<Map<String, Value>> {
 }
 
 pub fn create_workspace(db: &Connection, config: &Arc<Config>, actor: &str, name: &str) -> Result<String> {
+    create_workspace_for_tenant(db, config, actor, workspace_core::tenant::LOCAL_TENANT_ID, name)
+}
+
+/// Creates a workspace bound strictly to `tenant_id`, enforcing `tenant_quotas.max_workspaces`.
+pub fn create_workspace_for_tenant(
+    db: &Connection,
+    config: &Arc<Config>,
+    actor: &str,
+    tenant_id: &str,
+    name: &str,
+) -> Result<String> {
     let name = name.trim();
     let fits = (1..=80).contains(&name.chars().count());
     valid(fits, "Choose a workspace name of up to 80 characters.")?;
+    crate::tenancy::enforce_workspace_quota(db, tenant_id)?;
+    introduce(db, actor)?;
     let id = uid();
-    db.execute("INSERT INTO workspaces(id,name,created) VALUES(?,?,?)", params![id, name, now()])?;
+    db.execute(
+        "INSERT INTO workspaces(id,name,created,tenant_id) VALUES(?,?,?,?)",
+        params![id, name, now(), tenant_id],
+    )?;
     db.execute("INSERT INTO members(workspace,address,role) VALUES(?,?,'owner')", params![id, actor])?;
     agents::lead(&Ctx::new(db, &id, actor, config)?)?;
     Ok(id)

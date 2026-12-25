@@ -29,6 +29,7 @@ pub static MODULE: Module = Module {
     migrations: &[
         ("015_enterprise_multi_tenant", include_str!("../migrations/015_enterprise_multi_tenant.sql")),
         ("016_perf_indexes", include_str!("../migrations/016_perf_indexes.sql")),
+        ("017_enterprise_auth_and_dek", include_str!("../migrations/017_enterprise_auth_and_dek.sql")),
     ],
     ..Module::NONE
 };
@@ -895,7 +896,7 @@ pub fn update_tenant_config(store: &Store, ctx: &TenantContext, config: TenantCo
     allow(ctx.role().can_manage_tenant())?;
     let ts = now();
     let cfg_json = serde_json::to_string(&config)?;
-    store.write(|db| {
+    let updated = store.write(|db| {
         db.execute(
             "UPDATE tenants SET data_residency=?, config_json=?, updated=? WHERE id=?",
             params![config.data_residency, cfg_json, ts, ctx.tenant_id().as_str()],
@@ -922,7 +923,13 @@ pub fn update_tenant_config(store: &Store, ctx: &TenantContext, config: TenantCo
             },
         )?;
         read_tenant(db, ctx.tenant_id().as_str())?.ok_or_else(|| Error::new(404, "Tenant not found."))
-    })
+    })?;
+    let live_policy = guard::net::egress_policy_for(ctx.deployment_mode(), updated.config.air_gapped);
+    guard::net::set_tenant_egress_policy(ctx.tenant_id().as_str(), live_policy.clone());
+    if ctx.tenant_id().is_local() || ctx.deployment_mode() == DeploymentMode::OnPremSilo {
+        guard::net::set_default_egress_policy(live_policy);
+    }
+    Ok(updated)
 }
 
 pub fn update_tenant_quotas(
@@ -1233,11 +1240,16 @@ pub fn offboard_tenant(store: &Store, ctx: &TenantContext, reason: &str) -> Resu
             ));
         }
 
-        // Disable active memberships and delete tenant workspaces (cascades entries/revisions/binaries/exports).
+        // Disable active memberships, revoke all scoped API tokens, crypto-shred DEKs, and purge workspaces.
         db.execute(
             "UPDATE tenant_memberships SET status='revoked', updated=? WHERE tenant_id=?",
             params![ts, ctx.tenant_id().as_str()],
         )?;
+        let tokens_revoked = db.execute(
+            "UPDATE principal_tokens SET revoked_at=? WHERE tenant_id=? AND revoked_at=0",
+            params![ts, ctx.tenant_id().as_str()],
+        )?;
+        let deks_shredded = crate::dek::shred_tenant_deks(db, ctx.tenant_id().as_str())?;
         let ws_deleted = db.execute("DELETE FROM workspaces WHERE tenant_id=?", [ctx.tenant_id().as_str()])?;
         db.execute(
             "UPDATE tenants SET status='purged', key_version=key_version+1, updated=? WHERE id=?",
@@ -1260,6 +1272,8 @@ pub fn offboard_tenant(store: &Store, ctx: &TenantContext, reason: &str) -> Resu
                 detail: json!({
                     "reason": reason,
                     "workspacesPurged": ws_deleted,
+                    "tokensRevoked": tokens_revoked,
+                    "deksShredded": deks_shredded,
                 }),
             },
         )?;
@@ -1505,6 +1519,339 @@ pub fn restore_tenant_snapshot(store: &Store, ctx: &TenantContext, snapshot: &Te
             },
         )?;
         Ok(restored_entries)
+    })
+}
+
+/// Resolves the `tenant_id` owning `workspace_id`, defaulting to `tnt_local` if absent.
+pub fn tenant_id_for_workspace(db: &Connection, workspace_id: &str) -> Result<String> {
+    let tid: Option<String> = db
+        .prepare_cached("SELECT tenant_id FROM workspaces WHERE id=?")?
+        .query_row([workspace_id], |r| r.get(0))
+        .optional()?;
+    Ok(tid.unwrap_or_else(|| LOCAL_TENANT_ID.to_string()))
+}
+
+/// Enforces `tenant_quotas.max_workspaces` inside an active DB transaction.
+pub fn enforce_workspace_quota(db: &Connection, tenant_id: &str) -> Result<()> {
+    let quotas = read_quotas(db, tenant_id)?;
+    let count: i64 = db
+        .prepare_cached("SELECT count(*) FROM workspaces WHERE tenant_id=?")?
+        .query_row([tenant_id], |r| r.get(0))?;
+    require(
+        count < quotas.max_workspaces as i64,
+        429,
+        &format!("Tenant workspace quota exceeded ({count}/{}).", quotas.max_workspaces),
+    )
+}
+
+/// Enforces `tenant_quotas.max_concurrent_jobs` across all workspaces belonging to `workspace_id`'s tenant.
+pub fn enforce_concurrent_job_quota(db: &Connection, workspace_id: &str) -> Result<()> {
+    let tenant_id = tenant_id_for_workspace(db, workspace_id)?;
+    let quotas = read_quotas(db, &tenant_id)?;
+    let active: i64 = db
+        .prepare_cached(
+            "SELECT count(*) FROM entries e JOIN workspaces w ON w.id = e.workspace \
+             WHERE w.tenant_id = ? AND e.kind = 'job' \
+               AND json_extract(e.data, '$.status') IN ('queued', 'running', 'waiting')",
+        )?
+        .query_row([&tenant_id], |r| r.get(0))?;
+    require(
+        active < quotas.max_concurrent_jobs as i64,
+        429,
+        &format!(
+            "Tenant concurrent job quota exceeded ({active}/{} active jobs).",
+            quotas.max_concurrent_jobs
+        ),
+    )
+}
+
+/// Enforces `tenant_quotas.max_storage_bytes` before writing binary payloads for `workspace_id`'s tenant.
+pub fn enforce_storage_quota(db: &Connection, workspace_id: &str, incoming_bytes: u64) -> Result<()> {
+    let tenant_id = tenant_id_for_workspace(db, workspace_id)?;
+    let quotas = read_quotas(db, &tenant_id)?;
+    let used: i64 = db
+        .prepare_cached(
+            "SELECT COALESCE(SUM(length(b.content)), 0) \
+             FROM binaries b \
+             JOIN entries e ON e.id = b.entry \
+             JOIN workspaces w ON w.id = e.workspace \
+             WHERE w.tenant_id = ?",
+        )?
+        .query_row([&tenant_id], |r| r.get(0))?;
+    let projected = (used.max(0) as u64).saturating_add(incoming_bytes);
+    require(
+        projected <= quotas.max_storage_bytes,
+        413,
+        &format!(
+            "Tenant storage quota exceeded ({projected} / {} bytes).",
+            quotas.max_storage_bytes
+        ),
+    )
+}
+
+/// Enforces `tenant_quotas.max_tokens_per_day` against the trailing 24-hour `tenant_usage_ledger`.
+pub fn enforce_daily_token_quota(db: &Connection, workspace_id: &str) -> Result<()> {
+    let tenant_id = tenant_id_for_workspace(db, workspace_id)?;
+    let quotas = read_quotas(db, &tenant_id)?;
+    let since = now() - 86_400_000;
+    let used: i64 = db
+        .prepare_cached(
+            "SELECT COALESCE(SUM(units), 0) FROM tenant_usage_ledger \
+             WHERE tenant_id = ? AND metric = 'llm_tokens' AND recorded_at >= ?",
+        )?
+        .query_row(params![tenant_id, since], |r| r.get(0))?;
+    require(
+        (used.max(0) as u64) < quotas.max_tokens_per_day,
+        429,
+        &format!(
+            "Tenant daily token quota exceeded ({used} / {} tokens in last 24h).",
+            quotas.max_tokens_per_day
+        ),
+    )
+}
+
+/// Synchronizes persisted tenant `airGapped` egress policies into the live `guard::net` runtime registry.
+pub fn sync_egress_policies_from_store(store: &Store, mode: DeploymentMode) -> Result<()> {
+    guard::net::set_default_egress_policy(guard::net::egress_policy_for(mode, false));
+    store.read(|db| {
+        let mut stmt = db.prepare_cached("SELECT id, config_json FROM tenants WHERE status='active'")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (tid, cfg_raw) = row?;
+            let cfg: TenantConfig = serde_json::from_str(&cfg_raw).unwrap_or_default();
+            let policy = guard::net::egress_policy_for(mode, cfg.air_gapped);
+            guard::net::set_tenant_egress_policy(&tid, policy.clone());
+            if tid == LOCAL_TENANT_ID || mode == DeploymentMode::OnPremSilo {
+                guard::net::set_default_egress_policy(policy);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Best-effort WORM audit event writer for HTTP guards, Vault routes, and security denials.
+pub fn record_audit_best_effort(store: &Store, input: AuditEventInput<'_>) {
+    if let Err(err) = store.write_silent(|db| {
+        record_audit_event(db, input)?;
+        Ok(())
+    }) {
+        tracing::warn!(error = %err, "Failed to record WORM audit event");
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrincipalTokenRecord {
+    pub id: String,
+    pub tenant_id: String,
+    pub actor: String,
+    pub label: String,
+    pub scopes: Vec<String>,
+    pub expires_at: i64,
+    pub revoked_at: i64,
+    pub created_by: String,
+    pub created_at: i64,
+    pub last_used_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedPrincipalToken {
+    pub record: PrincipalTokenRecord,
+    /// Returned ONCE at creation; stored only as a SHA-256 digest in `principal_tokens`.
+    pub token: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct VerifiedPrincipalToken {
+    pub token_id: String,
+    pub tenant_id: String,
+    pub actor: String,
+    pub role: TenantRole,
+}
+
+/// Mints a tenant- and actor-bound `merc_pat_...` bearer token for real multi-user SaaS/On-Prem authentication.
+pub fn create_principal_token(
+    store: &Store,
+    ctx: &TenantContext,
+    actor: &str,
+    label: &str,
+    expires_in_secs: Option<i64>,
+) -> Result<CreatedPrincipalToken> {
+    allow(ctx.role().can_manage_tenant())?;
+    let actor_addr = ActorAddress::parse(actor).map_err(|e| Error::new(422, e))?;
+    let clean_label = label.trim();
+    valid((1..=120).contains(&clean_label.len()), "Token label must be between 1 and 120 characters.")?;
+
+    let mut random_bytes = [0u8; 24];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut random_bytes)
+        .map_err(|_| Error::new(500, "CSPRNG unavailable."))?;
+    let secret_hex: String = random_bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let token_id = format!("tok_{}", uid());
+    let raw_token = format!("merc_pat_{token_id}_{secret_hex}");
+    let token_hash = sha256_hex(raw_token.as_bytes());
+    let ts = now();
+    let expires_at = expires_in_secs
+        .filter(|s| *s > 0)
+        .map(|s| ts.saturating_add(s.saturating_mul(1000)))
+        .unwrap_or(0);
+
+    let record = store.write(|db| {
+        let member_ok = exists(
+            db,
+            "SELECT 1 FROM tenant_memberships WHERE tenant_id=? AND address=? AND status='active'",
+            params![ctx.tenant_id().as_str(), actor_addr.as_str()],
+        )?;
+        require(member_ok, 422, "Actor must be an active member of this tenant before minting a token.")?;
+        workspaces::introduce(db, actor_addr.as_str())?;
+        db.execute(
+            "INSERT INTO principal_tokens(id, tenant_id, actor, label, token_hash, scopes_json, expires_at, revoked_at, created_by, created_at, last_used_at) \
+             VALUES(?, ?, ?, ?, ?, '[\"*\"]', ?, 0, ?, ?, 0)",
+            params![
+                token_id,
+                ctx.tenant_id().as_str(),
+                actor_addr.as_str(),
+                clean_label,
+                token_hash,
+                expires_at,
+                ctx.caller().as_str(),
+                ts,
+            ],
+        )?;
+        record_audit_event(
+            db,
+            AuditEventInput {
+                tenant_id: ctx.tenant_id().as_str(),
+                trace_id: ctx.trace_id(),
+                workspace_id: "",
+                caller_id: ctx.caller().as_str(),
+                subject_id: actor_addr.as_str(),
+                auth_method: "tenant_admin",
+                action: "token.create",
+                resource_kind: "principal_token",
+                resource_id: &token_id,
+                decision: "ALLOW",
+                detail: json!({ "label": clean_label, "expiresAt": expires_at }),
+            },
+        )?;
+        Ok(PrincipalTokenRecord {
+            id: token_id,
+            tenant_id: ctx.tenant_id().as_str().to_string(),
+            actor: actor_addr.as_str().to_string(),
+            label: clean_label.to_string(),
+            scopes: vec!["*".into()],
+            expires_at,
+            revoked_at: 0,
+            created_by: ctx.caller().as_str().to_string(),
+            created_at: ts,
+            last_used_at: 0,
+        })
+    })?;
+    Ok(CreatedPrincipalToken { record, token: raw_token })
+}
+
+pub fn list_principal_tokens(store: &Store, ctx: &TenantContext) -> Result<Vec<PrincipalTokenRecord>> {
+    allow(ctx.role().can_manage_tenant() || ctx.role().can_read_audit())?;
+    store.read(|db| {
+        let mut stmt = db.prepare_cached(
+            "SELECT id, tenant_id, actor, label, scopes_json, expires_at, revoked_at, created_by, created_at, last_used_at \
+             FROM principal_tokens WHERE tenant_id=? ORDER BY created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([ctx.tenant_id().as_str()], |r| {
+                let scopes_raw: String = r.get(4)?;
+                Ok(PrincipalTokenRecord {
+                    id: r.get(0)?,
+                    tenant_id: r.get(1)?,
+                    actor: r.get(2)?,
+                    label: r.get(3)?,
+                    scopes: serde_json::from_str(&scopes_raw).unwrap_or_default(),
+                    expires_at: r.get(5)?,
+                    revoked_at: r.get(6)?,
+                    created_by: r.get(7)?,
+                    created_at: r.get(8)?,
+                    last_used_at: r.get(9)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })
+}
+
+pub fn revoke_principal_token(store: &Store, ctx: &TenantContext, token_id: &str) -> Result<()> {
+    allow(ctx.role().can_manage_tenant())?;
+    let ts = now();
+    store.write(|db| {
+        let updated = db.execute(
+            "UPDATE principal_tokens SET revoked_at=? WHERE id=? AND tenant_id=? AND revoked_at=0",
+            params![ts, token_id, ctx.tenant_id().as_str()],
+        )?;
+        require(updated == 1, 404, "Token not found or already revoked.")?;
+        record_audit_event(
+            db,
+            AuditEventInput {
+                tenant_id: ctx.tenant_id().as_str(),
+                trace_id: ctx.trace_id(),
+                workspace_id: "",
+                caller_id: ctx.caller().as_str(),
+                subject_id: ctx.caller().as_str(),
+                auth_method: "tenant_admin",
+                action: "token.revoke",
+                resource_kind: "principal_token",
+                resource_id: token_id,
+                decision: "ALLOW",
+                detail: json!({}),
+            },
+        )?;
+        Ok(())
+    })
+}
+
+/// Verifies a `merc_pat_...` token fail-closed against `principal_tokens`, tenant status, and active membership.
+pub fn authenticate_principal_token(store: &Store, raw_token: &str) -> Result<Option<VerifiedPrincipalToken>> {
+    if !raw_token.starts_with("merc_pat_") {
+        return Ok(None);
+    }
+    let candidate_hash = sha256_hex(raw_token.as_bytes());
+    let ts = now();
+    store.write(|db| {
+        let row: Option<(String, String, String, String, i64, i64)> = db
+            .prepare_cached(
+                "SELECT id, tenant_id, actor, token_hash, expires_at, revoked_at \
+                 FROM principal_tokens WHERE token_hash=? AND revoked_at=0",
+            )?
+            .query_row([&candidate_hash], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            })
+            .optional()?;
+        let Some((token_id, tenant_id, actor, stored_hash, expires_at, revoked_at)) = row else {
+            return Ok(None);
+        };
+        if !guard::ct_eq(candidate_hash.as_bytes(), stored_hash.as_bytes()) {
+            return Ok(None);
+        }
+        if revoked_at > 0 || (expires_at > 0 && ts >= expires_at) {
+            return Ok(None);
+        }
+        let Some(tenant) = read_tenant(db, &tenant_id)? else {
+            return Ok(None);
+        };
+        if !tenant.status.allows_data_access() {
+            return Ok(None);
+        }
+        let membership: Option<(String, String)> = db
+            .prepare_cached("SELECT role, status FROM tenant_memberships WHERE tenant_id=? AND address=?")?
+            .query_row(params![tenant_id, actor], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((role_raw, mem_status)) = membership else {
+            return Ok(None);
+        };
+        if mem_status != "active" {
+            return Ok(None);
+        }
+        let role = TenantRole::parse(&role_raw).map_err(|e| Error::new(500, e))?;
+        let _ = db.execute("UPDATE principal_tokens SET last_used_at=? WHERE id=?", params![ts, token_id]);
+        Ok(Some(VerifiedPrincipalToken { token_id, tenant_id, actor, role }))
     })
 }
 
