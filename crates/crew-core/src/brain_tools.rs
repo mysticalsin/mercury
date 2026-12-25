@@ -69,6 +69,9 @@ pub fn known(name: &str) -> bool {
     shared_brain::TOOLS.contains(&name) || ADDING.contains(&name) || CHANGING.contains(&name)
 }
 
+/// The one sentence after a refusal to a tool with a key. It names the page that has the keys.
+pub const CHANGE_KEY: &str = "A person can change that in Mercury under Settings > Connected agents > Manage AI tools.";
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SavePage {
@@ -132,7 +135,7 @@ pub fn run(ctx: &Ctx, level: Level, program: &str, name: &str, arguments: Value)
         return shared_brain::run(ctx, &shared_brain::call(name, arguments)?);
     }
     let may = if CHANGING.contains(&name) { level >= Level::Change && ctx.admin } else { level >= Level::Add };
-    require(may, 403, "This key may not do this. A person can change that in Mercury under Settings > Connections.")?;
+    require(may, 403, &format!("This key may not do this. {CHANGE_KEY}"))?;
     match name {
         "save_page" => save_page(ctx, program, parse(arguments)?),
         "save_conversation" => {

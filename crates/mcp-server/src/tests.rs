@@ -530,3 +530,42 @@ fn what_adds_asks_for_room_also_in_a_list_and_what_only_reads_does_not() {
     // Too many values are refused before anything reads them all.
     assert!(!asks(Value::Array(vec![call("create_task"); 100_000])));
 }
+
+#[test]
+fn a_key_with_chosen_notes_sees_nothing_else_of_the_notes() {
+    let (_dir, vault) = vault();
+    let chosen = note(&vault, "Harbour plan", "The boat is red. See [[Margin figures]].");
+    let other = note(&vault, "Margin figures", "The boat costs 40. See [[Harbour plan]].");
+    vault.save_task(workspace_core::TaskEdit { title: Some("Sell the boat".into()), ..Default::default() }).unwrap();
+    let mut key = client(Access::Read);
+    key.only = vec![chosen.id.clone()];
+    let call = |method: &str, params: Value| handle(&vault, Some(&key), &json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })).body.unwrap();
+    let run = |name: &str, args: Value| call("tools/call", json!({ "name": name, "arguments": args }))["result"].clone();
+
+    let offered = call("tools/list", json!({}))["result"]["tools"].clone();
+    let names: Vec<&str> = offered.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["search_notes", "read_note", "ask_mind"]);
+    for name in ["search_notes", "ask_mind"] {
+        let found = run(name, json!({ "query": "boat" })).to_string();
+        assert!(found.contains("Harbour plan"), "{name}: {found}");
+        assert!(!found.contains(&other.id) && !found.contains("Sell the boat") && !found.contains("costs 40"), "{name}: {found}");
+    }
+    let read = run("read_note", json!({ "idOrTitle": chosen.id }))["structuredContent"].clone();
+    assert_eq!((&read["note"]["links"], &read["backlinks"]), (&json!([]), &json!([])), "{read}");
+    assert!(run("read_note", json!({ "idOrTitle": "Margin figures" }))["isError"].as_bool().unwrap());
+    let listed = call("resources/list", json!({}))["result"]["resources"].as_array().unwrap().len();
+    assert_eq!(listed, 1);
+    assert!(call("resources/read", json!({ "uri": format!("{NOTE_URI}{}", other.id) }))["error"].is_object());
+    for name in ["brain_overview", "list_tasks", "graph_explore"] {
+        let refused = run(name, json!({}));
+        assert!(refused["content"][0]["text"].as_str().unwrap().contains("chosen notes"), "{name}: {refused}");
+    }
+}
+
+/// The page a refusal names must be one the settings menu has.
+#[test]
+fn a_refused_tool_is_sent_to_the_page_that_has_the_keys() {
+    let (_dir, vault) = vault();
+    let refused = tool(&vault, Access::Read, "write_note", json!({ "title": "A", "body": "B" })).unwrap_err();
+    assert!(refused.ends_with("under Settings > Connected agents > Manage AI tools."), "{refused}");
+}

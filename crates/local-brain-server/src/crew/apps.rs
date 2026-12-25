@@ -30,6 +30,7 @@ pub fn routes() -> Router<CrewState> {
         .route("/api/connections/{id}/agents", post(set_agent))
         .route("/api/connections/{id}/default", post(make_default))
         .route("/api/connections/{id}/disconnect", post(disconnect))
+        .route("/api/connections/{id}/stop", post(stop))
 }
 
 /// The connections, once this window's session still stands.
@@ -123,6 +124,10 @@ struct Program {
 
 async fn add_program(State(state): State<CrewState>, Body(p): Body<Program>) -> Reply {
     done(hub(&state).await?.add_program(&state.actor, &p.name, &p.program, &p.args, &p.env).await)
+}
+
+async fn stop(State(state): State<CrewState>, Path(id): Path<String>) -> Reply {
+    done(hub(&state).await?.stop_program(&state.actor, &id).await)
 }
 
 async fn finish(State(state): State<CrewState>, Path(id): Path<String>) -> Reply {

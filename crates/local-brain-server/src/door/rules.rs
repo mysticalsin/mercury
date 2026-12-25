@@ -218,6 +218,7 @@ pub const RULES: &[Rule] = &[
     shown("/api/connections/{id}"),
     done("/api/connections/{id}/reconnect").fresh(),
     done("/api/connections/{id}/check"),
+    done("/api/connections/{id}/stop"),
     done("/api/connections/{id}/default"),
     done("/api/connections/{id}/tools"),
     done("/api/connections/{id}/agents"),

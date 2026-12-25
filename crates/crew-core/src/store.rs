@@ -57,6 +57,8 @@ pub struct Config {
     pub sites: Vec<String>,
     pub agent_origins: Vec<String>,
     pub tool_urls: Vec<String>,
+    /// Local tool addresses the person has chosen since Mercury started. They count at once.
+    pub added_tool_urls: RwLock<Vec<String>>,
     pub folders: BTreeMap<String, PathBuf>,
     pub save_folders: Vec<String>,
     /// The identity this process was started for.
@@ -133,6 +135,12 @@ pub(crate) fn is_vault(root: &std::path::Path, name: &str) -> bool {
 }
 
 impl Config {
+    /// Every local tool address that agents may use now.
+    pub fn tool_addresses(&self) -> Vec<String> {
+        let added = self.added_tool_urls.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.tool_urls.iter().chain(added.iter()).cloned().collect()
+    }
+
     /// The one person whose computer this is. `None` on a server.
     pub fn desk_person(&self) -> Option<&str> {
         match self.host {

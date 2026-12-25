@@ -72,7 +72,7 @@ function steps(made: Made, url: string): { how: string; text: string } {
 }
 
 const covers = (key: OutsideKey) =>
-  [key.notes && "My notes", key.brain && "Company Brain", key.rooms?.length && count(key.rooms.length, "room", "rooms")].filter(Boolean).join(" and ") || "Reaches nothing";
+  [key.notes && (key.only?.length ? `Only ${count(key.only.length, "chosen note", "chosen notes")}` : "My notes"), key.brain && "Company Brain", key.rooms?.length && count(key.rooms.length, "room", "rooms")].filter(Boolean).join(" and ") || "Reaches nothing";
 
 /** "3 searches, 1 note" for the last seven days. Kinds and counts only. */
 function lately(key: OutsideKey): string {
@@ -87,6 +87,22 @@ function lately(key: OutsideKey): string {
   return Object.entries(sum).map(([kind, n]) => count(n, one(kind), kind)).join(", ");
 }
 
+const ended = (key: OutsideKey) => !!key.ends && new Date(key.ends).getTime() <= Date.now();
+const until = (key: OutsideKey) =>
+  key.ends ? `${ended(key) ? "Ended" : "Ends"} ${new Date(key.ends).toLocaleString()}` : "No end";
+
+/** How long a new end lies ahead, in hours. */
+const LASTS = { hour: 1, day: 24, week: 168 } as const;
+
+/** The end to send. "" is never, and nothing means the end stays as it is. */
+function endOf(d: Draft): string | undefined {
+  if (d.lasts === "keep") return undefined;
+  if (d.lasts === "") return "";
+  // A chosen day lasts to its end.
+  if (d.lasts === "date") return new Date(`${d.date}T23:59:59`).toISOString();
+  return new Date(Date.now() + LASTS[d.lasts] * 3_600_000).toISOString();
+}
+
 const lastUsed = (key: OutsideKey) => (key.lastUsed ? `Last used ${new Date(key.lastUsed).toLocaleString()}` : "Never used");
 
 interface Draft {
@@ -97,9 +113,45 @@ interface Draft {
   notes: boolean;
   brain: string;
   rooms: string[];
+  /** The chosen notes, or null for all of them. */
+  only: string[] | null;
+  lasts: keyof typeof LASTS | "date" | "" | "keep";
+  date: string;
+  ends?: string | null;
 }
 
-const NEW: Draft = { program: "claude-code", name: "", access: "read", notes: true, brain: "", rooms: [] };
+const NEW: Draft = { program: "claude-code", name: "", access: "read", notes: true, brain: "", rooms: [], only: null, lasts: "", date: "" };
+
+/** The notes to pick from. Locked notes are never offered. */
+function ChooseNotes({ chosen, choose }: { chosen: string[]; choose: (ids: string[]) => void }) {
+  const [notes, setNotes] = useState<{ id: string; title: string; folder: string }[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [find, setFind] = useState("");
+  useEffect(() => {
+    client.overview().then(
+      (all) => setNotes(all.notes.filter((note) => !note.locked)),
+      () => setFailed(true),
+    );
+  }, []);
+  if (failed) return <p role="alert" style={{ margin: 0, fontSize: 12 }}>Your notes could not be listed. Close this window and try again.</p>;
+  if (!notes) return <p role="status" style={{ margin: 0, fontSize: 12 }}>Listing your notes</p>;
+  const words = find.trim().toLowerCase();
+  const shown = notes.filter((note) => `${note.folder} ${note.title}`.toLowerCase().includes(words));
+  return (
+    <fieldset style={{ border: 0, margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 4 }}>
+      <legend className="field-label">{count(chosen.length, "note", "notes")} chosen. The tool sees nothing else.</legend>
+      <input className="input" aria-label="Find a note" placeholder="Find a note" value={find} onChange={(e) => setFind(e.target.value)} />
+      <div style={{ maxHeight: 180, overflowY: "auto", display: "flex", flexDirection: "column", gap: 4 }}>
+        {shown.map((note) => (
+          <label className="check" key={note.id}>
+            <input type="checkbox" checked={chosen.includes(note.id)} onChange={(e) => choose(e.target.checked ? [...chosen, note.id] : chosen.filter((id) => id !== note.id))} />
+            {note.title}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
 
 interface OutsideToolsProps {
   say: (msg: string) => void;
@@ -144,12 +196,15 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
 
   const save = (d: Draft) =>
     attempt(async () => {
-      const rights = { access: d.access, notes: d.notes, brain: d.brain, rooms: d.rooms };
+      const rights = d.only
+        ? { access: "read", notes: true, brain: "", rooms: [] as string[] }
+        : { access: d.access, notes: d.notes, brain: d.brain, rooms: d.rooms };
+      const ends = endOf(d);
       if (d.id) {
-        await client.changeOutsideKey(d.id, rights);
+        await client.changeOutsideKey(d.id, { ...rights, only: d.only ?? [], ...(ends === undefined ? {} : { ends }) });
       } else {
         const name = d.name.trim() || PROGRAMS[d.program];
-        const added = await client.addOutsideKey({ name, program: d.program, ...rights });
+        const added = await client.addOutsideKey({ name, program: d.program, ...rights, ...(d.only ? { only: d.only } : {}), ...(ends ? { ends } : {}) });
         setMade({ program: d.program, name, token: added.token, stdio: added.stdio });
       }
       setDraft(null);
@@ -212,26 +267,28 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
       {keys && keys.clients.length > 0 ? (
         <ul className="item-list">
           {keys.clients.map((key) => (
-            <li key={key.id} className="item-row">
-              <div>
-                <strong style={{ fontSize: 13 }}>{key.name}</strong> <span className="chip">{ACCESS[key.access]}</span>
+            <li key={key.id} className="item-row" style={{ flexWrap: "wrap" }}>
+              <div style={{ flex: "1 1 240px", minWidth: 0, overflowWrap: "anywhere" }}>
+                <strong style={{ fontSize: 13 }}>{key.name}</strong> <span className="chip">
+                  {ended(key) ? "Ended" : key.access === "full" && addingOnly ? "Can add (changes are switched off above)" : ACCESS[key.access]}
+                </span>
                 <div style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
                   {covers(key)}
                   {key.brain && workspaceName(key.brain.workspace) ? ` (${workspaceName(key.brain.workspace)})` : ""}
                   {key.brain && key.kind === "claude-desktop" ? ", read only" : ""} ·{" "}
-                  {lastUsed(key)}
+                  {lastUsed(key)} · {until(key)}
                 </div>
                 <div style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
                   {lately(key) ? `Read in the last 7 days: ${lately(key)}` : "Read nothing in the last 7 days"}
                 </div>
               </div>
-              <div style={{ display: "flex", gap: 6 }}>
+              <div style={{ display: "flex", gap: 6, marginLeft: "auto" }}>
                 <button
                   type="button"
                   className="btn ghost sm"
                   aria-label={`Change ${key.name}`}
                   onClick={() =>
-                    setDraft({ id: key.id, program: key.kind as Program, name: key.name, access: key.access, notes: key.notes, brain: key.brain?.workspace ?? "", rooms: key.rooms?.map((r) => r.room) ?? [] })
+                    setDraft({ id: key.id, program: key.kind as Program, name: key.name, access: key.access, notes: key.notes, brain: key.brain?.workspace ?? "", rooms: key.rooms?.map((r) => r.room) ?? [], only: key.only?.length ? key.only : null, lasts: key.ends ? "keep" : "", date: "", ends: key.ends })
                   }
                 >
                   Change
@@ -286,12 +343,22 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
               </>
             )}
             <label className="check">
-              <input type="checkbox" checked={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.target.checked })} />
+              <input type="checkbox" checked={draft.notes} disabled={!!draft.only} onChange={(e) => setDraft({ ...draft, notes: e.target.checked })} />
               My notes (never the locked ones)
             </label>
+            {draft.notes || draft.only ? (
+              <label className="field">
+                <span className="field-label">Which notes</span>
+                <select className="select" value={draft.only ? "some" : "all"} onChange={(e) => setDraft({ ...draft, only: e.target.value === "some" ? [] : null, notes: true })}>
+                  <option value="all">All my notes, with tasks and meetings</option>
+                  <option value="some">Only the notes I choose</option>
+                </select>
+              </label>
+            ) : null}
+            {draft.only ? <ChooseNotes chosen={draft.only} choose={(only) => setDraft({ ...draft, only })} /> : null}
             <label className="field">
               <span className="field-label">Company Brain</span>
-              <select className="select" value={draft.brain} onChange={(e) => setDraft({ ...draft, brain: e.target.value })}>
+              <select className="select" value={draft.only ? "" : draft.brain} disabled={!!draft.only} onChange={(e) => setDraft({ ...draft, brain: e.target.value })}>
                 <option value="">Not covered</option>
                 {keys.workspaces.map((w) => (
                   <option key={w.id} value={w.id}>
@@ -300,7 +367,7 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
                 ))}
               </select>
             </label>
-            {keys.rooms?.length ? (
+            {keys.rooms?.length && !draft.only ? (
               <fieldset style={{ border: 0, margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 4 }}>
                 <legend className="field-label">Rooms it takes part in</legend>
                 {keys.rooms.map((room) => (
@@ -315,7 +382,7 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
                 ))}
               </fieldset>
             ) : null}
-            {draft.rooms.length ? (
+            {draft.rooms.length && !draft.only ? (
               <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
                 In a room the tool reads what is written from now on.{" "}
                 {draft.access === "read" || draft.program === "claude-desktop" ? "It cannot write there." : "It writes there under its own name."}
@@ -323,7 +390,7 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
             ) : null}
             <label className="field">
               <span className="field-label">Access</span>
-              <select className="select" value={draft.access} onChange={(e) => setDraft({ ...draft, access: e.target.value as Access })}>
+              <select className="select" value={draft.only ? "read" : draft.access} disabled={!!draft.only} onChange={(e) => setDraft({ ...draft, access: e.target.value as Access })}>
                 {Object.entries(ACCESS).map(([value, label]) => (
                   <option key={value} value={value}>
                     {label}
@@ -331,12 +398,29 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
                 ))}
               </select>
             </label>
-            {draft.access === "full" && addingOnly ? (
+            <label className="field">
+              <span className="field-label">Access ends</span>
+              <select className="select" value={draft.lasts} onChange={(e) => setDraft({ ...draft, lasts: e.target.value as Draft["lasts"] })}>
+                {draft.ends ? <option value="keep">{`As it is: ${new Date(draft.ends).toLocaleString()}`}</option> : null}
+                <option value="">Never</option>
+                <option value="hour">In one hour</option>
+                <option value="day">In one day</option>
+                <option value="week">In one week</option>
+                <option value="date">On a date</option>
+              </select>
+            </label>
+            {draft.lasts === "date" ? (
+              <label className="field">
+                <span className="field-label">Last day</span>
+                <input className="input" type="date" required value={draft.date} onChange={(e) => setDraft({ ...draft, date: e.target.value })} />
+              </label>
+            ) : null}
+            {draft.access === "full" && !draft.only && addingOnly ? (
               <p role="status" style={{ margin: 0, fontSize: 12 }}>
                 The switch above allows adding only, so this tool cannot change anything until you turn it off.
               </p>
             ) : null}
-            {draft.brain ? (
+            {draft.brain && !draft.only ? (
               <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
                 The tool reads what the whole workspace shares, never anyone's private items.{" "}
                 {draft.program === "claude-desktop"
@@ -348,7 +432,7 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
               <button type="button" className="btn ghost sm" onClick={() => setDraft(null)}>
                 Cancel
               </button>
-              <button type="submit" className="btn primary sm" disabled={busy || (!draft.notes && !draft.brain && !draft.rooms.length)}>
+              <button type="submit" className="btn primary sm" disabled={busy || (draft.only ? !draft.only.length : !draft.notes && !draft.brain && !draft.rooms.length) || (draft.lasts === "date" && !draft.date)}>
                 {draft.id ? "Save" : "Make the key"}
               </button>
             </div>

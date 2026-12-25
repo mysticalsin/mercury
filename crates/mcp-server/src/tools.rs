@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use crew_core::brain_tools::CHANGE_KEY;
 use crew_core::retrieval::{self, Source, Weights};
 use orbs_runtime::{RunOrbRequest, run_event, run_orb};
 use serde_json::{Map, Value, json};
@@ -125,6 +126,18 @@ const TOOLS: &[Tool] = &[
     },
 ];
 
+/// What a key that was given chosen notes can call: nothing that counts or names anything else.
+const CHOSEN: [&str; 3] = ["search_notes", "ask_mind", "read_note"];
+
+/// The tools this key may use.
+pub fn offered(client: &Client) -> Vec<Value> {
+    let mut all = definitions(client.access);
+    if !client.only.is_empty() {
+        all.retain(|tool| CHOSEN.iter().any(|name| tool["name"] == *name));
+    }
+    all
+}
+
 /// The tools a client with this access may use, always in the same order.
 pub fn definitions(access: Access) -> Vec<Value> {
     let schema = |tool: &Tool| {
@@ -176,7 +189,7 @@ pub fn call(vault: &WorkspaceVault, client: &Client, name: &str, args: &Value, k
 
 fn denied(client: &Client) -> String {
     format!(
-        "{} may not do this. It can {}. A person can change that in Mercury under Settings > Connections.",
+        "{} may not do this. It can {}. {CHANGE_KEY}",
         client.name,
         if client.access == Access::Read { "only read" } else { "read and add, but not change what exists" }
     )
@@ -198,6 +211,9 @@ const MOST_TEXTS: usize = 100;
 fn checked(tool: &Tool, client: &Client, args: &Value) -> Result<(), String> {
     if tool.access > client.access {
         return Err(denied(client));
+    }
+    if !client.only.is_empty() && !CHOSEN.contains(&tool.name) {
+        return Err(format!("{} was given chosen notes and can only search and read those. {CHANGE_KEY}", client.name));
     }
     let empty = Map::new();
     let given = if args.is_null() { &empty } else { args.as_object().ok_or("The arguments must be an object.")? };
@@ -274,7 +290,12 @@ fn run(vault: &WorkspaceVault, client: &Client, name: &str, args: &Value, known:
             let notes = vault.load_notes();
             let note = notes.iter().find(|n| known(n)).or_else(|| notes.iter().find(|n| n.answers_to(&key))).ok_or("There is no note with this id or title that can be read.")?;
             let around = vault.note_mentions(&note.id);
-            json!({ "note": note_view(note), "backlinks": around.as_ref().map(|a| &a.backlinks), "unlinkedMentions": around.as_ref().map(|a| &a.unlinked) })
+            let mut view = note_view(note);
+            if !client.only.is_empty() {
+                // Only links that lead to another of its notes.
+                view["links"] = json!(note.outgoing_links.iter().filter(|link| notes.iter().any(|n| n.answers_to(link))).collect::<Vec<_>>());
+            }
+            json!({ "note": view, "backlinks": around.as_ref().map(|a| &a.backlinks), "unlinkedMentions": around.as_ref().map(|a| &a.unlinked) })
         }
         "write_note" => {
             let (id, version) = (text("id").filter(|i| !i.is_empty()), text("version").filter(|v| !v.is_empty()));

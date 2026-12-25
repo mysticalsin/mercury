@@ -58,16 +58,35 @@ pub struct Rights {
     pub notes: bool,
     pub brain: Option<Reach>,
     pub rooms: Vec<Seat>,
+    /// The only notes it sees. Empty: every note it may see.
+    pub only: Vec<String>,
+    /// When the key stops working, as RFC 3339. `None`: never.
+    pub ends: Option<String>,
 }
+
+/// The most notes a key can be limited to.
+pub const MAX_CHOSEN: usize = 200;
 
 impl Rights {
     /// My notes alone.
     pub fn notes(access: Access) -> Self {
-        Self { access, notes: true, brain: None, rooms: Vec::new() }
+        Self { access, notes: true, brain: None, rooms: Vec::new(), only: Vec::new(), ends: None }
     }
 
     fn checked(&self) -> Result<(), String> {
-        if self.notes || self.brain.is_some() || !self.rooms.is_empty() { Ok(()) } else { Err("Choose what the tool may reach: My notes, the Company Brain or a room.".into()) }
+        if !(self.notes || self.brain.is_some() || !self.rooms.is_empty()) {
+            return Err("Choose what the tool may reach: My notes, the Company Brain or a room.".into());
+        }
+        if !(self.only.is_empty() || self.notes && self.brain.is_none() && self.rooms.is_empty() && self.access == Access::Read) {
+            return Err("A tool that gets chosen notes can only read those notes. Set Access to Read only and leave out the Company Brain and rooms.".into());
+        }
+        if self.only.len() > MAX_CHOSEN {
+            return Err(format!("Choose at most {MAX_CHOSEN} notes."));
+        }
+        if self.ends.as_deref().is_some_and(|ends| DateTime::parse_from_rfc3339(ends).is_err()) {
+            return Err("The end of the access is not a date. Choose it again.".into());
+        }
+        Ok(())
     }
 }
 
@@ -91,6 +110,10 @@ pub struct Client {
     pub brain: Option<Reach>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rooms: Vec<Seat>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<String>,
     /// What it read lately: by day, then by kind, a count. Never any text.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reads: BTreeMap<String, BTreeMap<String, u32>>,
@@ -144,8 +167,8 @@ pub fn issue_with(vault: &WorkspaceVault, kind: &str, name: &str, rights: Rights
     rights.checked()?;
     let token = format!("mcy_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let id = format!("client_{}", &Uuid::new_v4().simple().to_string()[..12]);
-    let Rights { access, notes, brain, rooms } = rights;
-    let client = Client { id, kind: kind.into(), name: name.into(), access, notes, brain, rooms, reads: BTreeMap::new(), created: now(), last_used: None, token_hash: sha256_hex(token.as_bytes()) };
+    let Rights { access, notes, brain, rooms, only, ends } = rights;
+    let client = Client { id, kind: kind.into(), name: name.into(), access, notes, brain, rooms, only, ends, reads: BTreeMap::new(), created: now(), last_used: None, token_hash: sha256_hex(token.as_bytes()) };
     let stored = client.clone();
     change(vault, |all| {
         room(all, replaces)?;
@@ -223,13 +246,16 @@ fn altered(vault: &WorkspaceVault, id: &str, work: impl FnOnce(&mut Client)) -> 
 }
 
 pub fn set_access(vault: &WorkspaceVault, id: &str, access: Access) -> Result<Client, String> {
-    altered(vault, id, |client| client.access = access)
+    altered(vault, id, |client| client.access = if client.only.is_empty() { access } else { Access::Read })
 }
 
 /// Changes what a key covers and may do. It counts from the key's next request.
 pub fn set_rights(vault: &WorkspaceVault, id: &str, rights: Rights) -> Result<Client, String> {
     rights.checked()?;
-    altered(vault, id, |client| (client.access, client.notes, client.brain, client.rooms) = (rights.access, rights.notes, rights.brain, rights.rooms))
+    altered(vault, id, |client| {
+        let Rights { access, notes, brain, rooms, only, ends } = rights;
+        (client.access, client.notes, client.brain, client.rooms, client.only, client.ends) = (access, notes, brain, rooms, only, ends);
+    })
 }
 
 /// Counts one read of one kind, and forgets days that are no longer shown.
@@ -263,6 +289,10 @@ pub fn find(vault: &WorkspaceVault, token: &str) -> Option<Client> {
 /// Lets a client in with the rights it has right now, and notes that it was here.
 pub fn check(vault: &WorkspaceVault, token: &str) -> Option<Client> {
     let mut client = find(vault, token)?;
+    // An end that cannot be read counts as passed.
+    if client.ends.as_deref().is_some_and(|ends| DateTime::parse_from_rfc3339(ends).map_or(true, |at| at.to_utc() <= Utc::now())) {
+        return None;
+    }
     let recent = client.last_used.as_deref().and_then(|t| DateTime::parse_from_rfc3339(t).ok()).is_some_and(|t| Utc::now() - t.to_utc() < Duration::minutes(1));
     if !recent {
         let _ = change(vault, |all| {
@@ -318,7 +348,20 @@ mod tests {
         let ids: Vec<String> = (0..MAX_KEYS).map(|n| issue(&vault, "other", &format!("Tool {n}"), Access::Read).unwrap().0.id).collect();
         assert!(issue(&vault, "other", "One more", Access::Read).unwrap_err().contains("10 tools"));
         issue_with(&vault, "cursor", "Again", Rights::notes(Access::Read), Some(&ids[0])).expect("a program set up again keeps its place");
-        assert!(issue_with(&vault, "other", "Nothing", Rights { access: Access::Read, notes: false, brain: None, rooms: Vec::new() }, None).unwrap_err().contains("Choose what"));
+        assert!(issue_with(&vault, "other", "Nothing", Rights { notes: false, ..Rights::notes(Access::Read) }, None).unwrap_err().contains("Choose what"));
+    }
+
+    #[test]
+    fn a_key_with_an_end_is_refused_once_it_has_passed() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
+        let at = |minutes| Some((Utc::now() + Duration::minutes(minutes)).to_rfc3339_opts(SecondsFormat::Secs, true));
+        let (key, token) = issue_with(&vault, "other", "Guest", Rights { ends: at(15), ..Rights::notes(Access::Read) }, None).unwrap();
+        assert!(check(&vault, &token).is_some() && list(&vault).unwrap()[0].ends.is_some());
+        set_rights(&vault, &key.id, Rights { ends: at(-1), ..Rights::notes(Access::Read) }).unwrap();
+        assert!(check(&vault, &token).is_none());
+        let chosen = Rights { only: vec!["a".into()], ..Rights::notes(Access::Full) };
+        assert!(issue_with(&vault, "other", "Writer", chosen, None).unwrap_err().contains("Read only"));
     }
 
     #[test]

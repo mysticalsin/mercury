@@ -82,7 +82,7 @@
           "writes": ["POST /me/messages"],
           "get": "https://learn.microsoft.com/en-us/graph/auth-register-app-v2",
           "docs": "https://learn.microsoft.com/en-us/graph/auth-v2-user",
-          "note": "Register an app in Microsoft Entra, add the platform Mobile and desktop applications, and enter the redirect address http://localhost/callback."
+          "note": "Register an app in Microsoft Entra, add the platform Mobile and desktop applications, and enter the redirect address http://localhost:47219/callback."
         }
       ]
     },

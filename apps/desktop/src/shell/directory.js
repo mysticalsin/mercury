@@ -263,9 +263,12 @@ function connectionPage(data,focus=''){
     ${c.accounts>1?(c.isDefault?`<p class="dialog-hint">Agents use this account unless you name another.</p>`:
       `<p class="dialog-hint">Another account is the default. ${button('Use this one by default','conn-default','','link')}</p>`):''}
     <div class="flex wrap">${c.blocked?'':button(icon('RefreshCw',14)+(c.status==='connected'?' Check':' Retry'),'conn-check','','quiet')}
-      ${c.blocked||c.kind==='program'?'':button(again,'conn-again','',c.status==='needs_sign_in'?'primary':'quiet')}</div>
+      ${c.blocked||c.kind==='program'?'':button(again,'conn-again','',c.status==='needs_sign_in'?'primary':'quiet')}
+      ${c.kind==='program'&&c.running?button('Stop','conn-stop','','quiet'):''}</div>
+    ${c.kind==='program'&&!c.running?'<p class="dialog-hint">The program is not running. It starts when you press Check, or when you say yes to a call of an agent.</p>':''}
     <h3>How far each agent may go</h3>
     <p class="dialog-hint">Only in your own private chats and schedules. Changes follow the agent’s permission. Deleting and paying always ask.</p>
+    ${c.kind==='app'?'':'<p class="dialog-hint">Read gives only the tools this server marks as read only. That mark is its own word, so the first use of each asks you.</p>'}
     ${people||'<small>You have no agents in this workspace.</small>'}
     <h3>Tools</h3>
     ${list||'<small>No tools to show.</small>'}
@@ -317,6 +320,7 @@ document.addEventListener('change',event=>{
 })
 on('conn-default',(_,el)=>change(el,'default',{}))
 on('conn-check',(_,el)=>change(el,'check',{}))
+on('conn-stop',(_,el)=>change(el,'stop',{}))
 function again(c){
   if(!c.fields?.length)return api(`connections/${c.id}/reconnect`,{values:{}}).then(data=>began(data,c.name))
   dialog('Sign in to '+c.name+' again',c.fields.map(f=>input(f,true)).join('')+footer('Connect'),{submit:async data=>{

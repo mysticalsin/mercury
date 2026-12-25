@@ -509,6 +509,8 @@ pub fn compute_brain_health(notes: &[NoteItem], tasks: &[TaskItem], orbs: &[OrbI
     let status = match score {
         None => "empty",
         Some(70..) => "healthy",
+        // A few notes without links are no alarm.
+        Some(_) if readable.len() < 20 => "attention",
         Some(40..) => "attention",
         Some(_) => "critical",
     };

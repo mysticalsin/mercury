@@ -267,7 +267,7 @@ fn serve_refuses_a_vault_that_would_hold_the_workspace_file() {
     let run = command(home.path(), &["--vault", ".", "serve", "--port", "0"]).stderr(Stdio::piped()).output().unwrap();
     assert!(!run.status.success() && run.stdout.is_empty());
     let message = String::from_utf8_lossy(&run.stderr).to_string();
-    assert!(message.contains("Error: \"Choose a vault outside the application support folder.\""), "{message}");
+    assert!(message.starts_with("Choose a vault outside the application support folder."), "{message}");
 }
 
 #[test]
@@ -279,7 +279,9 @@ fn a_test_copy_never_falls_back_to_the_everyday_notes() {
         command.env_remove("MERCURY_VAULT").env_remove("RAIN_LOCAL_BRAIN_VAULT").stderr(Stdio::piped());
         let ran = command.output().unwrap();
         let said = String::from_utf8_lossy(&ran.stderr);
-        assert!(!ran.status.success() && said.contains("test copy"), "{args:?}: {said}");
+        // A check refuses a folder that is not there before it would open it.
+        let why = if args == ["doctor"] { "There is no vault at" } else { "test copy" };
+        assert!(!ran.status.success() && said.contains(why), "{args:?}: {said}");
         assert!(!home.path().join("Mercury").exists(), "{args:?}");
     }
 }

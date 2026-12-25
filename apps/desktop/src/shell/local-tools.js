@@ -6,8 +6,8 @@ import {icon} from './icons.js'
 import {$,on,h,fire,button,dialog,dismiss,field,select,row,disabled,confirmAction,footer,rev,date,clock,toast} from './ui.js'
 import {block,setting,open} from './settings-ui.js'
 
-const enabledNote='Only addresses chosen under Settings, Devices can be connected. Never enter secrets or sign-in links.'
-const offNote='Add the address under Settings, Devices first, then quit and reopen Mercury.'
+const enabledNote='Mercury asks before it lets your agents use a new address. Never enter secrets or sign-in links.'
+const offNote='This address is no longer among your local tool addresses. Add it under Settings, Devices.'
 const limited='Only tools on this computer that need no sign-in and only read are supported.'
 const title=server=>!server.available?'Access off':server.failure?'Error':'Connected'
 const live=server=>server?.available&&!server.failure
@@ -20,7 +20,6 @@ export function localTools(){
     'extra tools your agents can use')
 }
 on('tool-connect',()=>{
-  const can=s.session.capabilities.localTools
   const wid=s.ws.id
   const form=dialog('Connect a custom MCP',`<p class="dialog-hint">${h(limited)}</p>
     ${field('name','Name','','required maxlength="80" autocomplete="off" autofocus')}
@@ -28,17 +27,34 @@ on('tool-connect',()=>{
     ${select('auth','Authentication',['No sign-in','Sign in (OAuth)','API key header'],'No sign-in')}
     <p class="auth-note" role="status"></p>
     ${footer('Connect','Cancel','disabled')}`,{submit:async({url,name,auth},box)=>{
-      if(!can||auth!=='No sign-in'||s.ws.id!==wid)return false
-      const data=await api(path()+'/local-tools',{url,name})
-      if(wid!==s.ws?.id)return
-      await refresh(true)
-      if(box.isConnected && wid===s.ws?.id)show(data.id)
+      if(auth!=='No sign-in'||s.ws.id!==wid)return false
+      const connect=async()=>{
+        const data=await api(path()+'/local-tools',{url,name})
+        if(wid!==s.ws?.id)return
+        await refresh(true)
+        if(wid===s.ws?.id)show(data.id)
+      }
+      // A server has no such list, and then its own answer says why it will not connect.
+      const chosen=await api('computer').catch(()=>null)
+      if(!box.isConnected)return false
+      if(chosen&&!chosen.toolUrls.includes(url)){
+        confirmAction('Let your agents use this tool?',
+          url+' is added to your local tool addresses under Settings, Devices. Only tools that read are offered, and each use asks you.',
+          'Add and connect',async()=>{
+            await api('computer',{folders:chosen.folders,saveFolders:chosen.saveFolders,toolUrls:[...chosen.toolUrls,url]})
+            await connect()
+            return false
+          })
+        return false
+      }
+      await connect()
+      return false
     }})
   function check(){
     const e=form.elements, auth=e.auth.value==='No sign-in'
-    $('.auth-note',form).textContent=auth?(can?enabledNote:offNote):
+    $('.auth-note',form).textContent=auth?enabledNote:
       'Sign-in is not supported here. Do not paste keys into the address.'
-    $('[type=submit]',form).disabled=!auth||!can||!e.name.value.trim()||!e.url.value.trim()
+    $('[type=submit]',form).disabled=!auth||!e.name.value.trim()||!e.url.value.trim()
   }
   form.oninput=check
   check()

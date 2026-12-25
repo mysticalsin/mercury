@@ -69,7 +69,14 @@ fn described(rights: &Rights) -> String {
     };
     let covers = [(rights.notes, "My notes"), (rights.brain.is_some(), "Company Brain"), (!rooms.is_empty(), rooms.as_str())];
     let covers: Vec<&str> = covers.iter().filter(|c| c.0).map(|c| c.1).collect();
-    format!("{access}: {}", covers.join(" and "))
+    let mut said = format!("{access}: {}", covers.join(" and "));
+    if !rights.only.is_empty() {
+        said += &format!(", only {} chosen", rights.only.len());
+    }
+    if let Some(ends) = &rights.ends {
+        said += &format!(", until {ends}");
+    }
+    said
 }
 
 async fn install(State(app): App, Json(which): Json<Named>) -> Answer {
@@ -197,6 +204,23 @@ struct New {
     /// The program the steps are for.
     #[serde(default)]
     program: String,
+    /// The only notes it may see, or none for all.
+    #[serde(default)]
+    only: Vec<String>,
+    /// When it ends, or empty for never.
+    #[serde(default)]
+    ends: String,
+}
+
+/// An end that is chosen now lies ahead.
+fn ahead(ends: &str) -> Result<Option<String>, Fault> {
+    if ends.is_empty() {
+        return Ok(None);
+    }
+    if chrono::DateTime::parse_from_rfc3339(ends).is_ok_and(|at| at <= chrono::Utc::now()) {
+        return Err(Fault::new(StatusCode::BAD_REQUEST, "That time has passed. Choose a later one."));
+    }
+    Ok(Some(ends.into()))
 }
 
 /// The programs the window can show the steps for.
@@ -208,7 +232,7 @@ async fn create(State(app): App, Json(new): Json<New>) -> Reply {
     let made = app
         .work(move |v| {
             let brain = reach(company.get(), &new.brain)?;
-            let rights = Rights { access: new.access, notes: new.notes, brain, rooms: seats(company.get(), &new.rooms, &[])? };
+            let rights = Rights { access: new.access, notes: new.notes, brain, rooms: seats(company.get(), &new.rooms, &[])?, only: new.only, ends: ahead(&new.ends)? };
             // Any other word is kept as "other": it goes into the person's list of keys.
             let program = PROGRAMS.iter().find(|known| **known == new.program).copied().unwrap_or("other");
             clients::may_issue(v, &new.name, &rights)?;
@@ -231,6 +255,8 @@ struct Change {
     notes: Option<bool>,
     brain: Option<String>,
     rooms: Option<Vec<String>>,
+    only: Option<Vec<String>>,
+    ends: Option<String>,
 }
 
 fn known(vault: &WorkspaceVault, id: &str) -> Result<Client, Fault> {
@@ -249,7 +275,11 @@ async fn change(State(app): App, Path(id): Path<String>, Json(to): Json<Change>)
             Some(ids) => seats(company.get(), ids, &now.rooms)?,
             None => now.rooms,
         };
-        let rights = Rights { access: to.access.unwrap_or(now.access), notes: to.notes.unwrap_or(now.notes), brain, rooms };
+        let ends = match &to.ends {
+            Some(ends) => ahead(ends)?,
+            None => now.ends,
+        };
+        let rights = Rights { access: to.access.unwrap_or(now.access), notes: to.notes.unwrap_or(now.notes), brain, rooms, only: to.only.unwrap_or(now.only), ends };
         clients::may_set(&rights)?;
         recorded(v, "setting", &now.name, &format!("key changed. {}", described(&rights)))?;
         Ok(Json(json!({ "ok": true, "client": clients::set_rights(v, &id, rights)? })))

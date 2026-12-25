@@ -864,6 +864,20 @@ it("reads the clock and the start of a new day in the chosen time zone", async (
   useZone("Automatic");
 });
 
+it("saves a new local tool address from the form after a question, and connects", async () => {
+  await go("settings/connections");
+  press("Connect", row("Connect a custom MCP"));
+  await shown();
+  fireEvent.input(inDialog().getByLabelText("Name"), { target: { value: "Books" } });
+  fireEvent.input(inDialog().getByLabelText("Server URL"), { target: { value: "http://127.0.0.1:8765/mcp" } });
+  await submit();
+  await waitFor(() => expect(modal()).toHaveTextContent("Let your agents use this tool?"));
+  expect(posted("computer")).toEqual([]);
+  await submit();
+  await waitFor(() => expect(posted("w/studio/local-tools")).toEqual([{ url: "http://127.0.0.1:8765/mcp", name: "Books" }]));
+  expect(posted("computer")).toEqual([{ folders: {}, saveFolders: [], toolUrls: ["http://127.0.0.1:8765/mcp"] }]);
+});
+
 it("adds a server of the person's own by name and address, and lists a connection's tools", async () => {
   await go("settings/connections");
   expect(main()).toHaveTextContent("A tool running on this computer can read the arguments you approve");
@@ -871,7 +885,7 @@ it("adds a server of the person's own by name and address, and lists a connectio
   await shown();
   expect(inDialog().getByLabelText("Name")).toBeInTheDocument();
   expect(inDialog().getByLabelText("Server URL")).toBeInTheDocument();
-  expect(modal()).toHaveTextContent("Add the address under Settings, Devices first");
+  expect(modal()).toHaveTextContent("Mercury asks before it lets your agents use a new address.");
   press("Cancel", modal());
   await waitFor(() => expect(modal().open).toBe(false));
   await waitFor(() => expect(row("Add your own MCP server")).toBeInTheDocument());
