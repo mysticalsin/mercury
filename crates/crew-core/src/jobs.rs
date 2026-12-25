@@ -296,6 +296,17 @@ fn participants(ctx: &Ctx, thread: &Entry, send: &Send) -> Result<(Option<Entry>
         // A guest of the room is not an agent here: the lead's run carries the message to it.
         let guest = named.is_empty() && room.as_ref().is_some_and(|r| guest_of(r, &send.prompt).is_some());
         if !guest {
+            if named.is_empty() {
+                let gone = ctx.all("agent")?.into_iter().find(|a| {
+                    a.has("archived")
+                        && room.as_ref().is_none_or(|r| r.contains("agents", &a.id))
+                        && addressed(&send.prompt, a)
+                });
+                if let Some(gone) = gone {
+                    let why = format!("{} is archived. Restore it in Marketplace, then send again.", gone.text("name"));
+                    valid(false, &why)?;
+                }
+            }
             valid(named.len() == 1, "Choose a unique recipient with Delegate.")?;
             target = named.remove(0).id;
         }

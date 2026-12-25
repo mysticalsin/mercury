@@ -1,7 +1,8 @@
 //! The board of a room: to do, working, checking, came back, done. One card, one owner.
 //!
-//! A card is done only with proof that fits the work, and after somebody other than its owner has
-//! looked at it. The proof is taken by Mercury itself: the file is opened again, the page is read
+//! What a person completed on their room task, and their yes to a step of a plan, is done when they
+//! say so: no model judges it. Anything else is done only with proof that fits the work, and after
+//! somebody other than its owner has looked at it. The proof is taken by Mercury itself: the file is opened again, the page is read
 //! again, the sent mail is looked for in Sent. Agents cannot write mail in a room, so mail proof is a
 //! person's own sent card. A checker is another agent of the room, with another
 //! model when there is one. It gets the task and the result and nothing else. After the third return a
@@ -189,12 +190,19 @@ fn hand_in(ctx: &Ctx, p: HandIn) -> Result<Entry> {
         let mail = ctx.own(&p.mail, "job")?;
         valid(mail_send::state(&mail) == "sent", "Choose a mail of yours that was sent.")?;
     }
+    let step = card.has("plan");
+    valid(!step || card.has("task"), "The plan has not reached this step yet. It comes to you when it does.")?;
     card.set("note", &*p.note).set("file", &*p.file).set("mail", &*p.mail);
     if !p.address.is_empty() {
         valid(web::checked_origin(ctx.config, &p.address).is_ok(), "Give the address of a page Mercury may read.")?;
         card.set("address", &*p.address);
     }
-    card.set("state", "checking").set("check", "").set("decide", false).set("proof", Value::Null);
+    if step {
+        own_word(ctx, &mut card)?;
+        finish_task(ctx, &card)?;
+    } else {
+        card.set("state", "checking").set("check", "").set("decide", false).set("proof", Value::Null);
+    }
     ctx.save(&mut card)?;
     Ok(card)
 }
@@ -254,6 +262,50 @@ fn decide(ctx: &Ctx, p: Decide) -> Result<Entry> {
 
 // ---- The way of a card ----
 
+/// A person finished their own task, or said yes to their step of a plan. The yes is the proof of a
+/// step; a task somebody ticked stays without one.
+fn own_word(ctx: &Ctx, card: &mut Entry) -> Result<()> {
+    stop_runs(ctx, card, "Its owner finished it.")?;
+    card.set("state", "done").set("reason", "").set("decide", false).set("why", "").set("looking", false);
+    let yes = if card.has("plan") { proof("yes", "Their own yes", "") } else { Value::Null };
+    card.set("check", "").set("checker", "").set("proof", yes);
+    Ok(())
+}
+
+/// What a checker answered, however it wrote it (`PASS`, `Pass.`, `**PASS**`), and its reason. `None`
+/// is neither yes nor no.
+pub(crate) fn verdict(said: &str) -> Option<(bool, &str)> {
+    let said = said.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let end = said.find(|c: char| !c.is_alphabetic()).unwrap_or(said.len());
+    let (first, rest) = said.split_at(end);
+    let pass = match first.to_ascii_uppercase().as_str() {
+        "PASS" | "PASSED" => true,
+        "FAIL" | "FAILED" => false,
+        _ => return None,
+    };
+    Some((pass, rest.trim_start_matches(|c: char| !c.is_alphanumeric())))
+}
+
+/// Puts the same check to the same checker once more, when its answer was neither.
+pub(crate) fn ask_again(ctx: &Ctx, before: &Entry) -> Result<Entry> {
+    let prompt = format!(
+        "{}\nYour last answer began with neither PASS nor FAIL. Begin with one of the two.",
+        before.text("prompt")
+    );
+    let delegate = before.text("agent").into();
+    let send = Send { thread: before.text("thread").into(), delegate, prompt, ..Send::default() };
+    let mut next = submit(ctx, send, Submit { aside: true, ..Submit::default() })?;
+    for key in ["permission", "model", "given", "planCheck", "planJob", "boardRun"] {
+        if let Some(value) = before.data.get(key) {
+            next.set(key, value.clone());
+        }
+    }
+    next.set("askedAgain", true);
+    history::carry(ctx, &mut next, before)?;
+    ctx.save(&mut next)?;
+    Ok(next)
+}
+
 fn proof(kind: &str, name: &str, reference: &str) -> Value {
     json!({"kind": kind, "name": clip(name, 200), "ref": reference, "at": now()})
 }
@@ -271,6 +323,9 @@ fn came_back(ctx: &Ctx, card: &mut Entry, why: &str) -> Result<()> {
     let returns = number(card) + 1;
     card.set("returns", returns).set("reason", clip(why, 600)).set("state", "back").set("check", "");
     card.set("proof", Value::Null).set("looking", false);
+    // The task and its card are one piece of work: it is open again, with the reason.
+    let plain = verdict(why).map_or(why, |(_, reason)| reason);
+    room_tasks::came_back(ctx, card.text("task"), &format!("Came back from the check: {}", clip(plain, 600)))?;
     if returns >= RETURNS {
         ask_person(card, "It came back three times, so a person decides.");
     } else if card.has("maker") && ctx.load(card.text("job"))?.is_some_and(|run| went_out(&run)) {
@@ -508,8 +563,9 @@ fn follow_task(ctx: &Ctx, card: &mut Entry) -> Result<()> {
     };
     match task.text("state") {
         // A person who has to decide about the card is not overtaken by the task.
-        "completed" if !card.has("decide") => {
-            card.set("note", note("Completed")).set("state", "checking").set("check", "");
+        "completed" => {
+            card.set("note", note("Completed"));
+            own_word(ctx, card)?;
         }
         "cancelled" => {
             card.set("state", "dropped").set("decide", false);
@@ -535,6 +591,18 @@ fn finish_task(ctx: &Ctx, card: &Entry) -> Result<()> {
 
 /// One step of one card.
 fn advance(ctx: &Ctx, card: &mut Entry) -> Result<()> {
+    // Its person may finish the task while a check of it still runs or waits.
+    if card.text("state") == "checking"
+        && let Some(task) = ctx.load(card.text("task"))?
+    {
+        if task.text("state") == "completed" {
+            return own_word(ctx, card);
+        }
+        if card.has("decide") {
+            card.set("heard", task.version);
+            return Ok(());
+        }
+    }
     match card.text("state") {
         "todo" | "working" | "back" if card.has("task") => follow_task(ctx, card),
         "working" => {
@@ -561,9 +629,21 @@ fn advance(ctx: &Ctx, card: &mut Entry) -> Result<()> {
                 return Ok(());
             }
             let said = check.text("result").trim();
-            if said.starts_with("PASS") {
-                card.set("state", "done").set("reason", "");
-                return finish_task(ctx, card);
+            match verdict(said) {
+                Some((true, _)) => {
+                    card.set("state", "done").set("reason", "");
+                    return finish_task(ctx, card);
+                }
+                Some((false, _)) => {}
+                None if !check.has("askedAgain") => {
+                    let next = ask_again(ctx, &check)?;
+                    card.set("check", next.id.as_str());
+                    return Ok(());
+                }
+                None => {
+                    ask_person(card, "The check gave no clear yes or no, so a person decides.");
+                    return Ok(());
+                }
             }
             // The checker's words about a note stay with the check, where a lock reaches them.
             let why = if check.strings("notes").is_empty() {
@@ -600,7 +680,8 @@ fn tick(db: &Connection, config: &Arc<Config>, _: i64) -> Result<()> {
             "SELECT e.workspace,e.id,e.owner FROM entries e JOIN members m ON m.workspace=e.workspace \
              AND m.address=e.owner WHERE e.kind='boardCard' \
              AND json_extract(e.data,'$.state') IN ('todo','working','checking','back') \
-             AND CASE WHEN json_extract(e.data,'$.task')!='' AND json_extract(e.data,'$.state')!='checking' \
+             AND CASE WHEN json_extract(e.data,'$.task')!='' \
+                 AND (json_extract(e.data,'$.state')!='checking' OR json_extract(e.data,'$.decide')) \
              THEN EXISTS (SELECT 1 FROM entries t WHERE t.workspace=e.workspace \
                  AND t.id=json_extract(e.data,'$.task') AND t.version IS NOT json_extract(e.data,'$.heard')) \
              ELSE json_extract(e.data,'$.state')!='todo' \

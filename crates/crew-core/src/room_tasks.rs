@@ -190,6 +190,16 @@ pub(crate) fn complete(ctx: &Ctx, id: &str, by: &str, note: &str) -> Result<()> 
     Ok(())
 }
 
+/// The check of a task's card sent the work back: the task is open again, with the reason.
+pub(crate) fn came_back(ctx: &Ctx, id: &str, why: &str) -> Result<()> {
+    if let Some(mut task) = ctx.load(id)?.filter(|task| task.text("state") != "cancelled") {
+        task.set("state", "open");
+        record(&mut task, "Came back", "", why, now());
+        ctx.save(&mut task)?;
+    }
+    Ok(())
+}
+
 /// Closes one open task, because what it belonged to stopped.
 pub(crate) fn close(ctx: &Ctx, id: &str, why: &str) -> Result<()> {
     if let Some(mut task) = ctx.load(id)?.filter(active) {

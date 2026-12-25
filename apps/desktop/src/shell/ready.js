@@ -26,7 +26,8 @@ function proof(line){
   const about=`Proof of ${line.text}: ${p.name}`
   if(/^https?:\/\//.test(p.ref))return `<a class="btn" href="${h(p.ref)}" target="_blank" rel="noopener noreferrer" aria-label="${h(about)}">${h(p.name)}</a>`
   if(p.kind==='file'&&p.ref)return go(h(p.name),'preview',p.ref,'btn',about)
-  const [cmd,key]=opens[line.store](line)
+  // A written result opens the run that wrote it, not the board it is listed on.
+  const [cmd,key]=p.kind==='answer'&&p.ref?['job',p.ref]:opens[line.store](line)
   return go(h(p.name),cmd,key,'btn',about)
 }
 function row(line,open){

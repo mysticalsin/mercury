@@ -173,7 +173,12 @@ fn boards(ctx: &Ctx, locks: &Locks, rooms: &HashMap<String, String>, found: &mut
                     match proof["kind"].as_str() {
                         Some(kind) => {
                             let text = |key: &str| proof[key].as_str().unwrap_or("").to_string();
-                            let proof = Proof { kind: kind.into(), name: text("name"), reference: text("ref") };
+                            // A written result opens the run that wrote it, not the board.
+                            let reference = match (kind, text("ref")) {
+                                ("answer", none) if none.is_empty() => card.text("job").to_string(),
+                                (_, reference) => reference,
+                            };
+                            let proof = Proof { kind: kind.into(), name: text("name"), reference };
                             let stale = standing(ctx, &proof, card.get("proof")["at"].as_i64().unwrap_or(0))?;
                             item.proof = Some(proof);
                             match stale {
@@ -549,6 +554,25 @@ fn keep(items: &mut Vec<(Part, Item)>, about: &Subject, rooms: &HashMap<String, 
     false
 }
 
+/// A name that only shares a word is not taken where another word of the question belongs to
+/// something else: "the Contoso visit" is not the room "Northwind visit".
+fn only_in_part(about: &mut Subject, items: &[(Part, Item)], rooms: &HashMap<String, String>) {
+    let (true, Some(taken)) = (about.near, about.taken.first()) else { return };
+    let named = |word: &str| taken.known.iter().any(|name| holds(name, word));
+    let elsewhere = |word: &str| {
+        items.iter().any(|(_, item)| {
+            let hay = hay(item, rooms);
+            holds(&hay, word) && item.room != taken.id && !taken.known.iter().any(|name| holds(&hay, name))
+        })
+    };
+    let foreign: Vec<String> = about.words.iter().filter(|w| !named(w) && elsewhere(w)).cloned().collect();
+    if !foreign.is_empty() {
+        about.words = foreign;
+        about.near = false;
+        about.others.splice(0..0, about.taken.drain(..));
+    }
+}
+
 /// The decision cards that belong: their ids.
 fn decisions(ctx: &Ctx, locks: &Locks, about: &Subject, rooms: &HashMap<String, String>) -> Result<Vec<String>> {
     let mut out = Vec::new();
@@ -637,7 +661,7 @@ fn read(ctx: &Ctx, question: Question) -> Result<Value> {
     let rooms: HashMap<String, String> = room_list.iter().map(|r| (r.id.clone(), r.text("name").into())).collect();
     let names = named(&room_list, &claims);
 
-    let about_it = if id.is_empty() {
+    let mut about_it = if id.is_empty() {
         let words = telling(&about).into_iter().filter(|w| !used.contains(w)).collect();
         subject(&about, words, names)
     } else {
@@ -661,6 +685,7 @@ fn read(ctx: &Ctx, question: Question) -> Result<Value> {
     let mut cards = Vec::new();
     let mut in_part = false;
     if asked {
+        only_in_part(&mut about_it, &items, &rooms);
         in_part = keep(&mut items, &about_it, &rooms);
         if let Some(day) = day {
             let day = day.to_string();

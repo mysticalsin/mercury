@@ -22,6 +22,7 @@ on('room-form',key=>{
         <p class="dialog-hint">Take out private agents before sharing, or review a specialist’s settings to share it with your entire workspace.</p>
         ${agentsList.filter(a=>a.scope==='private').map(review).join('')}
       </div>`:''}
+    ${r?'':'<p class="dialog-hint" role="status" data-lead-out hidden></p>'}
     <small class="room-capacity" role="status" hidden></small>
     ${r||plan?`${select('lead','Lead',order.map(key=>[key,roster.get(key).name]),r?.lead||order[0])}
       <div class="field-row">
@@ -85,7 +86,26 @@ on('room-form',key=>{
         }
         $('[type=submit]',box).disabled=blocked||!box.elements.name.value.trim()||!order.length||total>50
       }
-      box.oninput=update
+      // A colleague in a new room takes the private lead out, and nobody left brings it back.
+      const own=!r&&options.find(el=>el.value===lead().id)
+      const note=$('[data-lead-out]',box)
+      let takenOut=false
+      const colleague=()=>{
+        if(!own)return
+        const shared=people.some(el=>el.checked)
+        if(shared&&own.checked){own.checked=false;takenOut=true}
+        else if(!shared&&takenOut){own.checked=true;takenOut=false}
+      }
+      const say=()=>{
+        if(!note)return
+        note.hidden=!takenOut||own.checked
+        note.textContent=`${lead().name} is private to you, so it was taken out of this room.`+(order.length?'':' Tick an agent for this room.')
+      }
+      box.oninput=event=>{
+        if(event.target.name==='members')colleague()
+        update()
+        say()
+      }
       box.onclick=event=>{
         const remove=event.target.closest('[data-take-out]')
         if(!remove)return

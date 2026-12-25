@@ -332,3 +332,26 @@ fn it_stays_quick_with_five_thousand_tasks_and_three_hundred_notes() {
     assert_eq!(page["open"].as_array().unwrap().len(), 50);
     assert!(took.as_secs_f64() < 4.0, "{took:?}");
 }
+
+#[test]
+fn a_room_that_shares_one_word_never_answers_for_another_customer() {
+    let (c, vault) = with_notes();
+    let room = launch(&c);
+    let room = c.change(&room, json!({"name": "Northwind visit"}));
+    card(&c, &room, "Book the Northwind taxi", json!({}));
+    write(&vault, "Contoso visit", "- [ ] Send Contoso the agenda");
+    for question in ["Are we ready for the Contoso visit?", "Contoso visit"] {
+        let page = ask(&c, question);
+        assert_eq!(texts(&page["open"]), ["Send Contoso the agenda"], "{question}: {page}");
+    }
+}
+
+#[test]
+fn the_proof_of_a_written_result_leads_to_the_run_that_wrote_it() {
+    let (c, _vault) = with_notes();
+    let room = launch(&c);
+    let proof = json!({"kind": "answer", "name": "The written result", "ref": "", "at": now()});
+    card(&c, &room, "Harbour launch notes", json!({"state": "done", "proof": proof, "job": "run-7"}));
+    let page = ask(&c, "Harbour launch");
+    assert_eq!(page["done"][0]["proof"]["ref"], "run-7", "{page}");
+}

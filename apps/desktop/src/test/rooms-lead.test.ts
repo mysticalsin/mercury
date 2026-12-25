@@ -126,6 +126,9 @@ it("offers the other ways of working by what starts them", async () => {
   expect(text.indexOf("Started when you ask")).toBeLessThan(text.indexOf("Started by a schedule or when you ask"));
   await command("way-ask", "r1|client");
   await waitFor(() => expect(q<HTMLTextAreaElement>(".conversation textarea").value).toBe("/way client "));
+  // Typing goes on after the command, not in front of it.
+  const box = q<HTMLTextAreaElement>(".conversation textarea");
+  await waitFor(() => expect([document.activeElement, box.selectionStart]).toEqual([box, box.value.length]));
 });
 
 it("shows that an outside agent is in the room, and lets only its owner invite it", async () => {
@@ -187,9 +190,8 @@ it("offers the people of the workspace in a new room, by name, and asks about pr
   expect(sam.closest("label")!.textContent).toContain("Sam Reed");
   fireEvent.click(sam);
   fireEvent.input(sam);
-  // Mercury is the person's own, so it cannot stand in a room with others.
-  expect([save.disabled, q('#dialog [data-private="mercury"]').hidden]).toEqual([true, false]);
-  fireEvent.click(q('#dialog [data-take-out="mercury"]'));
+  // Mercury is the person's own, so it is taken out by itself, and nobody is left to lead yet.
+  expect([save.disabled, q('#dialog [data-private="mercury"]').hidden]).toEqual([true, true]);
   const nora = q<HTMLInputElement>('#dialog input[name="agents"][value="nora"]');
   fireEvent.click(nora);
   fireEvent.input(nora);
@@ -204,4 +206,48 @@ it("offers the people of the workspace in a new room, by name, and asks about pr
   await waitFor(() => expect(posted.map(([op]) => op)).toContain("room.save"));
   const saved = posted.find(([op]) => op === "room.save")![1];
   expect([saved.members, saved.shared, saved.agents]).toEqual([["sam@example.com"], true, ["nora"]]);
+});
+
+it("picks the highlighted name on Enter while the list of names is open", async () => {
+  await go([room()]);
+  const box = q<HTMLTextAreaElement>(".conversation textarea");
+  box.focus();
+  box.value = "@Nor";
+  box.setSelectionRange(4, 4);
+  fireEvent.input(box);
+  expect(q('#chat-suggestions [aria-selected="true"]').textContent).toContain("Nora");
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(document.querySelector("#chat-suggestions")).toBeNull();
+  expect(q<HTMLTextAreaElement>(".conversation textarea").value).not.toContain("@Nor");
+  expect(posted).toEqual([]);
+});
+
+it("marks an archived agent in the room's members", async () => {
+  const sam = agent("sam", "Sam", { archived: 1 });
+  await go([room({ agents: ["mercury", "nora", "sam"] }), sam]);
+  const { fire } = await import("../shell/ui.js") as any;
+  await fire("room-details", "r1");
+  expect(q('#dialog [data-cmd="agent"][data-key="sam"]').textContent).toContain("Archived");
+});
+
+it("takes the private lead out of a new room when a colleague joins, and says so", async () => {
+  data.members = [...fixture.workspace.members.filter((m) => m.address === me), { address: "sam@example.com", name: "Sam Reed" }];
+  await go([room()]);
+  const { fire } = await import("../shell/ui.js") as any;
+  await fire("room-form", "");
+  const tick = (selector: string) => {
+    const el = q<HTMLInputElement>(selector);
+    fireEvent.click(el);
+    fireEvent.input(el);
+  };
+  const mercury = q<HTMLInputElement>('#dialog input[name="agents"][value="mercury"]');
+  q<HTMLInputElement>('#dialog input[name="name"]').value = "Autumn";
+  tick('#dialog input[name="members"][value="sam@example.com"]');
+  expect(mercury.checked).toBe(false);
+  expect(q("#dialog [data-lead-out]").textContent).toContain("is private to you, so it was taken out");
+  expect(q("#dialog [data-lead-out]").hidden).toBe(false);
+  // Nobody is left to lead, and the form says what to do.
+  expect(q("#dialog [data-lead-out]").textContent).toContain("Tick an agent");
+  tick('#dialog input[name="members"][value="sam@example.com"]');
+  expect([mercury.checked, q("#dialog [data-lead-out]").hidden]).toEqual([true, true]);
 });

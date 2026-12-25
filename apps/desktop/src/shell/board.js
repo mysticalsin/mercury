@@ -1,6 +1,6 @@
 // A room's board: to do, working, checking, came back, done. One card, one owner.
 import {s,all,get,mine,action,openJob,afterDraw,who} from './state.js'
-import {$,$$,h,on,button,field,area,select,footer,rev,dialog,dismiss,toast} from './ui.js'
+import {$,$$,h,on,button,field,area,select,footer,rev,dialog,dismiss,toast,confirmAction} from './ui.js'
 
 const COLUMNS=[['todo','To do'],['working','Working'],['checking','Checking'],['back','Came back'],['done','Done']]
 const PROOFS=[['','What is really made (file or mail), else the written result'],['answer','A written result that another agent reads'],
@@ -30,7 +30,8 @@ function buttons(card,room){
   const boss=mine(card)||mine(room)
   const yours=card.person===s.ws.actor
   if(card.state==='todo'&&card.maker&&!card.plan&&mine(card))out.push(button('Start','card-start',card.id,'btn'))
-  if(['todo','back'].includes(card.state)&&yours&&!(card.decide&&card.returns>=3))
+  // A step of a plan is handed in once the plan has reached it.
+  if(['todo','back'].includes(card.state)&&yours&&!(card.plan&&!card.task)&&!(card.decide&&card.returns>=3))
     out.push(button('Hand in','card-hand',card.id,'btn'))
   if(card.decide&&boss){
     if(mayAccept(card,room))out.push(button('Accept','card-accept',card.id,'primary'))
@@ -61,7 +62,7 @@ function ticket(card,room){
 function board(room){
   const list=cards(room.id)
   const n=counts(list)
-  return `<p class="board-counts">Finished ${n.finished} · Came back ${n.returned} · Waiting for a person ${n.waiting}</p>
+  return `<p class="board-counts">Finished ${n.finished} · Returns ${n.returned} · Waiting for a person ${n.waiting}</p>
     ${button('Add a card','card-new',room.id,'btn')}
     <div class="board-columns">${COLUMNS.map(([state,title])=>{
       const here=list.filter(c=>c.state===state)
@@ -97,8 +98,15 @@ afterDraw(()=>{
 
 on('card-open',id=>{dismiss();openJob(get(id))})
 on('card-start',id=>action('card.start',rev(get(id))))
-for(const choice of ['accept','drop'])
-  on('card-'+choice,id=>action('card.decide',{...rev(get(id)),choice}))
+on('card-accept',id=>action('card.decide',{...rev(get(id)),choice:'accept'}))
+on('card-drop',id=>{
+  const card=get(id)
+  confirmAction('Drop this card?',`“${card.title}” leaves the board and cannot be brought back.`,'Drop',async()=>{
+    await action('card.decide',{...rev(get(id)),choice:'drop'})
+    show(card.room)
+    return false
+  },true)
+})
 on('card-rule',async id=>{
   const card=get(id),room=get(card.room),own=mine(room)
   await action('room.rule',{...rev(room),text:card.reason.slice(0,1000)})
@@ -126,7 +134,7 @@ on('card-hand',id=>{
   const card=get(id)
   const mails=all('job').filter(j=>mine(j)&&j.proposal?.tool==='email'&&j.delivery?.state==='sent')
   const files=all('artifact').filter(f=>f.scope==='workspace'||f.room===card.room)
-  dialog('Hand in',`<h3>${h(card.title)}</h3><p class="dialog-hint">Done when: ${h(card.done)}. Another agent of the room reads what you hand in.</p>
+  dialog('Hand in',`<h3>${h(card.title)}</h3><p class="dialog-hint">Done when: ${h(card.done)}. ${card.plan?'This step is yours: it is done when you hand it in.':'Another agent of the room reads what you hand in.'}</p>
     ${area('note','What you did','','required autofocus rows="4" maxlength="4000"')}
     ${files.length?select('file','File that shows it (optional)',[['','No file'],...files.map(f=>[f.id,f.name])],''):''}
     ${mails.length?select('mail','Sent mail that shows it (optional)',[['','No mail'],...mails.map(m=>[m.id,m.proposal.name])],''):''}
