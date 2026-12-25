@@ -4,7 +4,7 @@
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use crate::case::{Browser, Case, MEMBER, PASSWORD, Start, code, refused};
+use crate::case::{Browser, Case, MEMBER, OWNER, PASSWORD, Start, code, refused};
 
 struct Server {
     case: Case,
@@ -165,6 +165,23 @@ async fn an_ended_key_stays_ended_when_the_record_no_longer_tells_of_it() {
     s.owner.post("/api/door/people/sign-out", json!({"address": MEMBER})).await;
     s.case.store().write(|db| Ok(db.execute("DELETE FROM action_record", [])?)).unwrap();
     assert_eq!(s.works(&token).await, 401);
+}
+
+#[tokio::test]
+async fn signing_yourself_out_everywhere_keeps_this_window_and_your_password() {
+    let s = server().await;
+    let (token, _, _) = key(&s.owner, json!({"name": "Desk tool"})).await;
+    let mut phone = s.case.browser();
+    phone.sign_in(OWNER, "Phone").await;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    s.owner.post("/api/door/people/sign-out", json!({"address": OWNER})).await;
+    assert_eq!(s.works(&token).await, 401);
+    assert_eq!(phone.try_get("/api/door/devices").await.status(), 401);
+    // This window goes on, alone.
+    assert_eq!(s.owner.get("/api/door/devices").await.as_array().unwrap().len(), 1);
+    let mut laptop = s.case.browser();
+    laptop.sign_in(OWNER, "Laptop").await;
+    assert_eq!(laptop.try_get("/api/door/devices").await.status(), 200);
 }
 
 #[tokio::test]

@@ -354,7 +354,7 @@ async fn on_person(
     door: Arc<Inner>,
     request: Request,
     reason: &str,
-    step: impl FnOnce(&Inner, &str) -> Result<()> + Send + 'static,
+    step: impl FnOnce(&Inner, &Session, &str) -> Result<()> + Send + 'static,
 ) -> Answer {
     let (session, _, p, ..) = member::<Address>(&door, request).await?;
     // Before the question for a password, which would lead nowhere for anybody else.
@@ -362,20 +362,23 @@ async fn on_person(
     if !door.fresh(&session) {
         return Err(needs_proof(reason));
     }
-    door.run(move |door| step(door, &p.address)).await.map_err(said)?;
+    door.run(move |door| step(door, &session, &p.address)).await.map_err(said)?;
     door.sweep().await;
     Ok(done(json!({})))
 }
 
 async fn off(State(door): Door, request: Request) -> Answer {
-    on_person(door, request, "switch a person off", |door, address| door.accounts.disable(address, door.now())).await
+    on_person(door, request, "switch a person off", |door, _, address| door.accounts.disable(address, door.now())).await
 }
 
 async fn on(State(door): Door, request: Request) -> Answer {
-    on_person(door, request, "switch a person on", |door, address| door.accounts.enable(address, door.now())).await
+    on_person(door, request, "switch a person on", |door, _, address| door.accounts.enable(address, door.now())).await
 }
 
 async fn sign_out_all(State(door): Door, request: Request) -> Answer {
     let reason = "sign a person out everywhere";
-    on_person(door, request, reason, |door, address| door.accounts.end_sessions(Some(address), door.now()).map(drop)).await
+    on_person(door, request, reason, |door, asking, address| {
+        door.accounts.end_sessions_from(address, &asking.person.account, &asking.id, door.now()).map(drop)
+    })
+    .await
 }

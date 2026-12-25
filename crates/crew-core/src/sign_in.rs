@@ -796,12 +796,23 @@ impl Accounts {
     /// this is "sign out everywhere", after a lost device: their unused links end too and their
     /// password stops working, so they choose a new one with a new link.
     pub fn end_sessions(&self, address: Option<&str>, now: i64) -> Result<usize> {
+        self.end(address, None, now)
+    }
+
+    /// [`Self::end_sessions`] for one address, asked by a signed-in person: `account` and `session`
+    /// are theirs. Asked for their own address, this session and their password stay.
+    pub fn end_sessions_from(&self, address: &str, account: &str, session: &str, now: i64) -> Result<usize> {
+        self.end(Some(address), Some((account, session)), now)
+    }
+
+    fn end(&self, address: Option<&str>, asking: Option<(&str, &str)>, now: i64) -> Result<usize> {
         let address = address.map(typed);
         self.store.write(|db| {
             let of_one = match &address {
                 Some(address) => Some(account(db, address)?.ok_or_else(|| Error::new(404, UNKNOWN))?.0),
                 None => None,
             };
+            let kept = asking.filter(|(account, _)| of_one.as_deref() == Some(*account)).map(|(_, session)| session);
             // Those that had run out already are not ended by this, nor counted.
             forget_ended(db, now)?;
             let sql = "SELECT DISTINCT a.address FROM accounts a LEFT JOIN sessions s ON s.account=a.instance \
@@ -812,9 +823,10 @@ impl Accounts {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let mut ended = 0;
             for who in people {
-                let sql = "DELETE FROM sessions WHERE account=(SELECT instance FROM accounts WHERE address=?)";
-                ended += db.execute(sql, [&who])?;
-                record(db, &who, "sign-out", "Signed out everywhere", now)?;
+                let sql = "DELETE FROM sessions WHERE account=(SELECT instance FROM accounts WHERE address=?) AND id IS NOT ?";
+                ended += db.execute(sql, params![who, kept])?;
+                let what = if kept.is_some() { "Signed out every other device" } else { "Signed out everywhere" };
+                record(db, &who, "sign-out", what, now)?;
             }
             // Keys for AI tools end with this too, also for those who have no session just now.
             db.execute("UPDATE credentials SET keys_ended=?1 WHERE ?2 IS NULL OR account=?2", params![now, of_one])?;
@@ -829,8 +841,10 @@ impl Accounts {
             }
             if let Some(account_id) = &of_one {
                 db.execute("DELETE FROM join_codes WHERE account=?", [account_id])?;
-                let sql = "UPDATE credentials SET method='',rounds=0,salt=NULL,hash=NULL WHERE account=?";
-                db.execute(sql, [account_id])?;
+                if kept.is_none() {
+                    let sql = "UPDATE credentials SET method='',rounds=0,salt=NULL,hash=NULL WHERE account=?";
+                    db.execute(sql, [account_id])?;
+                }
             }
             Ok(ended)
         })

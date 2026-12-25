@@ -110,7 +110,7 @@ The rules are one table in one file. The door registers exactly those paths, so 
 - **Passwords:** PBKDF2 with SHA-256, 600,000 rounds, own salt, with `ring`, which is already there. The way of hashing is stored with it, so it can be replaced later.
 - **Sessions:** 256 random bits, only the hash is stored. Browser cookie `__Host-mercury`, `Secure`, `HttpOnly`, `SameSite=Strict`. On `http://localhost` the name has no prefix and no `Secure`, because Safari refuses it there. Ends after 14 days without use and after 90 days in any case.
 - **Guessing:** growing waits per account and per address, the same answer for an unknown person and a wrong password. The address a proxy reports is believed only when a proxy is configured.
-- **A lost device:** "Sign out everywhere" ends all sessions, keys for AI tools and unused links of that person and asks for a new password.
+- **A lost device:** "Sign out everywhere" (the owner, on Settings, This server, or `local-brain admin sign-out-all`) ends all sessions, keys for AI tools and unused links of that person and asks for a new password. The owner doing it for their own address on the page keeps that window and the password.
 - **Open pages:** every open stream belongs to one session. When that ends, the stream ends at once, also in the middle of an answer.
 - **Lost password:** an admin makes a new link. **Lost owner:** `local-brain admin link <e-mail>` on the server's console.
 - **Company sign-in** (Microsoft, Google) is ticket S14.
