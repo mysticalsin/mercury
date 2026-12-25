@@ -263,7 +263,7 @@ pub fn scrub_command_secrets(vault_root: &Path, text: &str) -> String {
             opened.push((entry.name.clone(), secret));
         }
     }
-    opened.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+    opened.sort_by_key(|a| std::cmp::Reverse(a.1.len()));
 
     let mut cleaned = text.to_string();
     for (name, secret) in &opened {

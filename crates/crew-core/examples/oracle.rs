@@ -91,8 +91,10 @@ impl Oracle {
                 sites,
                 agent_origins: list(&config["agents"]),
                 tool_urls: list(&config["tools"]),
-                folders: folders.map(|(name, path)| (name.clone(), path.as_str().unwrap_or("").into())).collect(),
-                save_folders: list(&config["save"]),
+                folders: std::sync::RwLock::new(
+                    folders.map(|(name, path)| (name.clone(), path.as_str().unwrap_or("").into())).collect(),
+                ),
+                save_folders: std::sync::RwLock::new(list(&config["save"])),
                 user: text(config, "user").into(),
                 ..Config::default()
             }),
@@ -367,7 +369,7 @@ mod tests {
         let (folder, oracle) = opened();
         let store = oracle.store(&json!({ "store": 1, "models": ["Local tools", "Ollama · x"] })).unwrap();
         assert_eq!(store.config.sites, ["https://a.invalid"]);
-        assert_eq!(store.config.folders["Board"].to_str(), Some("/tmp/board"));
+        assert_eq!(store.config.folder("Board").as_deref(), Some(std::path::Path::new("/tmp/board")));
         assert_eq!(store.config.user, "a@b.invalid");
         let closed =
             oracle.reply(&json!({ "id": 2, "op": "open", "db": folder.path().join("none.sqlite"), "config": {} }));
