@@ -293,6 +293,20 @@ it("gives the owner the people of the server, to switch off and on, sign out and
   await waitFor(() => expect(modal()).toHaveTextContent("Send this link to cy@example.com"));
 });
 
+it("leads the owner through what is left after a restore, and starts the schedules only on a press", async () => {
+  answers["admin/status"] = { resting: true, backup: {} };
+  const none = { first: [], meetings: [], tasks: [], theirs: [], unattended: [], changed: [], disagreeing: [], new: [], learning: {} };
+  answers["w/studio/action/today.read"] = none;
+  await go("today");
+  await waitFor(() => expect(document.body.textContent).toContain("Finish the restore"));
+  expect(document.body.textContent).toContain("Keys for AI tools, public pages, web addresses of schedules");
+  expect(screen.getByRole("button", { name: "Switch off cy@example.com after the restore" })).toBeTruthy();
+  expect(posted("admin/schedules/start")).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: "Start the schedules" }));
+  await waitFor(() => expect(posted("admin/schedules/start")).toEqual([{}]));
+  await waitFor(() => expect(document.body.textContent).not.toContain("Finish the restore"));
+});
+
 it("says which device copies the backups by itself and takes that right back", async () => {
   answers["door/devices"] = [devices[0], { ...devices[1], name: "My Mac", copies: true }];
   await go("settings/profile");

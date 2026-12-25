@@ -550,7 +550,7 @@ async fn open(file: &Path, key: Option<String>) -> Result<bool> {
     let file = file.to_path_buf();
     match blocking(move || server::check_copy(&file, &key)).await? {
         Ok(()) => Ok(true),
-        Err(why) if why.message == seal::WRONG_KEY => Err(refuse(WRONG_KEY)),
+        Err(why) if why.message == seal::WRONG_KEY.replace("recovery key", "backup key") => Err(refuse(WRONG_KEY)),
         Err(why) => Err(refuse(why.message)),
     }
 }

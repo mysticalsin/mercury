@@ -44,7 +44,9 @@ export function serverPeople(){
 async function change(what,address,done){
   await api('door/people/'+what,{address})
   toast(done)
+  delete s.filters.restored
   await load()
+  draw()
 }
 on('check-people',()=>load())
 on('person-on',address=>change('on',address,'Switched on'))

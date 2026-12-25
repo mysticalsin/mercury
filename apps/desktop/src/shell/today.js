@@ -1,5 +1,6 @@
 // Today and the week, as the server makes them by rules from what is there. Every line opens where it
 // comes from. Nothing is sent from here: a message to somebody is copied by the person.
+import {serverRestored} from './server-restored.js'
 import {s,all,get,waiting,action,afterDraw,draw,navigate,openJob} from './state.js'
 import {api} from './api.js'
 import {$,on,fire,h,button,empty,dialog,footer,segment,toast} from './ui.js'
@@ -112,7 +113,7 @@ export function todayPage(){
     week()?weekly(now.page):today(now.page)
   return frame('',`<header class="page-title"><h4>Today</h4><span class="fill"></span>
     ${segment([['today','Day'],['today/week','Week']],week()?'today/week':'today','go','Today or the week')}</header>
-    <div class="canvas-body" data-scroll="today"><div class="brain-directory">${body}</div></div>`,'today-page')
+    <div class="canvas-body" data-scroll="today"><div class="brain-directory">${serverRestored()}${body}</div></div>`,'today-page')
 }
 
 // Read again although nothing in the workspace moved: a file changed, or the person asked.

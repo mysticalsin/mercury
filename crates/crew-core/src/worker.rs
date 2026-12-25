@@ -257,11 +257,14 @@ impl Worker {
     fn modules(&self, state: &mut State, now: i64) -> Result<()> {
         let mut picked = Vec::new();
         self.store.write(|db| {
+            // After a restore nothing starts by itself until the owner says so.
+            let resting = crate::keep::server::resting(db)?;
+            let rests = |name: &str| resting && ["schedules", "room_tasks", "mail_send", "watch", "board"].contains(&name);
             for module in module::all() {
-                if let Some(tick) = module.tick {
+                if let Some(tick) = module.tick.filter(|_| !rests(module.name)) {
                     isolated(db, module.name, || tick(db, &self.store.config, now))?;
                 }
-                if let Some(errand) = module.errand
+                if let Some(errand) = module.errand.filter(|_| !rests(module.name))
                     && !state.errands.contains_key(module.name)
                 {
                     let memory = state.memory.entry(module.name).or_default();
@@ -279,7 +282,7 @@ impl Worker {
                 })?;
             }
             // Sorting what needs the person may ask a model, as reading pictures does.
-            if !state.errands.contains_key(inbox::NAME) {
+            if !resting && !state.errands.contains_key(inbox::NAME) {
                 isolated(db, inbox::NAME, || {
                     let errand = inbox::errand(&self.store, &self.models, db, now)?;
                     picked.extend(errand.map(|errand| (inbox::NAME, errand)));

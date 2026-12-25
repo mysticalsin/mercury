@@ -34,6 +34,7 @@ pub(super) fn routes() -> Router<Arc<Inner>> {
     let small = Router::new()
         .route("/api/admin/status", get(status))
         .route("/api/admin/backup", post(make))
+        .route("/api/admin/schedules/start", post(start_schedules))
         .route("/api/admin/backup/check", post(check))
         .route("/api/admin/backup/key", post(key))
         .route("/api/admin/backup/copies", post(copies))
@@ -77,6 +78,7 @@ impl Inner {
         Ok(json!({"room": room,
             "version": env!("CARGO_PKG_VERSION"), "address": self.address, "free": free,
             "people": self.accounts.people(self.now())?.len(), "backup": server::status(&self.data)?,
+            "resting": self.store.read(server::resting)?,
         }))
     }
 }
@@ -121,6 +123,15 @@ async fn make(State(door): Door, request: Request) -> Answer {
     let done = door.run(|door| {
         let (data, secret) = door.keeping()?;
         server::make(&data, &secret, door.now())?;
+        door.overview()
+    });
+    done.await.map(|value| Json(value).into_response()).map_err(said)
+}
+
+async fn start_schedules(State(door): Door, request: Request) -> Answer {
+    owned(&door, request, None).await?;
+    let done = door.run(|door| {
+        door.store.write(server::start_schedules)?;
         door.overview()
     });
     done.await.map(|value| Json(value).into_response()).map_err(said)

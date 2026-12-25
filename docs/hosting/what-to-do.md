@@ -1,5 +1,7 @@
 # When something is wrong
 
+Where a step says to type a command on the server: at Render, open the service, press **Shell** and type it there. At Fly, run `fly ssh console --app NAME` first. On a machine of your own, put `docker compose exec mercury` in front, in the folder `deploy`.
+
 ## I cannot reach the server
 
 1. Look at the page of the host. Does it say the service runs? If not, restart it there and read the last lines of its log: a start that is refused says why, in a sentence.
@@ -14,11 +16,11 @@ The owner opens Settings, This server, and presses **New link** next to your nam
 
 Open Settings, Devices, and press **Sign out** next to it. If you are not sure which one it is, press **Change password**: that signs out every other device.
 
-Did an AI tool on it, such as Claude Code, have a key for Mercury? Remove that key too: Settings, Connections, next to "Manage AI tools".
+Did an AI tool on it, such as Claude Code, have a key for Mercury? Remove that key too: Settings, Connected agents, press **Open** next to "Manage AI tools", and remove the key there.
 
 ## Somebody leaves the company
 
-The owner opens Settings, This server, and presses **Switch off** next to their name. They are signed out at once, their runs and schedules stop, and their apps are disconnected. Their private things are deleted after 30 days. Their notes folder stays on the server until you delete it. Take them out of the workspace too: Settings, Workspace, the menu next to their name.
+The owner opens Settings, This server, and presses **Switch off** next to their name. They are signed out at once, their runs and schedules stop, and their apps are disconnected. Their private things are deleted after 30 days. Their notes folder stays on the server. Mercury cannot delete it for you yet: ask whoever can open the shell of the server. Take them out of the workspace too: Settings, Workspace, the menu next to their name.
 
 Somebody who deletes their own account (Settings, Privacy) takes their notes folder on the server with it. Backups made before still hold it until they are removed.
 
@@ -33,9 +35,9 @@ Settings, Models and keys, **Change limits**. Ask your model provider for a mont
 ## Somebody may have seen something they should not
 
 1. The owner runs `local-brain admin sign-out-all --data /data` on the server. Everybody has to sign in again.
-2. Everybody changes their password.
-3. Make new keys at your model providers and connected services, and take back the old ones there.
-4. Keep the log of the host and a backup from before and after. Do not delete anything yet.
+2. Everybody changes their password: Settings, Devices, **Change password**.
+3. Make new keys at your model providers and connected services, and take back the old ones there. Enter the new ones under Settings, Models and keys, with **Replace**.
+4. Keep the log of the host. Under Settings, This server, press **Download** for a backup from before, and after the changes press **Back up now** and **Download** again. Do not delete anything yet.
 5. Tell the person who looks after data protection the same day. In many countries there is a deadline of 72 hours.
 
 ## The disk is running full
@@ -57,15 +59,39 @@ Open Settings, This server. It says what happened. Press **Back up now**, then *
 
 ## The server is gone
 
-You need the newest backup (from the folder your Mac copies them to, or one you downloaded) and the backup key.
+You need the newest backup (from the folder your Mac copies them to, or one you downloaded) and the backup key. A running server is never restored over itself: you always restore onto a new, empty one, or with the server stopped (below).
 
-1. Make a new, empty server the way you made the first one.
-2. Open the link that makes you the owner and press **Restore from a backup**.
-3. Choose the file, enter the backup key and press **Restore**. The server starts again by itself.
-4. Sign in with your old password. Everybody else does the same. Links and codes made before do not work any more.
-5. Look at three things you know: a chat, a file, a note. Then connect your Mac again.
+1. Make a new server with steps 1 to 4 of "At a host" in the first page of this guide, with a new, empty disk. Do not press **Join**. If somebody already pressed it, delete that server and make another.
+2. On the page of the owner link, press **Restore from a backup**.
+3. Choose the file, enter the backup key and press **Restore**. The server starts again by itself. The key you used is the backup key of the new server.
+4. Sign in with the password you had when the backup was made. Everybody else does the same. A password changed since then is back to the old one: change it again.
+5. Open Settings, This server, or Today. "Finish the restore" shows who can sign in. Press **Switch off** beside everybody who left since the backup was made.
+6. Make again what did not come back: keys for AI tools, public pages, web addresses of schedules, invite links and codes.
+7. Look at three things you know: a chat, a file, a note. Then press **Start the schedules**. Until you do, no schedule and no waiting work starts by itself.
 
-What happened after that backup is lost. That is why it is made every night. If somebody left or deleted their account after it, do that again: the new server does not know about it.
+People, chats, files, notes, pages, agents and schedules come back. Saved keys of model providers are inside the backup and come back too, so whoever has a backup and its key can use them. If either may have been seen, make new keys at your providers. What happened after the backup is lost. If somebody deleted their account after it, or left, do that again.
+
+The new server may have a new address. With your own domain, point it at the new service and set `MERCURY_PUBLIC_URL` there. Then everybody connects their Mac again, adds the phone icon again, and the owner switches the copy of the backups on again.
+
+## A restore is refused
+
+- "That backup key does not open this backup.": check the key. A key made with **Make a new key** does not open older files.
+- The file is damaged or cut off: take the file from the day before.
+- "This backup was made by a newer version of Mercury.": put the latest version of Mercury on the new server, then restore again.
+
+Nothing is changed on the server when a restore is refused.
+
+## Restore with a command, on a machine of your own
+
+This needs the server stopped. It asks for the backup key, and `MERCURY_SECRET_KEY` has to be set, as it is in `.env`. In the folder `deploy`, with the backup file in it (write its name instead of FILE):
+
+```
+docker compose stop mercury
+docker compose run --rm -v "$PWD:/in" mercury restore --data /data /in/FILE
+docker compose up -d
+```
+
+What was on the server before is kept in the folder `before-restore` of the data. At Render and Fly, restore through the page of a new server as above.
 
 ## I lost the backup key
 
@@ -73,10 +99,10 @@ As long as the server runs, open Settings, This server, and press **Make a new k
 
 ## I lost the secret key of the server
 
-As long as the server runs, the host still has it: look under Environment. If it is lost with the server, a restore brings back people, chats, files and notes, and the keys of model providers and apps have to be entered again.
+As long as the server runs, the host still has it where its settings are (at Render: **Environment**). A restore does not need the old one: the new server has its own, and saved keys come back with the backup.
 
 ## Regularly
 
 - **Every week:** look at Settings, This server. Is the last backup from last night? Is there room on the disk?
-- **Every three months:** restore a backup on a second, empty server, then delete that one. Look through the people: does everybody still need access?
+- **Every three months:** restore a backup on a second, empty server, leave its schedules resting, then delete that one. Look through the people: does everybody still need access?
 - **Every year:** go through `questions.md` again.

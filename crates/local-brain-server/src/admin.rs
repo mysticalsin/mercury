@@ -243,8 +243,10 @@ fn put_back(restore: Restore) -> Result<String> {
     let restored = server::prepare(&restore.data, &secret, &restore.file, &backup_key()?, now())?;
     server::apply(&restore.data)?;
     let mut said = format!(
-        "Restored. {}. Left out because it was deleted since: {}.\nEverybody signs in again. Public pages and web \
-         addresses for schedules do not come back. What was there before is in before-restore/.",
+        "Restored. {}. Left out because it was deleted since: {}.\nEverybody signs in again. The backup key you \
+         used is the backup key of this server. Schedules rest until the owner presses Start the schedules on \
+         This server. Keys for AI tools, public pages, web addresses of schedules, invite links and codes have \
+         to be made again. What was there before is in before-restore/.",
         count_line(&restored.counts),
         restored.deleted
     );

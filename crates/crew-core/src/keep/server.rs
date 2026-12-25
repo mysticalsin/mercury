@@ -388,7 +388,10 @@ fn open_archive(file: &Path, key: &str, work: &Path) -> Result<(ZipArchive<File>
     require(sealed, 422, "This file is not a backup of a Mercury server, or it was cut off.")?;
     source.rewind().map_err(gone)?;
     let mut plain = tempfile::tempfile_in(work).map_err(disk)?;
-    seal::open(key, &mut source, &mut plain)?;
+    seal::open(key, &mut source, &mut plain).map_err(|mut error| {
+        error.message = error.message.replace("recovery key", "backup key");
+        error
+    })?;
     plain.rewind().map_err(disk)?;
     let mut zip = ZipArchive::new(plain).map_err(|_| Error::new(422, seal::DAMAGED))?;
     let contents = content::check(&mut zip)?;
@@ -833,12 +836,52 @@ pub fn prepare_if(
     let work = tempfile::Builder::new().prefix("restore-").tempdir_in(folder(data)).map_err(disk)?;
     let done = ready(data, master, file, key, work.path(), &stage).and_then(|restored| {
         take(&|| fs::write(stage.join(READY), stamp(now)).map_err(disk))?;
+        keep_key(data, master, key)?;
         Ok(restored)
     });
     if done.is_err() {
         let _ = clear(&stage);
     }
     done
+}
+
+/// The key that opened the file is the key of this server from now on, so that the one its owner
+/// kept opens the backups made after the restore too.
+fn keep_key(data: &Path, master: &str, key: &str) -> Result<()> {
+    let mut state = state(data)?;
+    state.key = seal_under(master, &seal::normalized(key)?).map_err(|why| Error::new(500, why))?;
+    state.shown = true;
+    // What this server made before may be locked with another key, so it is not handed out.
+    state.newest = None;
+    state.tried = 0;
+    if state.id.is_empty() {
+        state.id = uid().chars().filter(char::is_ascii_hexdigit).take(8).collect();
+    }
+    save(data, &state)
+}
+
+/// After a restore nothing starts by itself until the owner says so.
+pub fn resting(db: &Connection) -> Result<bool> {
+    exists(db, "SELECT 1 FROM server_settings WHERE key=?", ["resting"])
+}
+
+/// "Start the schedules". A time that went by while the server rested is not made up for.
+pub fn start_schedules(db: &Connection) -> Result<()> {
+    let sql = "SELECT id,data FROM entries WHERE kind='schedule' AND json_extract(data,'$.enabled')=1";
+    let rows = db
+        .prepare(sql)?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, data) in rows {
+        let data: Value = serde_json::from_str(&data)?;
+        let (next, at) = (data["next"].as_i64().unwrap_or(0), crate::now());
+        if next > 0 && next <= at {
+            let later = crate::schedules::upcoming(data.as_object().unwrap_or(&Default::default()), at);
+            db.execute("UPDATE entries SET data=json_set(data,'$.next',?) WHERE id=?", params![later, id])?;
+        }
+    }
+    db.execute("DELETE FROM server_settings WHERE key='resting'", [])?;
+    Ok(())
 }
 
 /// Removes a folder this module makes, by its exact name.
@@ -887,7 +930,13 @@ fn ready(data: &Path, master: &str, file: &Path, key: &str, work: &Path, stage: 
     remember(data, &gone)?;
     let config = Arc::new(Config::default());
     // Opening it brings an older backup up to this version.
-    let store = Store::open(database.clone(), config.clone())?;
+    let store = Store::open(database.clone(), config.clone()).map_err(|mut error| {
+        if error.message.contains("newer version") {
+            error.message = "This backup was made by a newer version of Mercury. Update this server, then restore again.".into();
+            error.status = 422;
+        }
+        error
+    })?;
     let known = passwords(data);
     let invited = standing(data, "invitations");
     let roles = standing(data, "members");
@@ -903,6 +952,7 @@ fn ready(data: &Path, master: &str, file: &Path, key: &str, work: &Path, stage: 
             "DELETE FROM sessions; DELETE FROM session_proofs; DELETE FROM join_codes; DELETE FROM device_codes; \
              DELETE FROM sign_in_waits",
         )?;
+        db.execute("INSERT OR REPLACE INTO server_settings VALUES('resting',?)", [crate::now().to_string()])?;
         // A key for an AI tool may have been taken away after the backup was made.
         db.execute("UPDATE credentials SET keys_ended=?", [crate::now()])?;
         let owner = "SELECT a.address FROM accounts a JOIN server_settings s ON s.value=a.instance WHERE s.key='owner'";
