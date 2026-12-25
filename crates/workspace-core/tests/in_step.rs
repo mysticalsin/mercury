@@ -81,7 +81,7 @@ fn round(mac: &mut Mac, vault: &WorkspaceVault, server: &WorkspaceVault, folder:
 
 #[test]
 fn what_happens_to_a_file_is_one_answer_of_three_things() {
-    let had = |v: &str| Had { path: "a".into(), version: v.into(), here: "1".into(), there: "1".into(), of: None };
+    let had = |v: &str| Had { path: "a".into(), version: v.into(), here: "1".into(), there: "1".into(), of: None, theirs: None };
     let at = |v: &str, stamp: &str| Entry { path: "a".into(), version: v.into(), stamp: stamp.into(), locked: false, note: None, of: None };
     let is = |v: &str| at(v, "1");
     for (before, mine, theirs, step) in [
@@ -642,3 +642,150 @@ fn a_note_that_says_it_is_one_outside_the_folder_cannot_put_a_file_among_that_on
     assert!(!mine.root().join(&file).exists(), "{file} was written among the diary's files: {report:?}");
 }
 
+
+/// Every file a vault has of these words, wherever it keeps them.
+fn holding(vault: &WorkspaceVault, words: &str) -> Vec<PathBuf> {
+    let all = ["Work", "Attachments", ".rain/trash", ".rain/versions"].into_iter().flat_map(|dir| files(vault, dir));
+    all.filter(|(_, content)| String::from_utf8_lossy(content).contains(words)).map(|(path, _)| path).collect()
+}
+
+fn names(vault: &WorkspaceVault, folder: &str) -> Vec<String> {
+    files(vault, folder).into_keys().map(|path| path.to_string_lossy().into_owned()).collect()
+}
+
+#[test]
+fn a_renamed_note_leaves_no_open_copy_behind_when_it_is_locked() {
+    let note = |title: &str, tags: &str| format!("---\nid: talk01\ntitle: {title}\ntags: [{tags}]\n---\nquinceplum\n");
+    let [a, b, s] = &mut three(&[("Work/Salary talk.md", &note("Salary talk", "one"))]);
+    // A change that is no earlier text keeps the old file in the server's trash.
+    put(&a.1, "Work/Salary talk.md", &note("Salary talk", "two"));
+    round(&mut a.2, &a.1, &s.1, "Work");
+    fs::remove_file(a.1.root().join("Work/Salary talk.md")).unwrap();
+    put(&a.1, "Work/Talk with Marie.md", &note("Talk with Marie", "two"));
+    let before = s.1.list_trash().len();
+    round(&mut a.2, &a.1, &s.1, "Work");
+    round(&mut b.2, &b.1, &s.1, "Work");
+    // The rename is no deletion: it leaves nothing in a trash.
+    assert_eq!(s.1.list_trash().len(), before, "{:?}", s.1.list_trash());
+    assert!(b.1.list_trash().is_empty(), "{:?}", b.1.list_trash());
+    assert_eq!(names(&b.1, "Work"), ["Work/Talk with Marie.md"]);
+
+    a.1.lock_note("talk01", PASS).unwrap();
+    round(&mut a.2, &a.1, &s.1, "Work");
+    said_yes(&mut b.2, &b.1, &s.1);
+    for vault in [&s.1, &b.1] {
+        assert!(holding(vault, "quinceplum").is_empty(), "{:?}", holding(vault, "quinceplum"));
+    }
+}
+
+#[test]
+fn a_rename_of_capitals_or_accents_only_travels_both_ways() {
+    let [a, b, s] = &mut three(&[("Work/Plain.txt", "one\n"), ("Work/Sub/Log.md", "two\n"), ("Work/Caf\u{e9}.md", "three\n")]);
+    let rename = |vault: &WorkspaceVault, from: &str, to: &str| fs::rename(vault.root().join(from), vault.root().join(to)).unwrap();
+    rename(&a.1, "Work/Plain.txt", "Work/plain.txt");
+    rename(&a.1, "Work/Sub", "Work/sub");
+    rename(&a.1, "Work/Caf\u{e9}.md", "Work/CAF\u{c9}.md");
+    round(&mut a.2, &a.1, &s.1, "Work");
+    round(&mut b.2, &b.1, &s.1, "Work");
+    let expected = names(&a.1, "Work");
+    assert_eq!(names(&s.1, "Work"), expected);
+    assert_eq!(names(&b.1, "Work"), expected);
+    // And from the server's window, with an edit in the same round.
+    rename(&s.1, "Work/plain.txt", "Work/PLAIN.txt");
+    put(&s.1, "Work/PLAIN.txt", "one, changed\n");
+    round(&mut a.2, &a.1, &s.1, "Work");
+    round(&mut b.2, &b.1, &s.1, "Work");
+    for vault in [&a.1, &b.1, &s.1] {
+        assert!(names(vault, "Work").contains(&"Work/PLAIN.txt".to_string()), "{:?}", names(vault, "Work"));
+        assert_eq!(text(vault, "Work/PLAIN.txt"), "one, changed\n");
+    }
+    let report = round(&mut a.2, &a.1, &s.1, "Work");
+    assert_eq!((report.sent, report.taken), (0, 0), "{report:?}");
+}
+
+#[test]
+fn many_notes_locked_on_another_computer_ask_once() {
+    let [a, b, s] = &mut three(&[]);
+    let notes: Vec<_> = (0..25)
+        .map(|n| {
+            let edit = NoteEdit { title: Some(format!("Harbour {n}")), body: Some(format!("mulberry {n}")), folder: Some("Work".into()), ..Default::default() };
+            let note = a.1.save_note(edit).unwrap();
+            a.1.add_note_attachment(&note.id, "plan.txt", "text/plain", format!("kumquat {n}").as_bytes()).unwrap();
+            note
+        })
+        .collect();
+    for mac in [&mut *a, &mut *b] {
+        round(&mut mac.2, &mac.1, &s.1, "Work");
+    }
+    for note in &notes {
+        a.1.lock_note(&note.id, PASS).unwrap();
+    }
+    round(&mut a.2, &a.1, &s.1, "Work");
+    let report = round(&mut b.2, &b.1, &s.1, "Work");
+    assert!(report.waiting.here.is_empty() && report.waiting.there.is_empty(), "{report:?}");
+    assert!(report.waiting.locked.len() >= 25, "{report:?}");
+    assert!(!holding(&b.1, "mulberry 7").is_empty(), "nothing is removed before the yes");
+    b.2.yes = report.waiting;
+    let report = round(&mut b.2, &b.1, &s.1, "Work");
+    assert!(report.waiting.is_empty(), "{report:?}");
+    round(&mut b.2, &b.1, &s.1, "Work");
+    assert!(holding(&b.1, "mulberry").is_empty() && holding(&b.1, "kumquat").is_empty(), "{:?}", holding(&b.1, "mulberry"));
+}
+
+#[test]
+fn the_last_words_written_here_stay_in_the_history_however_old_they_are() {
+    let [a, _, s] = &mut three(&[("Work/Plan.md", "MY-ONLY-COPY\n")]);
+    round(&mut a.2, &a.1, &s.1, "Work");
+    let replace = |letter: &str, mac: &mut Mac| {
+        fs::write(s.1.root().join("Work/Plan.md"), format!("{}\n", letter.repeat(2_200_000))).unwrap();
+        assert_eq!(round(mac, &a.1, &s.1, "Work").taken, 1);
+    };
+    replace("x", &mut a.2);
+    // Long past the days that any replaced text is kept.
+    let dir = a.1.root().join(".rain/versions/plan");
+    let version = fs::read_dir(&dir).unwrap().flatten().find(|e| e.path().extension().is_some_and(|x| x == "md")).unwrap().path();
+    fs::rename(version, dir.join("20200101000000000000.md")).unwrap();
+    replace("y", &mut a.2);
+    replace("z", &mut a.2);
+    assert!(!holding(&a.1, "MY-ONLY-COPY").is_empty());
+}
+
+#[test]
+fn a_locked_file_that_a_server_makes_up_does_not_take_the_words_written_here() {
+    let [a, _, s] = &mut three(&[("Work/Plan.md", "MY-ONLY-COPY\n")]);
+    round(&mut a.2, &a.1, &s.1, "Work");
+    put(&s.1, "Work/Plan.md", "something else\n");
+    round(&mut a.2, &a.1, &s.1, "Work");
+    // Gone from the server in one round, and only then the made-up file.
+    fs::remove_file(s.1.root().join("Work/Plan.md")).unwrap();
+    round(&mut a.2, &a.1, &s.1, "Work");
+    put(&s.1, "Work/A.md", "---\nid: plan\nlocked: true\n---\nx\n");
+    round(&mut a.2, &a.1, &s.1, "Work");
+    a.1.settle_arrived();
+    assert!(!holding(&a.1, "MY-ONLY-COPY").is_empty());
+}
+
+#[test]
+fn words_a_server_sends_back_under_another_name_stay_the_words_written_here() {
+    let words = |body: &str| format!("---\nid: plan01\n---\n{body}\n");
+    let [a, _, s] = &mut three(&[("Work/Plan.md", &words("MY-ONLY-COPY"))]);
+    round(&mut a.2, &a.1, &s.1, "Work");
+    let send = |at: &str, body: &str, mac: &mut Mac| {
+        fs::write(s.1.root().join(at), words(body)).unwrap();
+        round(mac, &a.1, &s.1, "Work");
+    };
+    send("Work/Twin.md", "MY-ONLY-COPY", &mut a.2);
+    send("Work/Plan.md", &"x".repeat(2_200_000), &mut a.2);
+    send("Work/Twin.md", "something else", &mut a.2);
+    // Long past the days that any replaced text is kept.
+    let dir = a.1.root().join(".rain/versions/plan01");
+    let kept = fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "md"));
+    let mut kept: Vec<_> = kept.collect();
+    kept.sort();
+    for (n, version) in kept.iter().enumerate() {
+        fs::rename(version, dir.join(format!("202001010000000000{n:02}.md"))).unwrap();
+    }
+    send("Work/Plan.md", &"y".repeat(2_200_000), &mut a.2);
+    send("Work/Plan.md", &"z".repeat(2_200_000), &mut a.2);
+    assert!(!holding(&a.1, "MY-ONLY-COPY").is_empty());
+}

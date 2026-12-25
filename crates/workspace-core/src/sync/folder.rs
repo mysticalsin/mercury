@@ -33,6 +33,18 @@ impl WorkspaceVault {
         self.look();
     }
 
+    /// For a server: a locked note has arrived as a new file. Unless it is still open here, what
+    /// this vault kept of its open form goes.
+    pub fn arrived_locked(&self, path: &str) {
+        let Ok(text) = std::fs::read_to_string(self.root().join(path)) else { return };
+        let note = parse_note(path, &stem(path), &text, Default::default);
+        let id = lock_id(&note);
+        if note.locked && !self.load_notes().iter().any(|open| !open.locked && lock_id(open) == id) {
+            let _ = self.drop_versions(id);
+            self.drop_open_copies(&[id], path);
+        }
+    }
+
     /// Whether this folder here can be kept in step. Not where the Brain is kept as files: each
     /// computer writes its own there, and two of them would take each other's for the person's.
     pub fn can_keep_in_step(&self, folder: &str) -> bool {
@@ -262,7 +274,7 @@ impl Folder {
         let before = parse_note(path, &stem, old_text, Default::default);
         if !after.locked {
             // No version when only the properties changed.
-            return match self.vault.keep_replaced(old, &after) {
+            return match self.vault.keep_replaced(path, old, &after) {
                 Ok(true) => Ok(()),
                 Ok(false) => to_trash(),
                 Err(error) => Err(error.to_string()),
@@ -273,6 +285,7 @@ impl Folder {
             return to_trash();
         }
         let _ = self.vault.drop_versions(&before.id);
+        self.vault.drop_open_copies(&[lock_id(&before), lock_id(&after)], path);
         let sealed_are_here = after.attachments.iter().all(|file| self.vault.root().join(&file.path).is_file());
         if sealed_are_here && after.attachments.len() >= before.attachments.len() {
             for file in before.attachments.iter().filter(|file| after.attachments.iter().all(|kept| kept.path != file.path)) {
@@ -358,31 +371,69 @@ impl Side for Folder {
     }
 
     fn write(&mut self, path: &str, content: &[u8], expected: Option<&str>) -> Result<Done, Cut> {
-        if content.len() as u64 > MOST_BYTES {
-            return Ok(refused(TOO_LARGE));
+        let was = self.spelled(path).filter(|path| is_note(path)).and_then(|path| fs::read_to_string(self.vault.root().join(path)).ok());
+        let done = self.put(path, content, expected)?;
+        // What arrives is not this computer's own words.
+        if matches!(done, Done::Done(_))
+            && let Some(path) = self.spelled(path).filter(|path| is_note(path))
+            && let Ok(text) = std::str::from_utf8(content)
+        {
+            self.vault.note_arrived(&path, was.as_deref(), text);
         }
-        if path.len() > MOST_PATH {
+        Ok(done)
+    }
+
+    fn copy(&mut self, path: &str, content: &[u8]) -> Result<Done, Cut> {
+        self.put(path, content, None)
+    }
+
+    fn rename(&mut self, from: &str, to: &str, expected: &str) -> Result<Done, Cut> {
+        let _lock = self.vault.lock().map_err(|error| Cut(error.to_string()))?;
+        let Some(from) = self.spelled(from).filter(|from| key(from) == key(to) && carried(to)) else { return Ok(refused(IN_THE_WAY)) };
+        if to.len() > MOST_PATH {
             return Ok(refused(TOO_LONG));
         }
-        let _lock = self.vault.lock().map_err(|error| Cut(error.to_string()))?;
-        let Some(path) = self.spelled(path) else { return Ok(refused(IN_THE_WAY)) };
-        let found = self.current(&path)?;
-        if found.as_deref().map(version_of).as_deref() != expected {
+        if self.current(&from)?.as_deref().map(version_of).as_deref() != Some(expected) {
             return Ok(Done::Changed);
         }
-        if let Some(found) = &found
-            && !found.is_empty()
-            && let Err(why) = self.before_replacing(&path, found, content)
-        {
+        // Each folder on the way whose name changed, and then the file.
+        let (root, mut dir) = (self.vault.root(), String::new());
+        for (now, wanted) in from.split('/').zip(to.split('/')) {
+            let next = places::join(&dir, wanted);
+            if now != wanted
+                && let Err(why) = fs::rename(root.join(places::join(&dir, now)), root.join(&next))
+            {
+                return Ok(refused(why));
+            }
+            dir = next;
+        }
+        self.vault.forget(&from);
+        Ok(Done::Done(Stamp::at(&root.join(to)).as_ref().map(stamp_of).unwrap_or_default()))
+    }
+
+    fn moved(&mut self, path: &str, expected: &str, to: &str) -> Result<Done, Cut> {
+        let Some(path) = self.spelled(path) else { return Ok(refused(IN_THE_WAY)) };
+        let _lock = self.vault.lock().map_err(|error| Cut(error.to_string()))?;
+        let Some(old) = self.current(&path)?.filter(|old| version_of(old) == expected) else { return Ok(Done::Changed) };
+        let Some(to) = self.spelled(to).filter(|to| key(to) != key(&path)) else { return Ok(Done::Changed) };
+        let Some(new) = self.current(&to)? else { return Ok(Done::Changed) };
+        // The same bytes are there, or the note's earlier text goes to its history. Else the trash.
+        if old == new || self.kept_as_version(&path, &to, &old, &new) {
+            let target = self.vault.root().join(&path);
+            if let Err(why) = fs::remove_file(&target) {
+                return Ok(refused(why));
+            }
+            if path.starts_with("Attachments/") {
+                // Refused while it holds something.
+                let _ = target.parent().map(fs::remove_dir);
+            }
+            self.vault.forget(&path);
+            places::prune(self.vault.root(), path.rsplit_once('/').map_or("", |parts| parts.0));
+        } else if let Err(why) = self.vault.trash_file(&path) {
             return Ok(refused(why));
         }
-        let target = self.vault.root().join(&path);
-        if let Err(why) = atomic_write(&target, content) {
-            return Ok(refused(why));
-        }
-        SEEN.lock().unwrap_or_else(PoisonError::into_inner).remove(&target);
-        self.vault.forget(&path);
-        Ok(Done::Done(Stamp::at(&target).as_ref().map(stamp_of).unwrap_or_default()))
+        self.keep_chosen()?;
+        Ok(Done::Done(String::new()))
     }
 
     fn trash(&mut self, path: &str, expected: &str) -> Result<Done, Cut> {
@@ -394,13 +445,7 @@ impl Side for Folder {
         if let Err(why) = self.vault.trash_file(&path) {
             return Ok(refused(why));
         }
-        // Emptied by us, the folder is still there for the next round.
-        if let Some(dir) = self.spelled_folder(&self.chosen)
-            && !self.chosen.is_empty()
-            && self.chosen.len() <= MOST_PATH
-        {
-            fs::create_dir_all(self.vault.root().join(dir)).map_err(|error| Cut(error.to_string()))?;
-        }
+        self.keep_chosen()?;
         Ok(Done::Done(String::new()))
     }
 
@@ -430,6 +475,7 @@ impl Side for Folder {
         if let Err(why) = self.vault.drop_versions(note) {
             return Ok(refused(why));
         }
+        self.vault.drop_open_copies(&[note, locked], &path);
         let target = self.vault.root().join(&path);
         if let Err(why) = fs::remove_file(&target) {
             return Ok(refused(why));
@@ -454,6 +500,56 @@ impl Side for Folder {
 }
 
 impl Folder {
+    /// `write` without noting that the words arrived from elsewhere.
+    fn put(&mut self, path: &str, content: &[u8], expected: Option<&str>) -> Result<Done, Cut> {
+        if content.len() as u64 > MOST_BYTES {
+            return Ok(refused(TOO_LARGE));
+        }
+        if path.len() > MOST_PATH {
+            return Ok(refused(TOO_LONG));
+        }
+        let _lock = self.vault.lock().map_err(|error| Cut(error.to_string()))?;
+        let Some(path) = self.spelled(path) else { return Ok(refused(IN_THE_WAY)) };
+        let found = self.current(&path)?;
+        if found.as_deref().map(version_of).as_deref() != expected {
+            return Ok(Done::Changed);
+        }
+        if let Some(found) = &found
+            && !found.is_empty()
+            && let Err(why) = self.before_replacing(&path, found, content)
+        {
+            return Ok(refused(why));
+        }
+        let target = self.vault.root().join(&path);
+        if let Err(why) = atomic_write(&target, content) {
+            return Ok(refused(why));
+        }
+        SEEN.lock().unwrap_or_else(PoisonError::into_inner).remove(&target);
+        self.vault.forget(&path);
+        Ok(Done::Done(Stamp::at(&target).as_ref().map(stamp_of).unwrap_or_default()))
+    }
+
+    /// Emptied by a round, the chosen folder is still there for the next one.
+    fn keep_chosen(&self) -> Result<(), Cut> {
+        if let Some(dir) = self.spelled_folder(&self.chosen)
+            && !self.chosen.is_empty()
+            && self.chosen.len() <= MOST_PATH
+        {
+            fs::create_dir_all(self.vault.root().join(dir)).map_err(|error| Cut(error.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Keeps the open note `old` of the file `from`, now `new` in the file `path`, among the note's
+    /// earlier texts.
+    fn kept_as_version(&self, from: &str, path: &str, old: &[u8], new: &[u8]) -> bool {
+        let (Ok(old_text), Ok(new_text), true) = (std::str::from_utf8(old), std::str::from_utf8(new), is_note(path)) else { return false };
+        let after = parse_note(path, &stem(path), new_text, Default::default);
+        let before = parse_note(path, &stem(path), old_text, Default::default);
+        // Under another note's history the words would be as good as gone.
+        !after.locked && !before.locked && before.id == after.id && matches!(self.vault.keep_replaced(from, old, &after), Ok(true))
+    }
+
     fn spelled_folder(&self, folder: &str) -> Option<String> {
         if !can_be_chosen(folder) {
             return None;

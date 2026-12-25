@@ -46,7 +46,7 @@ function draw() {
   const folders=page.folders.map(chosen).join('')
   const kept=page.keep.map(path=>setting(path,'Stays on this Mac. What is on the server already stays there as it is.',
     button('Remove','step-unkeep',path,'quiet',`aria-label="Send ${h(path)} again"`))).join('')
-  dialog('Notes in step with '+page.name,`<p class="dialog-hint">A folder you choose here is kept the same on this Mac, on ${h(page.name)} and on your other Macs that choose it. Nothing is sent for a folder until you choose it. Locked notes travel locked.</p>
+  dialog('Notes in step with '+page.name,`<p class="dialog-hint">A folder you choose here is kept the same on this Mac, on ${h(page.name)} and on your other Macs that choose it. Nothing is sent for a folder until you choose it. Locked notes travel locked. When a note is locked on another computer, this Mac asks before it removes the open copy here.</p>
     ${folders?block('Kept in step',folders):''}
     ${page.there_problem?`<p class="dialog-hint">The folders on ${h(page.name)} are not listed: ${h(page.there_problem)}</p>`:''}
     <div class="flex"><label class="field fill">Folder to keep in step<input name="folder" list="step-folders" autocomplete="off" spellcheck="false"></label>
