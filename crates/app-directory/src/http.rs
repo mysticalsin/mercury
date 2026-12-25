@@ -98,6 +98,7 @@ impl Http {
     pub fn new(name: &str, work: Limits) -> Result<Self> {
         let builder = || {
             Client::builder()
+                .no_proxy()
                 .user_agent(format!("{name}/{}", env!("CARGO_PKG_VERSION")))
                 .redirect(reqwest::redirect::Policy::none())
                 .dns_resolver(Arc::new(Resolver))
@@ -107,7 +108,7 @@ impl Http {
         let built = |e: reqwest::Error| Error::Storage(e.to_string());
         Ok(Self {
             client: builder().build().map_err(built)?,
-            home: builder().no_proxy().build().map_err(built)?,
+            home: builder().build().map_err(built)?,
             name: name.into(),
             work,
             on_device_only: Arc::new(|| false),

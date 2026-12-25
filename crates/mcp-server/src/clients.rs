@@ -105,10 +105,28 @@ pub fn revoke(vault: &WorkspaceVault, id: &str) -> Result<bool, String> {
     })
 }
 
+fn ct_eq_str(a: &str, b: &str) -> bool {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
+
 /// The client this token belongs to, as a person set it up.
 pub fn find(vault: &WorkspaceVault, token: &str) -> Option<Client> {
     let hash = sha256_hex(token.trim().as_bytes());
-    read(vault).ok()?.into_iter().find(|c| c.token_hash == hash)
+    let mut matched = None;
+    for client in read(vault).ok()? {
+        if ct_eq_str(&client.token_hash, &hash) {
+            matched = Some(client);
+        }
+    }
+    matched
 }
 
 /// Lets a client in with the rights it has right now, and notes that it was here.

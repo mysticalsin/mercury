@@ -4,9 +4,40 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use workspace_core::tenant::EgressPolicy;
+
+/// Unconditionally blocked cloud metadata & link-local addresses (IMDSv1/v2, AWS/GCP/Azure/Alibaba).
+/// These are NEVER permitted even when an On-Prem operator configures an egress CIDR allowlist.
+pub fn is_metadata_or_link_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            v4.is_link_local() // 169.254.0.0/16 (AWS/GCP/Azure IMDS)
+                || v4.is_broadcast()
+                || oct[0] == 0 // 0.0.0.0/8
+                || oct == [100, 100, 100, 200] // Alibaba Cloud metadata
+        }
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() {
+                return false;
+            }
+            if let Some(inner) = inner_ipv4(v6)
+                && is_metadata_or_link_local(IpAddr::V4(inner))
+            {
+                return true;
+            }
+            let seg = v6.segments();
+            (seg[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+                || seg == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254] // AWS IPv6 IMDS fd00:ec2::254
+        }
+    }
+}
 
 /// Returns true when an IP address is private, link-local, metadata, multicast, or unspecified.
 pub fn is_blocked_ssrf_ip(ip: IpAddr, allow_loopback: bool) -> bool {
+    if is_metadata_or_link_local(ip) {
+        return true;
+    }
     match ip {
         IpAddr::V4(v4) => is_blocked_ipv4(v4, allow_loopback),
         IpAddr::V6(v6) => {
@@ -22,14 +53,17 @@ pub fn is_blocked_ssrf_ip(ip: IpAddr, allow_loopback: bool) -> bool {
                 || (seg[0] & 0xffc0) == 0xfe80 // Link-local (fe80::/10)
                 || (seg[0] & 0xffc0) == 0xfec0 // Old site-local (fec0::/10)
                 || seg[..3] == [0x64, 0xff9b, 1] // NAT64 inside one network (64:ff9b:1::/48)
+                || seg[0] == 0x2001 && seg[1] == 0x0000 // Teredo tunneling (2001::/32)
+                || seg[0] == 0x2001 && seg[1] == 0x0002 && seg[2] == 0 // IPv6 benchmarking (2001:2::/48)
         }
     }
 }
 
-/// The IPv4 address a mapped, compatible, NAT64 or 6to4 address leads to.
+/// The IPv4 address a mapped, translated (RFC 2765), compatible, NAT64 or 6to4 address leads to.
 fn inner_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
     let (high, low) = match v6.segments() {
         [0, 0, 0, 0, 0, 0 | 0xffff, high, low]
+        | [0, 0, 0, 0, 0xffff, 0, high, low] // RFC 2765 IPv4-translated (::ffff:0:0:0/96)
         | [0x64, 0xff9b, 0, 0, 0, 0, high, low]
         | [0x2002, high, low, ..] => (high, low),
         _ => return None,
@@ -53,16 +87,81 @@ fn is_blocked_ipv4(v4: Ipv4Addr, allow_loopback: bool) -> bool {
         || (oct[0] == 198 && (oct[1] == 18 || oct[1] == 19))
 }
 
+/// Checks if `ip` falls inside an operator-configured CIDR (`"10.20.0.0/16"` or `"fd12::/48"`).
+fn ip_in_cidr(ip: IpAddr, cidr: &str) -> bool {
+    let Some((net_str, prefix_str)) = cidr.trim().split_once('/') else {
+        return false;
+    };
+    let Ok(prefix) = prefix_str.parse::<u32>() else {
+        return false;
+    };
+    match (ip, net_str.parse::<IpAddr>()) {
+        (IpAddr::V4(addr), Ok(IpAddr::V4(net))) if prefix <= 32 => {
+            if prefix == 0 {
+                return true;
+            }
+            let mask = !0u32 << (32 - prefix);
+            (u32::from(addr) & mask) == (u32::from(net) & mask)
+        }
+        (IpAddr::V6(addr), Ok(IpAddr::V6(net))) if prefix <= 128 => {
+            if prefix == 0 {
+                return true;
+            }
+            let mask = !0u128 << (128 - prefix);
+            (u128::from(addr) & mask) == (u128::from(net) & mask)
+        }
+        _ => false,
+    }
+}
+
+/// Evaluates whether a resolved IP is permitted under `policy`.
+/// Cloud metadata and link-local addresses are ALWAYS blocked regardless of policy.
+pub fn is_ip_allowed_by_policy(ip: IpAddr, host: &str, policy: &EgressPolicy) -> bool {
+    if is_metadata_or_link_local(ip) {
+        return false;
+    }
+    match policy {
+        EgressPolicy::AirGapped => false,
+        EgressPolicy::SaasStrict => !is_blocked_ssrf_ip(ip, false),
+        EgressPolicy::LocalLoopback => {
+            let allow_loopback = host.eq_ignore_ascii_case("localhost")
+                || host == "127.0.0.1"
+                || host == "::1"
+                || host == "[::1]";
+            !is_blocked_ssrf_ip(ip, allow_loopback)
+        }
+        EgressPolicy::OnPremAllowlist { allowed_cidrs, allowed_hosts } => {
+            let host_ok = allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(host));
+            let cidr_ok = allowed_cidrs.iter().any(|c| ip_in_cidr(ip, c));
+            // In OnPremAllowlist mode, an IP must match an explicitly configured CIDR (or public IP of an allowed host),
+            // and never metadata/link-local (already rejected above) or unspecified/multicast.
+            if ip.is_multicast() || ip.is_unspecified() {
+                return false;
+            }
+            if cidr_ok {
+                return true;
+            }
+            host_ok && !is_blocked_ssrf_ip(ip, false)
+        }
+    }
+}
+
 /// Checks each address again at the moment of connecting, so a name cannot pass the URL check and
 /// then resolve somewhere private.
-struct GuardedDns;
+struct GuardedDns {
+    policy: EgressPolicy,
+}
 
 impl Resolve for GuardedDns {
     fn resolve(&self, name: Name) -> Resolving {
+        let policy = self.policy.clone();
         Box::pin(async move {
             let host = name.as_str();
+            if matches!(policy, EgressPolicy::AirGapped) {
+                return Err(format!("Air-gapped egress policy blocked outbound host '{host}'").into());
+            }
             let found: Vec<SocketAddr> = tokio::net::lookup_host((host, 0)).await?.collect();
-            if found.iter().any(|addr| is_blocked_ssrf_ip(addr.ip(), host == "localhost")) {
+            if found.is_empty() || found.iter().any(|addr| !is_ip_allowed_by_policy(addr.ip(), host, &policy)) {
                 return Err(format!("SSRF guard blocked host '{host}'").into());
             }
             Ok(Box::new(found.into_iter()) as Addrs)
@@ -72,10 +171,71 @@ impl Resolve for GuardedDns {
 
 /// Starting point for every outbound client: no system proxy, no redirects, and guarded name resolution.
 pub fn client_builder() -> reqwest::ClientBuilder {
+    client_builder_with_policy(EgressPolicy::LocalLoopback)
+}
+
+/// Outbound HTTP client builder bound to an explicit deployment/tenant `EgressPolicy`.
+pub fn client_builder_with_policy(policy: EgressPolicy) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(Arc::new(GuardedDns))
+        .dns_resolver(Arc::new(GuardedDns { policy }))
+}
+
+/// Validates an outbound URL against an explicit `EgressPolicy` (failing closed on DNS errors).
+pub async fn validate_outbound_url_with_policy(raw_url: &str, policy: &EgressPolicy) -> Result<String, String> {
+    if matches!(policy, EgressPolicy::AirGapped) {
+        return Err("Air-gapped deployment policy blocks all outbound network requests.".into());
+    }
+    let trimmed = raw_url.trim().trim_end_matches('/');
+    let allow_http_loopback = matches!(policy, EgressPolicy::LocalLoopback);
+    let url = url::Url::parse(trimmed)
+        .map_err(|_| "Outbound URL must use https:// (or http://localhost in local desktop mode).".to_string())?;
+    if url.scheme() != "https" && !(allow_http_loopback && url.scheme() == "http") {
+        return Err("Outbound URL must use https://.".into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("Malformed URL authority (userinfo '@' is forbidden).".into());
+    }
+    let host = url.host().ok_or("Malformed URL authority (no host).")?;
+    let host_str = url.host_str().unwrap_or("");
+    if url.scheme() == "http" {
+        let is_loopback = match host {
+            url::Host::Domain(name) => name.eq_ignore_ascii_case("localhost"),
+            url::Host::Ipv4(ip) => ip == Ipv4Addr::LOCALHOST,
+            url::Host::Ipv6(ip) => ip == Ipv6Addr::LOCALHOST,
+        };
+        if !is_loopback {
+            return Err("Plaintext http:// is only allowed for localhost / 127.0.0.1.".into());
+        }
+    }
+    match host {
+        url::Host::Ipv4(ip) => {
+            if !is_ip_allowed_by_policy(IpAddr::V4(ip), host_str, policy) {
+                return Err(format!("Egress policy blocked IP: {ip}"));
+            }
+        }
+        url::Host::Ipv6(ip) => {
+            if !is_ip_allowed_by_policy(IpAddr::V6(ip), host_str, policy) {
+                return Err(format!("Egress policy blocked IP: {ip}"));
+            }
+        }
+        url::Host::Domain(name) => {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((name, 0))
+                .await
+                .map_err(|_| format!("DNS resolution failed for host '{name}' (fail-closed)."))?
+                .collect();
+            if addrs.is_empty() {
+                return Err(format!("DNS returned no addresses for host '{name}' (fail-closed)."));
+            }
+            for sock in addrs {
+                if !is_ip_allowed_by_policy(sock.ip(), name, policy) {
+                    return Err(format!("Egress policy blocked host '{name}' resolving to {}", sock.ip()));
+                }
+            }
+        }
+    }
+    Ok(trimmed.to_string())
 }
 
 /// Validates an outbound URL (Custom MCP / BYO LLM / Enterprise URL) against SSRF attacks.
@@ -175,15 +335,19 @@ mod tests {
 
     #[tokio::test]
     async fn guarded_dns_refuses_private_answers_but_allows_localhost() {
+        let dns = GuardedDns { policy: EgressPolicy::LocalLoopback };
         let own_name = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
         for name in ["ip6-localhost", own_name.trim()].into_iter().filter(|name| !name.is_empty()) {
             // Machines differ in which of these names exist. Any that resolves privately must be refused.
             let Ok(found) = tokio::net::lookup_host((name, 0)).await else { continue };
             if found.into_iter().any(|addr| is_blocked_ssrf_ip(addr.ip(), false)) {
-                assert!(GuardedDns.resolve(name.parse().unwrap()).await.is_err(), "{name}");
+                assert!(dns.resolve(name.parse().unwrap()).await.is_err(), "{name}");
             }
         }
-        assert!(GuardedDns.resolve("localhost".parse().unwrap()).await.is_ok());
+        assert!(dns.resolve("localhost".parse().unwrap()).await.is_ok());
+
+        let saas_dns = GuardedDns { policy: EgressPolicy::SaasStrict };
+        assert!(saas_dns.resolve("localhost".parse().unwrap()).await.is_err());
     }
 
     #[test]
@@ -192,10 +356,15 @@ mod tests {
             "0.1.2.3",
             "240.0.0.1",
             "::10.0.0.1",
+            "::ffff:0:10.0.0.1", // RFC 2765 IPv4-translated
             "64:ff9b::a9fe:a9fe", // 169.254.169.254 through NAT64
             "64:ff9b:1::1",
             "2002:a00:1::1", // 10.0.0.1 through 6to4
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2", // Teredo
+            "2001:2::1", // IPv6 benchmarking
             "fec0::1",
+            "fd00:ec2::254", // AWS IPv6 IMDS
+            "100.100.100.200", // Alibaba IMDS
         ] {
             assert!(is_blocked_ssrf_ip(inside.parse().unwrap(), true), "{inside}");
         }
@@ -204,6 +373,23 @@ mod tests {
         }
         assert!(!is_blocked_ssrf_ip("::1".parse().unwrap(), true));
         assert!(is_blocked_ssrf_ip("::1".parse().unwrap(), false));
+    }
+
+    #[tokio::test]
+    async fn egress_policy_enforces_airgap_onprem_allowlist_and_imds_hard_deny() {
+        assert!(validate_outbound_url_with_policy("https://93.184.216.34", &EgressPolicy::AirGapped).await.is_err());
+        assert!(validate_outbound_url_with_policy("http://127.0.0.1:11434", &EgressPolicy::SaasStrict).await.is_err());
+        assert!(validate_outbound_url_with_policy("https://nonexistent.invalid", &EgressPolicy::SaasStrict).await.is_err());
+
+        // OnPremAllowlist allows corporate internal vLLM subnet, while ALWAYS denying IMDS even under 0.0.0.0/0
+        let onprem = EgressPolicy::OnPremAllowlist {
+            allowed_cidrs: vec!["10.42.0.0/16".into(), "0.0.0.0/0".into()],
+            allowed_hosts: vec![],
+        };
+        assert!(validate_outbound_url_with_policy("https://10.42.1.50/v1", &onprem).await.is_ok());
+        assert!(validate_outbound_url_with_policy("https://169.254.169.254/latest", &onprem).await.is_err());
+        assert!(validate_outbound_url_with_policy("https://[fd00:ec2::254]/latest", &onprem).await.is_err());
+        assert!(validate_outbound_url_with_policy("https://100.100.100.200/latest", &onprem).await.is_err());
     }
 
     #[tokio::test]

@@ -42,7 +42,7 @@ fn keychain_on() -> bool {
 /// True when `stored` refers to a sealed secret (macOS Keychain or AES-256-GCM envelope),
 /// rather than unsealed plain text.
 pub fn is_sealed(stored: &str) -> bool {
-    stored.starts_with("rain-lock-v1:") || stored.starts_with("keychain:")
+    workspace_core::crypto::is_sealed_envelope(stored) || stored.starts_with("keychain:")
 }
 
 /// A key file, or `None` when there is none. A damaged one is never replaced.
@@ -560,5 +560,182 @@ mod tests {
     fn secrets_never_reach_a_command_line() {
         let source = include_str!("secrets.rs");
         assert!(!source.contains(concat!("Command", "::new")));
+    }
+
+    #[test]
+    fn tenant_keyring_isolates_rotates_and_crypto_shreds_per_tenant_keys() {
+        let home = tempdir().unwrap();
+        let keyring = TenantKeyring::open(home.path());
+        let s_a = keyring.seal_for_tenant("bank_a", "ws_1", "pat", "item_1", "sec_pat_alpha").unwrap();
+        assert!(s_a.starts_with("rain-hkdf-v2:"));
+        assert!(is_sealed(&s_a));
+
+        // Bank A reads its own secret; Bank B or wrong workspace/item cannot open it.
+        assert_eq!(keyring.open_for_tenant("bank_a", "ws_1", "pat", "item_1", &s_a).unwrap(), "sec_pat_alpha");
+        assert!(keyring.open_for_tenant("bank_b", "ws_1", "pat", "item_1", &s_a).is_err());
+        assert!(keyring.open_for_tenant("bank_a", "ws_2", "pat", "item_1", &s_a).is_err());
+        assert!(keyring.open_for_tenant("bank_a", "ws_1", "pat", "item_2", &s_a).is_err());
+
+        // Rotating key increments version; old version remains readable while active version seals v2.
+        let v2 = keyring.rotate_tenant_key("bank_a").unwrap();
+        assert_eq!(v2, 2);
+        let s_a2 = keyring.seal_for_tenant("bank_a", "ws_1", "pat", "item_1", "sec_pat_alpha_v2").unwrap();
+        assert_eq!(keyring.open_for_tenant("bank_a", "ws_1", "pat", "item_1", &s_a).unwrap(), "sec_pat_alpha");
+        assert_eq!(keyring.open_for_tenant("bank_a", "ws_1", "pat", "item_1", &s_a2).unwrap(), "sec_pat_alpha_v2");
+
+        // Crypto-shredding Bank A renders all Bank A ciphertexts permanently unreadable without affecting Bank B.
+        let s_b = keyring.seal_for_tenant("bank_b", "ws_1", "pat", "item_1", "sec_pat_beta").unwrap();
+        keyring.crypto_shred_tenant("bank_a").unwrap();
+        assert!(keyring.open_for_tenant("bank_a", "ws_1", "pat", "item_1", &s_a).is_err());
+        assert!(keyring.open_for_tenant("bank_a", "ws_1", "pat", "item_1", &s_a2).is_err());
+        assert_eq!(keyring.open_for_tenant("bank_b", "ws_1", "pat", "item_1", &s_b).unwrap(), "sec_pat_beta");
+    }
+}
+
+/// Per-tenant envelope key manager (`TenantKEK` wrapped by root machine/KMS key, HKDF-SHA256 DEKs,
+/// key rotation, and instant cryptographic shredding on tenant offboarding).
+#[derive(Clone, Debug)]
+pub struct TenantKeyring {
+    home: std::path::PathBuf,
+}
+
+impl TenantKeyring {
+    pub fn open(home: impl Into<std::path::PathBuf>) -> Self {
+        Self { home: home.into() }
+    }
+
+    fn root_kek(&self) -> Result<[u8; 32], String> {
+        let encoded = machine_key(&self.home)?;
+        let raw = B64.decode(encoded.trim()).map_err(|_| "Corrupted root KEK.".to_string())?;
+        raw.try_into().map_err(|_| "Root KEK must be 32 bytes.".to_string())
+    }
+
+    fn tenant_dir(&self, tenant_id: &str) -> Result<std::path::PathBuf, String> {
+        let valid = workspace_core::tenant::TenantId::parse(tenant_id)?;
+        Ok(self.home.join("TenantKeys").join(valid.as_str()))
+    }
+
+    fn key_path(&self, tenant_id: &str, version: u32) -> Result<std::path::PathBuf, String> {
+        Ok(self.tenant_dir(tenant_id)?.join(format!("v{version}.kek")))
+    }
+
+    /// Returns the highest active key version for `tenant_id` (creating v1 lazily if absent).
+    pub fn active_version(&self, tenant_id: &str) -> Result<u32, String> {
+        let dir = self.tenant_dir(tenant_id)?;
+        let mut latest = 0u32;
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let s = name.to_string_lossy();
+                if let Some(num) = s.strip_prefix('v').and_then(|rest| rest.strip_suffix(".kek"))
+                    && let Ok(v) = num.parse::<u32>()
+                {
+                    latest = latest.max(v);
+                }
+            }
+        }
+        if latest == 0 {
+            self.create_tenant_key(tenant_id, 1)?;
+            return Ok(1);
+        }
+        Ok(latest)
+    }
+
+    fn create_tenant_key(&self, tenant_id: &str, version: u32) -> Result<[u8; 32], String> {
+        let root = self.root_kek()?;
+        let mut raw_kek = [0u8; 32];
+        SystemRandom::new()
+            .fill(&mut raw_kek)
+            .map_err(|_| "CSPRNG failure creating tenant KEK".to_string())?;
+        let wrap_aad = workspace_core::crypto::build_aad(tenant_id, "_kek", "tenant_kek", tenant_id, version);
+        let wrapped = workspace_core::crypto::encrypt_hkdf_with_aad(&raw_kek, &root, &wrap_aad)?;
+        let path = self.key_path(tenant_id, version)?;
+        create_key(&path, &wrapped)?;
+        self.load_tenant_key(tenant_id, version)
+    }
+
+    fn load_tenant_key(&self, tenant_id: &str, version: u32) -> Result<[u8; 32], String> {
+        let path = self.key_path(tenant_id, version)?;
+        let wrapped = fs::read_to_string(&path)
+            .map_err(|_| format!("Tenant key v{version} for '{tenant_id}' is unavailable or shredded."))?;
+        let root = self.root_kek()?;
+        let wrap_aad = workspace_core::crypto::build_aad(tenant_id, "_kek", "tenant_kek", tenant_id, version);
+        let unwrapped = workspace_core::crypto::decrypt_hkdf_with_aad(&wrapped, &root, &wrap_aad)?;
+        unwrapped.try_into().map_err(|_| "Invalid unwrapped tenant KEK length.".to_string())
+    }
+
+    /// Generates and persists a fresh `v(N+1)` KEK for `tenant_id`, returning the new version.
+    pub fn rotate_tenant_key(&self, tenant_id: &str) -> Result<u32, String> {
+        let next = self.active_version(tenant_id)?.saturating_add(1);
+        self.create_tenant_key(tenant_id, next)?;
+        Ok(next)
+    }
+
+    /// Cryptographically shreds all KEK versions for `tenant_id`, rendering all ciphertexts permanently unreadable.
+    pub fn crypto_shred_tenant(&self, tenant_id: &str) -> Result<usize, String> {
+        let dir = self.tenant_dir(tenant_id)?;
+        let mut shredded = 0usize;
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    // Overwrite key bytes before unlinking to reduce residual recovery window.
+                    let _ = fs::write(&p, [0u8; 128]);
+                    let _ = fs::remove_file(&p);
+                    shredded += 1;
+                }
+            }
+        }
+        let _ = fs::remove_dir(&dir);
+        Ok(shredded)
+    }
+
+    /// Seals plaintext under the tenant's active KEK with HKDF-SHA256 and full structured AAD.
+    pub fn seal_for_tenant(
+        &self,
+        tenant_id: &str,
+        workspace_id: &str,
+        resource_kind: &str,
+        resource_id: &str,
+        plaintext: &str,
+    ) -> Result<String, String> {
+        let version = self.active_version(tenant_id)?;
+        let kek = self.load_tenant_key(tenant_id, version)?;
+        let aad = workspace_core::crypto::build_aad(tenant_id, workspace_id, resource_kind, resource_id, version);
+        workspace_core::crypto::encrypt_hkdf_with_aad(plaintext.as_bytes(), &kek, &aad)
+    }
+
+    /// Opens a tenant-sealed ciphertext trying active -> older key versions with exact AAD verification.
+    pub fn open_for_tenant(
+        &self,
+        tenant_id: &str,
+        workspace_id: &str,
+        resource_kind: &str,
+        resource_id: &str,
+        sealed: &str,
+    ) -> Result<String, String> {
+        let dir = self.tenant_dir(tenant_id)?;
+        let mut versions = Vec::new();
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let s = name.to_string_lossy();
+                if let Some(num) = s.strip_prefix('v').and_then(|rest| rest.strip_suffix(".kek"))
+                    && let Ok(v) = num.parse::<u32>()
+                {
+                    versions.push(v);
+                }
+            }
+        }
+        versions.sort_unstable_by(|a, b| b.cmp(a));
+        for v in versions {
+            if let Ok(kek) = self.load_tenant_key(tenant_id, v) {
+                let aad = workspace_core::crypto::build_aad(tenant_id, workspace_id, resource_kind, resource_id, v);
+                if let Ok(plain) = workspace_core::crypto::decrypt_hkdf_with_aad(sealed, &kek, &aad) {
+                    return String::from_utf8(plain).map_err(|_| "Decrypted secret is not UTF-8.".to_string());
+                }
+            }
+        }
+        Err("Tenant secret could not be decrypted for this tenant/resource context.".into())
     }
 }

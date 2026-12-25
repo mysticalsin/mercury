@@ -281,7 +281,13 @@ fn run(vault: &WorkspaceVault, client: &Client, name: &str, args: &Value) -> Res
             json!({ "orbs": orbs, "runs": runs })
         }
         "run_orb" => {
-            let request = RunOrbRequest { prompt: text("prompt"), trigger_key: text("triggerKey"), manual: true, started_by: Some(client.name.clone()), ..Default::default() };
+            let request = RunOrbRequest {
+                prompt: text("prompt"),
+                trigger_key: text("triggerKey"),
+                manual: client.access >= Access::Full,
+                started_by: Some(client.name.clone()),
+                ..Default::default()
+            };
             json!(run_orb(vault, &need("orbId"), request).map_err(|e| e.to_string())?)
         }
         "list_skills" => json!({ "skills": vault.load_skills() }),

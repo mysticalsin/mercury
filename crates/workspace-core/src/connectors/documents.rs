@@ -33,7 +33,11 @@ pub(super) fn open(id: &str, name: &str, paths: &[PathBuf], vault: &Path) -> Res
     let obsidian = id == "obsidian";
     let mut roots: Vec<(String, PathBuf)> = Vec::new();
     for path in paths {
-        fs::read_dir(path).map_err(|e| ConnectorError::opening(name, path, &e, false))?;
+        let canonical = fs::canonicalize(path).map_err(|e| ConnectorError::opening(name, path, &e, false))?;
+        if let Some(reason) = crate::tenant::is_blocked_host_path(&canonical) {
+            return Err(ConnectorError::failed(reason));
+        }
+        fs::read_dir(&canonical).map_err(|e| ConnectorError::opening(name, path, &e, false))?;
         let key = if obsidian { format!("obsidian:{}", folder_name(path)) } else { format!("local:{}", path.display()) };
         if roots.iter().all(|(_, known)| known != path) {
             let same = roots.iter().filter(|(k, _)| *k == key || k.starts_with(&format!("{key} "))).count();

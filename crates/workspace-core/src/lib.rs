@@ -23,6 +23,7 @@ pub mod search;
 pub mod seed;
 pub mod state;
 pub mod style;
+pub mod tenant;
 mod trash;
 mod vault;
 
@@ -38,10 +39,13 @@ pub use connectors::{
     disconnect_connector, list_connectors, remove_account_items, save_account_items, sync_connector, update_connector,
 };
 pub use archive::{Export, ZipImportReport};
-pub use crypto::{decrypt_note_body, encrypt_note_body};
+pub use crypto::{
+    build_aad, decrypt_bytes_with_aad, decrypt_hkdf_with_aad, decrypt_note_body, encrypt_bytes_v2,
+    encrypt_hkdf_with_aad, encrypt_note_body, is_sealed_envelope,
+};
 pub use defense::{
-    DefenseResult, ExcludedPassage, LocalFirewallPreview, ThreatFinding, count_invisible_smuggling, preview_privacy_firewall,
-    scan_prompt_threats, scrub_secrets,
+    DefenseResult, ExcludedPassage, FirewallClearedPayload, LocalFirewallPreview, ThreatFinding,
+    count_invisible_smuggling, preview_privacy_firewall, scan_prompt_threats, scrub_financial_dlp, scrub_secrets,
 };
 pub use files::Problem;
 pub use format::{
