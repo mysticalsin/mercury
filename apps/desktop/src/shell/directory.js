@@ -267,7 +267,7 @@ function connectionPage(data,focus=''){
       ${c.kind==='program'&&c.running?button('Stop','conn-stop','','quiet'):''}</div>
     ${c.kind==='program'&&!c.running?'<p class="dialog-hint">The program is not running. It starts when you press Check, or when you say yes to a call of an agent.</p>':''}
     <h3>How far each agent may go</h3>
-    <p class="dialog-hint">Only in your own private chats and schedules. Changes follow the agent’s permission. Deleting and paying always ask.</p>
+    <p class="dialog-hint">Only in your own private chats and schedules. Changes follow the agent’s permission. Sending, deleting and paying always ask.</p>
     ${c.kind==='app'?'':'<p class="dialog-hint">Read gives only the tools this server marks as read only. That mark is its own word, so the first use of each asks you.</p>'}
     ${people||'<small>You have no agents in this workspace.</small>'}
     <h3>Tools</h3>

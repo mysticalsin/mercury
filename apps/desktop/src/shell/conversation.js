@@ -13,6 +13,7 @@ import {requestCard} from './decisions.js'
 import {repeatable,everyProgress,threadLines} from './for-every.js'
 import {mailDone,mailHeld} from './mail-card.js'
 import {screenCard} from './screen-card.js'
+import {retaughtNote} from './team-share.js'
 import {readyCard} from './ready.js'
 import {outcomeLines,heldLine,hasStanding} from './appcall.js'
 import {tray} from './tray.js'
@@ -337,6 +338,7 @@ export function composer(thread,kind='main'){
     ['handoff',d.handoff,'Previous result'],['skill',d.skill,get(d.skill)?.name||d.skill]].filter(([,id])=>id)
   return `<div class="compose-wrap">
     ${usedUpNote(thread.model||target.model,thread.id)}
+    ${retaughtNote(actorFor(thread),button('Read it','agent-details',actorFor(thread).id,'quiet'))}
     ${kind==='main'?tray():''}
     <form class="composer ${kind==='main'?'':'mini'}" data-thread="${thread.id}" data-context="${kind}">
       ${chips.length?`<div class="chips flex wrap">${chips.map(([type,key,name])=>button(h(name)+icon('X',12),'remove-chip',thread.id+'|'+type+'|'+key,'btn')).join('')}</div>`:''}

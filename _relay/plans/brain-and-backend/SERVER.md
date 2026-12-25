@@ -120,7 +120,9 @@ The rules are one table in one file. The door registers exactly those paths, so 
 - One worker runs the jobs of everybody. A job acts only for the person who asked, with that person's notes and that person's connected apps. This is how `Ctx` already works for a job's owner.
 - Schedules run at their time with every Mac off. A step that needs a yes waits for its owner, on any device.
 - After a restart nothing repeats by itself: running work is marked for review, a send with an unknown end stays "Not certain". This is how it works on the Mac.
-- Words written by another person count as outside words. A run that has read them gets no "always allow", its memories wait for review, and a send shows the exact message.
+- Words written by another person that no admin approved for the workspace count as outside words, and the model is told who wrote them. A run that has read them asks before everything above reading, also with "Just do it", and gets no "always allow". Its memories wait for review.
+- A send shows the exact message at every level.
+- What a person shared with a team ends with that person: removed or switched off, nobody's search, chat or agent finds it, and running work that used it stops. It is back when they come back. A person who is removed or switched off gets no new run in any way.
 - The company's model keys are used, set by an admin, with a limit per person and for the company, and one switch that stops all agents.
 
 ### What is on the Mac only

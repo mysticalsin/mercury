@@ -8,7 +8,7 @@ import {findSchedule,cadence} from './schedule-language.js'
 import {scheduleEditor} from './schedules.js'
 import {face} from './icons.js'
 import {$,area,button,checkbox,checked,confirmAction,dialog,disabled,field,footer,h,on,rev,row,select,toast} from './ui.js'
-import {teamButton,teamName} from './team-share.js'
+import {teamButton,teamName,retaughtNote} from './team-share.js'
 import {offered} from '../place.ts'
 
 const presets=['Chase late invoices','Find leads in Toronto','Draft this week’s posts','Sort my inbox','Screen applicants','Answer support tickets']
@@ -89,6 +89,7 @@ function agentForm(spec,edit,schedule) {
     <div class="field-row">${select('model','Model',s.session.capabilities.models,spec.model||s.ws.member.ownModel||s.ws.workspace.model)}</div>
     <div class="field-row">${select('effort','Thinking',efforts,spec.effort||s.ws.workspace.effort)}${select('permission','Permission',spec.sharedTeam?permissions.filter(p=>p!=='Just do it'):permissions,spec.permission)}</div>
     <p class="dialog-hint card-dropped" role="status" hidden>A card is waiting. With Read only, what it asks is dropped and not done.</p>
+    <small>Whatever the permission, anything it sends shows you the exact message first.</small>
     ${!lead&&canShare?select('scope','Who can use it',[['private','Just me'],['workspace','Workspace']],spec.scope):''}
     ${select('reports','Reports to',[['','No manager'],...s.ws.members.map(m=>[m.address,m.name])],spec.reports)}
     <small>Owner · ${h(spec.owner||s.ws.actor)}. Sharing exposes instructions and rules to workspace members. Conversations stay separate.</small>
@@ -153,6 +154,7 @@ on('agent-details',id=>{
   const imported=all('agentImport').find(item=>item.roles.some(role=>role.agent===a.id))
   const box=dialog('How '+a.name+' works',`<div class="line"><div class="flex">${face(a,38)}<div><h3>${h(a.name)}</h3><small>${h(a.title)}</small></div></div>
     ${mine(a)&&!a.archived?teamButton(a)+button('Edit','agent-edit',a.id,'btn'):''}</div>
+    ${retaughtNote(a)}
     <p>${h(a.purpose)}</p>
     ${[['Instructions',a.instructions],['Rules',a.rules],
       ['Stops and asks before',(a.stops||[]).filter(stop=>stop.on).map(stop=>stop.text).join('\n')],

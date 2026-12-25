@@ -291,7 +291,8 @@ function settings(a) {
   if(s.pane==='Permission') return `${back(s.pane)}<div class="stack runner-settings">
     <div>${button(h(a.permission)+icon('ChevronDown',13),'permission',a.id,'btn',disabled(!mine(a)))}</div>
     <p>Read only keeps results in chat. Ask me first waits for your approval to save a file, draft or memory.</p>
-    <p>Just do it saves new pages, files, notes, tasks, drafts and memory suggestions from your private chats without asking. Changes in connected apps that allow it run too. Paying and deleting still ask.</p></div>`
+    <p>Just do it saves new pages, files, notes, tasks, drafts and memory suggestions from your private chats without asking. Changes in connected apps that allow it run too. Sending, paying and deleting still ask.</p>
+    <p>At every level, anything the agent sends shows you the exact message first. Once it has read a colleague’s words, it asks before every change.</p></div>`
   function setting(key,value,cmd='subpanel',id=key) {
     const body=`<span>${key}</span><span class="fill">${h(value)}</span>`
     return cmd?button(body+icon('ChevronRight',14),cmd,id,'agent-setting'):`<div class="agent-setting">${body}</div>`
@@ -306,7 +307,7 @@ function settings(a) {
 on('permission',(id,el)=>{
   const agent=get(id)
   const settings=s.rail==='Agent settings' && s.pane==='Permission'
-  const options=[['Ask me first','Review writes one at a time.'],['Read only','Keep results in chat.'],['Just do it','Save new private items without asking.']]
+  const options=[['Ask me first','Review writes one at a time.'],['Read only','Keep results in chat.'],['Just do it','Save new private items without asking. Sending still asks.']]
   menu(el,(settings?'':`<small>How ${h(agent.name)} works</small>`)+options.map(([opt,desc])=>
     button(`<span class="fill">${opt}${settings?'':'<small>'+desc+'</small>'}</span>${opt===agent.permission?icon('Check',14):''}`,
       'agent-permission',id+'|'+opt,'menu-item',disabled(opt==='Just do it' && (agent.scope==='workspace'||!!agent.sharedTeam)))).join(''),{width:settings?200:285})
@@ -314,7 +315,7 @@ on('permission',(id,el)=>{
 on('agent-permission',key=>{
   const [id,permission]=key.split('|')
   const apply=()=>action('agent.change',{...rev(get(id)),changes:{permission}})
-  if(permission==='Just do it') return confirmAction('Allow local writes?','In private chats, new pages, files, notes, tasks, drafts and memory suggestions are saved without asking. Changes in connected apps that allow it run too. Paying and deleting still ask.','Just do it',apply)
+  if(permission==='Just do it') return confirmAction('Allow local writes?','In private chats, new pages, files, notes, tasks, drafts and memory suggestions are saved without asking. Changes in connected apps that allow it run too. Paying and deleting still ask, and anything sent shows you the exact message first.','Just do it',apply)
   if(permission==='Read only' && cardWaits(id)) return confirmAction('A card is waiting',get(id).name+' may only read after this, so what its card asks is dropped and not done.','Change to Read only',apply)
   return apply()
 })
