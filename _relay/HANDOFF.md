@@ -9,8 +9,9 @@ Every ticket of `_relay/plans/brain-and-backend/README.md` that does not wait fo
 ## Where the code is
 
 - Repository: GitHub `mysticalsin/mercury`, private. **Push only there, never to Azure** (`scripts/pre-push` refuses anything else).
-- `tony/join-all` = `9cdf3873`: all 22 repair packages, **completely checked**.
-- `tony/join-next` = newer: the repairs of three reviewers, passwords in one's own notes, the second round of the hosting guide, what rests after a restore, evidence. **Checked so far: the whole interface (`956 passed`), Clippy for the changed crates, and 141 Rust tests of what changed. The complete Rust run and the Mac shell are still to do.**
+- `tony/join-all` = the newest **completely checked** state (`9cdf3873` with all 22 repair packages, or newer).
+- `tony/join-next` = the newest state. New in it: the repairs of three reviewers, passwords in one's own notes, the second round of the hosting guide, what rests after a restore, evidence. Checked so far: the whole interface (`956 passed`), Clippy for the changed crates, 141 Rust tests of what changed.
+- **A script on the owner's Mac waits for power (its charger gives 8 W) and for 15 GB of free disk space. Then it does steps 1 to 5 below by itself**, moves `tony/join-all` and `tony/join-two` when all is green, and writes what came out as the last section of `_relay/evidence/RESULTS.md`. Without such a section it has not run to its end.
 - 55 of 65 tickets joined. S13 and R4 (proof) are nearly done. Eight wait for the owner: M8, M11, M12, S14, S15, R1, R2, R3.
 - `main` is merged by the owner only.
 
