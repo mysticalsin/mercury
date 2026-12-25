@@ -161,7 +161,7 @@ Not tried: a real microphone, two sides of a real call, a headset that is taken 
 
 ## The guide, read by somebody who has nothing else (24 Dec 2026, `fe29200`)
 
-Two testers got only `docs/hosting` and a computer. The first hour: 11 steps went well, 6 partly, 4 were not possible on this Mac. Getting everything back from a backup: 13 went well, 2 partly, 2 failed, 2 were not possible. The restore itself worked. The 26 gaps they found are listed in `../plans/open-repairs/use/` until they are closed.
+Two testers got only `docs/hosting` and a computer. The first hour: 11 steps went well, 6 partly, 4 were not possible on this Mac. Getting everything back from a backup: 13 went well, 2 partly, 2 failed, 2 were not possible. The restore itself worked. The 26 gaps they found, and what became of each, are in `USED.md`.
 
 ## Sources on this Mac (24 Dec 2026, acceptance rows I04, I05, I06, I09 and J03)
 
@@ -171,3 +171,26 @@ Two testers got only `docs/hosting` and a computer. The first hour: 11 steps wen
 | I05, I06 | Invented databases of Apple Notes, Messages, Reminders, Things, WhatsApp and Podcasts, and a folder of an Obsidian vault, are read while the app that owns them has them open | everything arrives, and every file of the source is the same afterwards, byte for byte (38 tests; each reading checks it). Not tried: Tony's own databases, on purpose |
 | I09 | The folder is left connected, a new file is added, nobody presses anything | it arrived by itself after 15.3 minutes (Mercury looks every 15). Paused: a second new file did not arrive in 25 minutes |
 | J03 | The brain on a 60 Hz and a 120 Hz screen | a test runs both for the same time and finds the same position (`brain-motion.test.ts`). Not watched on two real screens |
+
+## The guide again, by two others (25 Dec 2026, `410f434`)
+
+After the 26 gaps were closed, two new testers got only `docs/hosting` and a computer. Nobody was blocked.
+
+| Part | Went well | Partly | Not possible on this Mac | New faults |
+| --- | --- | --- | --- | --- |
+| The first hour | 14 | 5 | 3 | 10 |
+| Getting everything back | 15 | 2 | 1 | 9 |
+
+The restore worked on the page ("Your backup is back: 4 people, 5 notes, 7 chats, 1 file") and by command. A wrong key, a damaged file and a cut file were each refused in a sentence. Old passwords, sessions, keys for AI tools, public links and codes behaved as the guide says. The 19 faults were repaired in `41b71a9a`; the corrected steps were read against the source and are checked by a test for every name they quote, but nobody has followed them again. Not tried: the pages of the hosts, the steps in the Mac app, the icon on a phone, the two `docker compose` lines, a backup of a newer version.
+
+## All 22 repair packages together (25 Dec 2026, 01:34 Toronto, `9cdf3873`)
+
+| Check | Result |
+| --- | --- |
+| Interface | `Tests 951 passed (951)`, types and build exit 0 |
+| Rust, all crates | `60 programs, 2957 passed, 0 failed, 22 ignored` |
+| Mac shell | 72, 2 and 3 passed |
+| Clippy, workspace and Mac shell | no warning |
+| Pages, `look.mjs`, `410f434` | 64 for one person, 60 for a server's owner, 60 for a member, 60 on a phone: no finding. With the largest text one overlap on a phone, seen by eye and repaired (`a14361b7`) |
+| Security review | 102 findings, 102 closed (`SECURITY-REVIEW.md`) |
+| Use by hand | 211 faults, 4 open (`USED.md`, `../plans/open-repairs/README.md`) |
