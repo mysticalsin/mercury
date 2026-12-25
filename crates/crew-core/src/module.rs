@@ -235,6 +235,7 @@ pub static MODULES: &[&Module] = &[
     &crate::transcription::MODULE,
     &crate::updates::MODULE,
     &crate::workspaces::MODULE,
+    &crate::tenancy::MODULE,
 ];
 
 pub fn all() -> impl Iterator<Item = &'static Module> {

@@ -12,7 +12,6 @@ use crate::catalog::AREAS;
 use crate::extract::TEXT_LIMIT;
 use crate::fields::{Id, Line, List, Text, parse};
 use crate::library::{Audience, Share, check_audience};
-use crate::store::exists;
 use crate::{Action, Config, Ctx, Entry, Module, Result, brain, valid};
 
 const CHUNK_SIZE: usize = 25;
@@ -199,10 +198,31 @@ fn process_one_chunk(ctx: &Ctx, entry: &mut Entry) -> Result<bool> {
 }
 
 fn tick(db: &Connection, config: &std::sync::Arc<Config>, _now: i64) -> Result<()> {
+    // Cancel any orphaned queued imports whose owner is no longer a workspace member (prevents cross-tenant starvation).
+    let orphan: Option<String> = db
+        .query_row(
+            "SELECT e.id FROM entries e \
+             WHERE e.kind='import' AND json_extract(e.data,'$.status')='queued' \
+               AND NOT EXISTS (SELECT 1 FROM members m WHERE m.workspace=e.workspace AND m.address=e.owner) \
+             ORDER BY e.created, e.rowid LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(orphan_id) = orphan {
+        db.execute("DELETE FROM import_chunks WHERE entry=?", [&orphan_id])?;
+        db.execute(
+            "UPDATE entries SET data=json_set(data,'$.status','cancelled'), version=version+1 WHERE id=?",
+            [&orphan_id],
+        )?;
+    }
+
     let next: Option<(String, String, String)> = db
         .query_row(
-            "SELECT id,workspace,owner FROM entries WHERE kind='import' AND json_extract(data,'$.status')='queued' \
-             ORDER BY created,rowid LIMIT 1",
+            "SELECT e.id, e.workspace, e.owner FROM entries e \
+             JOIN members m ON m.workspace=e.workspace AND m.address=e.owner \
+             WHERE e.kind='import' AND json_extract(e.data,'$.status')='queued' \
+             ORDER BY e.created, e.rowid LIMIT 1",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
@@ -210,10 +230,6 @@ fn tick(db: &Connection, config: &std::sync::Arc<Config>, _now: i64) -> Result<(
     let Some((id, workspace, owner)) = next else {
         return Ok(());
     };
-    if !exists(db, "SELECT 1 FROM members WHERE workspace=? AND address=?", params![workspace, owner])? {
-        db.execute("DELETE FROM import_chunks WHERE entry=?", [&id])?;
-        return Ok(());
-    }
     let ctx = Ctx::new(db, &workspace, &owner, config)?;
     if let Some(mut entry) = ctx.load(&id)? {
         let _ = process_one_chunk(&ctx, &mut entry)?;

@@ -1,6 +1,7 @@
 //! Transactional SQLite store and the single read boundary for a workspace.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -14,11 +15,66 @@ use crate::entry::Entry;
 use crate::error::{Error, Result, allow, require, stale};
 use crate::module;
 
+#[cfg(feature = "sim")]
+pub mod sim_env {
+    use std::cell::Cell;
+
+    thread_local! {
+        static ENABLED: Cell<bool> = const { Cell::new(false) };
+        static CLOCK_MS: Cell<i64> = const { Cell::new(1_767_225_600_000) };
+        static RNG: Cell<u64> = const { Cell::new(0x9E37_79B9_7F4A_7C15) };
+    }
+
+    pub fn enable(seed: u64, start_ms: i64) {
+        ENABLED.set(true);
+        CLOCK_MS.set(start_ms);
+        RNG.set(seed.max(1));
+    }
+
+    pub fn disable() {
+        ENABLED.set(false);
+    }
+
+    pub fn set_clock(ms: i64) {
+        CLOCK_MS.set(ms);
+    }
+
+    pub fn advance(delta_ms: i64) -> i64 {
+        let next = CLOCK_MS.get().saturating_add(delta_ms);
+        CLOCK_MS.set(next);
+        next
+    }
+
+    fn next_u64() -> u64 {
+        let mut x = RNG.get().wrapping_add(0x9E37_79B9_7F4A_7C15);
+        RNG.set(x);
+        x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        x ^ (x >> 31)
+    }
+
+    pub(crate) fn maybe_now() -> Option<i64> {
+        ENABLED.get().then(|| CLOCK_MS.get())
+    }
+
+    pub(crate) fn maybe_uid() -> Option<String> {
+        ENABLED.get().then(|| format!("{:016x}{:016x}", next_u64(), next_u64()))
+    }
+}
+
 pub fn now() -> i64 {
+    #[cfg(feature = "sim")]
+    if let Some(ms) = sim_env::maybe_now() {
+        return ms;
+    }
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
 pub fn uid() -> String {
+    #[cfg(feature = "sim")]
+    if let Some(id) = sim_env::maybe_uid() {
+        return id;
+    }
     uuid::Uuid::new_v4().simple().to_string()
 }
 
@@ -163,8 +219,31 @@ impl Store {
         }
         let db = Connection::open(&self.path)?;
         db.busy_timeout(Duration::from_secs(8))?;
-        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;")?;
+        db.execute_batch(
+            "PRAGMA foreign_keys=ON; \
+             PRAGMA synchronous=NORMAL; \
+             PRAGMA secure_delete=ON; \
+             PRAGMA cache_size=-16000; \
+             PRAGMA temp_store=MEMORY; \
+             PRAGMA mmap_size=268435456;",
+        )?;
         Ok(db)
+    }
+
+    fn return_conn(&self, db: Connection) {
+        const MAX_POOL_CONNS: usize = 16;
+        let mut pool = self.pool.lock().expect("pool");
+        if pool.len() < MAX_POOL_CONNS {
+            pool.push(db);
+        }
+    }
+
+    /// Checkpoints and truncates the SQLite WAL cleanly during graceful shutdown.
+    pub fn checkpoint_truncate(&self) -> Result<()> {
+        let db = self.connect()?;
+        let res = db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").map_err(Into::into);
+        self.return_conn(db);
+        res
     }
 
     fn migrate(&self) -> Result<()> {
@@ -196,7 +275,7 @@ impl Store {
                 return Err(error);
             }
         }
-        self.pool.lock().expect("pool").push(db);
+        self.return_conn(db);
         Ok(())
     }
 
@@ -229,7 +308,7 @@ impl Store {
         if result.is_err() && !db.is_autocommit() {
             db.execute_batch("ROLLBACK")?;
         }
-        self.pool.lock().expect("pool").push(db);
+        self.return_conn(db);
         result
     }
 
@@ -237,8 +316,18 @@ impl Store {
         self.transaction("BEGIN", f)
     }
 
+    /// One immediate write transaction that does NOT emit an SSE revision broadcast
+    /// (used for session heartbeats and usage metering to prevent idle broadcast storms).
+    pub fn write_silent<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.transaction("BEGIN IMMEDIATE", f)
+    }
+
     /// One immediate write transaction. Any error rolls back everything.
     pub fn write<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.write_for("", f)
+    }
+
+    fn write_for<T>(&self, workspace: &str, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let (value, touched) = self.transaction("BEGIN IMMEDIATE", |db| {
             let before = db.total_changes();
             let value = f(db)?;
@@ -248,7 +337,7 @@ impl Store {
             Ok((value, db.total_changes() != before))
         })?;
         if touched {
-            let _ = self.events.send(Event::Revision { workspace: String::new() });
+            let _ = self.events.send(Event::Revision { workspace: workspace.into() });
         }
         Ok(value)
     }
@@ -258,7 +347,7 @@ impl Store {
     }
 
     pub fn edit<T>(&self, workspace: &str, actor: &str, f: impl FnOnce(&Ctx) -> Result<T>) -> Result<T> {
-        self.write(|db| f(&Ctx::new(db, workspace, actor, &self.config)?))
+        self.write_for(workspace, |db| f(&Ctx::new(db, workspace, actor, &self.config)?))
     }
 }
 
@@ -320,6 +409,7 @@ pub struct Ctx<'a> {
     pub revision: i64,
     pub options: Map<String, Value>,
     pub prefs: Map<String, Value>,
+    room_vis: RefCell<HashMap<String, bool>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -347,6 +437,7 @@ impl<'a> Ctx<'a> {
             revision,
             options: serde_json::from_str(&options)?,
             prefs: serde_json::from_str(&prefs)?,
+            room_vis: RefCell::new(HashMap::new()),
         })
     }
 
@@ -365,6 +456,7 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn touch(&self) -> Result<()> {
+        self.room_vis.borrow_mut().clear();
         self.db.prepare_cached("UPDATE workspaces SET revision=revision+1 WHERE id=?")?.execute([&self.wid])?;
         Ok(())
     }
@@ -384,14 +476,21 @@ impl<'a> Ctx<'a> {
             return Ok(false);
         }
         if entry.kind == "room" {
-            return Ok(entry.owner == self.actor || entry.contains("members", &self.actor));
+            let can = entry.owner == self.actor || entry.contains("members", &self.actor);
+            self.room_vis.borrow_mut().insert(entry.id.clone(), can);
+            return Ok(can);
         }
         if entry.scope == "room" {
-            let room = self.load(entry.text("room"))?;
-            return match room {
-                Some(room) if room.kind == "room" => self.visible(&room),
-                _ => Ok(false),
+            let room_id = entry.text("room");
+            if let Some(&cached) = self.room_vis.borrow().get(room_id) {
+                return Ok(cached);
+            }
+            let can = match self.load(room_id)? {
+                Some(room) if room.kind == "room" => self.visible(&room)?,
+                _ => false,
             };
+            self.room_vis.borrow_mut().insert(room_id.to_string(), can);
+            return Ok(can);
         }
         Ok(entry.scope == "workspace" || entry.owner == self.actor)
     }

@@ -241,10 +241,23 @@ fn complete_browse(ctx: &Ctx, job: &mut Entry) -> Result<()> {
 
 fn excerpt_for(text: &str, phrase: &str) -> String {
     if !phrase.is_empty() {
-        let lower = text.to_lowercase();
         let needle = phrase.to_lowercase();
+        let mut lower = String::with_capacity(text.len());
+        let mut lower_to_orig: Vec<(usize, usize)> = Vec::new();
+        for (orig_idx, ch) in text.char_indices() {
+            let lstart = lower.len();
+            for lc in ch.to_lowercase() {
+                lower.push(lc);
+            }
+            lower_to_orig.push((lstart, orig_idx));
+        }
         if let Some(pos) = lower.find(&needle) {
-            let start = text[..pos].char_indices().rev().nth(80).map_or(0, |(i, _)| i);
+            let orig_pos = lower_to_orig
+                .iter()
+                .rev()
+                .find(|(l, _)| *l <= pos)
+                .map_or(0, |(_, o)| *o);
+            let start = text[..orig_pos].char_indices().rev().nth(80).map_or(0, |(i, _)| i);
             let slice = &text[start..];
             return clip(slice, 320);
         }
@@ -279,7 +292,7 @@ fn control(ctx: &Ctx, p: BrowserControl) -> Result<Value> {
             valid(browser["blocked"].as_str().unwrap_or("").is_empty(), "Replace or skip the blocked page first.")?;
             browser["generation"] = json!(generation + 1);
             job.set("browser", browser)
-                .set("status", "running")
+                .set("status", "queued")
                 .set("wait", "")
                 .set("question", "")
                 .set("phase", "browse");
@@ -308,7 +321,7 @@ fn control(ctx: &Ctx, p: BrowserControl) -> Result<Value> {
             browser["generation"] = json!(generation + 1);
             browser["blocked"] = json!("");
             job.set("browser", browser)
-                .set("status", "running")
+                .set("status", "queued")
                 .set("wait", "")
                 .set("question", "")
                 .set("phase", "browse");
@@ -329,7 +342,7 @@ fn control(ctx: &Ctx, p: BrowserControl) -> Result<Value> {
             browser["generation"] = json!(generation + 1);
             browser["blocked"] = json!("");
             job.set("browser", browser)
-                .set("status", "running")
+                .set("status", "queued")
                 .set("wait", "")
                 .set("question", "")
                 .set("phase", "browse");

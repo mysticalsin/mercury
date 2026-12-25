@@ -455,6 +455,7 @@ fn can_just_do_it(ctx: &Ctx, job: &Entry, agent: &Entry, special: Option<&[&str]
         && !job.has("delegatedBy")
         && !job.has("roomRequest")
         && !job.has("noteRequest")
+        && !job.has("noteTarget")
         && !job.has("folderTarget")
         && !matches!(proposed(job), "forget" | "delete-room" | "email" | "save" | "MCP")
         && agent.owner == ctx.actor

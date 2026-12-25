@@ -1,7 +1,7 @@
 //! Single-webpage Brain ingestion, refresh-on-demand, scheduled source cadence, and daily
 //! company website health audits.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -10,7 +10,7 @@ use crate::fields::{Id, Line, Text, Version, parse};
 use crate::library::{Audience, Share, check_audience};
 use crate::site_policy::{fetch_public_page, normalize_url, public_link};
 use crate::sites::next_due;
-use crate::store::{Store, exists};
+use crate::store::Store;
 use crate::{Action, Ctx, Entry, Error, Module, Result, brain, now, require, settings, stale, valid, web};
 
 const CADENCES: &[&str] = &["By hand", "Daily", "Weekly"];
@@ -276,10 +276,12 @@ pub async fn step_due_updates(store: &Store) -> Result<bool> {
     let stamp = now();
     let due_item: Option<(String, String, String, String)> = store.read(|db| {
         db.query_row(
-            "SELECT id,kind,workspace,owner FROM entries WHERE kind IN ('auditPlan','source') \
-             AND json_extract(data,'$.enabled')=1 \
-             AND json_extract(data,'$.webDue')>0 AND json_extract(data,'$.webDue')<=? \
-             ORDER BY json_extract(data,'$.webDue'),rowid LIMIT 1",
+            "SELECT e.id,e.kind,e.workspace,e.owner FROM entries e \
+             JOIN members m ON m.workspace=e.workspace AND m.address=e.owner \
+             WHERE e.kind IN ('auditPlan','source') \
+             AND json_extract(e.data,'$.enabled')=1 \
+             AND json_extract(e.data,'$.webDue')>0 AND json_extract(e.data,'$.webDue')<=? \
+             ORDER BY json_extract(e.data,'$.webDue'),e.rowid LIMIT 1",
             [stamp],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
@@ -290,12 +292,6 @@ pub async fn step_due_updates(store: &Store) -> Result<bool> {
     let Some((id, kind, workspace, owner)) = due_item else {
         return Ok(false);
     };
-    let active = store.read(|db| {
-        exists(db, "SELECT 1 FROM members WHERE workspace=? AND address=?", params![workspace, owner])
-    })?;
-    if !active {
-        return Ok(false);
-    }
 
     if kind == "auditPlan" {
         match run_audit(store, &workspace, &owner, true).await {

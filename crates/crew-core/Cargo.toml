@@ -9,6 +9,7 @@ license.workspace = true
 oracle-worker = []
 oracle-exports = []
 oracle-search = []
+sim = []
 
 [[example]]
 name = "oracle"

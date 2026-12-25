@@ -374,7 +374,10 @@ fn check_single_read_stage(args: &[String], cwd: &Path, allowed_dirs: &[PathBuf]
             for arg in rest {
                 if matches!(
                     arg.as_str(),
-                    "-exec"
+                    "-L"
+                        | "-H"
+                        | "-follow"
+                        | "-exec"
                         | "-execdir"
                         | "-ok"
                         | "-okdir"

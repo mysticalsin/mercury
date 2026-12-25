@@ -267,6 +267,7 @@ fn notes(vault: &WorkspaceVault, read: bool, write: bool) -> Vec<Tool> {
                     let (text, seen) = read.map_err(|_| Error::new(500, "The notes could not be read."))??;
                     ctx.edit(move |ctx, job, _| {
                         note_read(job, seen);
+                        crate::command_safety::mark_tainted(job, "note");
                         ctx.save(job)
                     })
                     .await?;

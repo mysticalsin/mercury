@@ -198,10 +198,14 @@ pub fn material(ctx: &Ctx, job: &mut Entry, files: &[Entry]) -> Result<Vec<Strin
         docs.push(read(ctx, job)?);
     }
     if !files.is_empty() {
-        let readable = files.iter().filter(|f| f.has("text"));
-        docs = readable.map(|f| format!("{}\n{}", f.text("name"), f.text("text"))).collect();
-        step(job, &format!("Read {} of {} attachments as text", docs.len(), files.len()), "Attachments");
-        valid(docs.len() == files.len(), "An attachment has no readable text. Add a description first.")?;
+        let readable: Vec<String> = files
+            .iter()
+            .filter(|f| f.has("text"))
+            .map(|f| format!("{}\n{}", f.text("name"), f.text("text")))
+            .collect();
+        step(job, &format!("Read {} of {} attachments as text", readable.len(), files.len()), "Attachments");
+        valid(readable.len() == files.len(), "An attachment has no readable text. Add a description first.")?;
+        docs.extend(readable);
     }
     if job.has("handoff") {
         docs.push(ctx.get(job.text("handoff"), "job")?.text("result").into());

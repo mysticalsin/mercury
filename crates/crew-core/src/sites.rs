@@ -267,21 +267,45 @@ fn control(ctx: &Ctx, p: SiteControl) -> Result<Value> {
 /// Runs one page step for any queued or due website crawl. Never holds a DB lock across network I/O.
 pub async fn step_due_websites(store: &Store) -> Result<bool> {
     let stamp = now();
+    // Cheap indexed read-only probe so idle 450ms polls never acquire a BEGIN IMMEDIATE write lock.
+    let has_work = store.read(|db| {
+        let due = exists(
+            db,
+            "SELECT 1 FROM entries e JOIN members m ON m.workspace=e.workspace AND m.address=e.owner \
+             WHERE e.kind='website' \
+               AND json_extract(e.data,'$.due')>0 AND json_extract(e.data,'$.due')<=? \
+               AND json_extract(e.data,'$.status') IN ('completed','partial','failed') LIMIT 1",
+            [stamp],
+        )?;
+        if due {
+            return Ok(true);
+        }
+        exists(
+            db,
+            "SELECT 1 FROM entries e JOIN members m ON m.workspace=e.workspace AND m.address=e.owner \
+             WHERE e.kind='website' AND json_extract(e.data,'$.status') IN ('queued','reading') LIMIT 1",
+            [],
+        )
+    })?;
+    if !has_work {
+        return Ok(false);
+    }
+
     let candidate: Option<(String, String, String, String, String)> = store.write(|db| {
-        // First wake any scheduled website whose next due check has arrived.
+        // First wake any scheduled website whose next due check has arrived (JOIN members prevents B6 orphan starvation).
         let due_row: Option<(String, String, String)> = db
             .query_row(
-                "SELECT id,workspace,owner FROM entries WHERE kind='website' \
-                 AND json_extract(data,'$.due')>0 AND json_extract(data,'$.due')<=? \
-                 AND json_extract(data,'$.status') IN ('completed','partial','failed') \
-                 ORDER BY json_extract(data,'$.due'),rowid LIMIT 1",
+                "SELECT e.id,e.workspace,e.owner FROM entries e \
+                 JOIN members m ON m.workspace=e.workspace AND m.address=e.owner \
+                 WHERE e.kind='website' \
+                 AND json_extract(e.data,'$.due')>0 AND json_extract(e.data,'$.due')<=? \
+                 AND json_extract(e.data,'$.status') IN ('completed','partial','failed') \
+                 ORDER BY json_extract(e.data,'$.due'),e.rowid LIMIT 1",
                 [stamp],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        if let Some((id, workspace, owner)) = due_row
-            && exists(db, "SELECT 1 FROM members WHERE workspace=? AND address=?", params![workspace, owner])?
-        {
+        if let Some((id, workspace, owner)) = due_row {
             let ctx = Ctx::new(db, &workspace, &owner, &store.config)?;
             if let Some(mut site) = ctx.load(&id)? {
                 if web::checked_origin(&store.config, site.text("url")).is_ok() {
@@ -314,9 +338,11 @@ pub async fn step_due_websites(store: &Store) -> Result<bool> {
 
         let active: Option<(String, String, String)> = db
             .query_row(
-                "SELECT id,workspace,owner FROM entries WHERE kind='website' \
-                 AND json_extract(data,'$.status') IN ('queued','reading') \
-                 ORDER BY created,rowid LIMIT 1",
+                "SELECT e.id,e.workspace,e.owner FROM entries e \
+                 JOIN members m ON m.workspace=e.workspace AND m.address=e.owner \
+                 WHERE e.kind='website' \
+                 AND json_extract(e.data,'$.status') IN ('queued','reading') \
+                 ORDER BY e.created,e.rowid LIMIT 1",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
@@ -324,9 +350,6 @@ pub async fn step_due_websites(store: &Store) -> Result<bool> {
         let Some((id, workspace, owner)) = active else {
             return Ok(None);
         };
-        if !exists(db, "SELECT 1 FROM members WHERE workspace=? AND address=?", params![workspace, owner])? {
-            return Ok(None);
-        }
         let ctx = Ctx::new(db, &workspace, &owner, &store.config)?;
         let Some(mut site) = ctx.load(&id)? else {
             return Ok(None);

@@ -28,11 +28,18 @@ fn shared(ctx: &Ctx, kind: &str) -> Result<Vec<Entry>> {
 
 /// Approved shared knowledge with its enabled source.
 pub fn approved(ctx: &Ctx) -> Result<Vec<(Entry, Entry)>> {
-    let sources = shared(ctx, "source")?;
+    let sources: std::collections::HashMap<String, Entry> = shared(ctx, "source")?
+        .into_iter()
+        .filter(|s| s.has("enabled"))
+        .map(|s| (s.id.clone(), s))
+        .collect();
     let pair = |item: Entry| {
-        let source = sources.iter().find(|s| s.id == item.text("source") && s.has("enabled"))?;
         let usable = item.text("state") == "approved" && !item.text("text").trim().is_empty();
-        usable.then(|| (item, source.clone()))
+        if !usable {
+            return None;
+        }
+        let source = sources.get(item.text("source"))?;
+        Some((item, source.clone()))
     };
     Ok(shared(ctx, "knowledge")?.into_iter().filter_map(pair).collect())
 }

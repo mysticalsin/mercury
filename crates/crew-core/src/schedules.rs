@@ -331,11 +331,23 @@ fn start(ctx: &Ctx, item: &mut Entry, stamp: i64, source: &str, replace: Option<
 
 /// Runs only the latest time that is due. Earlier ones are recorded, never replayed as a burst.
 fn automatic(ctx: &Ctx, item: &mut Entry, when: i64) -> Result<()> {
+    const MAX_CATCHUP_STEPS: usize = 512;
     let mut times = vec![item.int("next")];
     let mut following = upcoming(&item.data, times[0]);
-    while following != 0 && following <= when {
+    while following != 0 && following <= when && times.len() < MAX_CATCHUP_STEPS {
         times.push(following);
         following = upcoming(&item.data, following);
+    }
+    if following != 0 && following <= when {
+        // Extreme clock jump (e.g., months/years offline): fast-forward directly to `when` so
+        // we never OOM or hold the SQLite write lock iterating thousands of missed hours.
+        let jumped = upcoming(&item.data, when.saturating_sub(60_000));
+        if jumped != 0 && jumped <= when {
+            times.push(jumped);
+            following = upcoming(&item.data, jumped);
+        } else {
+            following = upcoming(&item.data, when);
+        }
     }
     let current = times[times.len() - 1];
     let missed = item.text("away") == "Skip" && when - current >= 60_000;

@@ -41,7 +41,7 @@ impl Contact {
         if last.is_some_and(|at| at.elapsed() < Duration::from_secs(15)) {
             return Ok(());
         }
-        store.write(|db| {
+        store.write_silent(|db| {
             if client.port != 0 && last.is_none() {
                 // A successful request proves this port is bound. A failed attempt to launch
                 // another copy must never evict the actual listener.

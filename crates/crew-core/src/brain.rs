@@ -344,6 +344,20 @@ fn delete(ctx: &Ctx, p: Edit) -> Result<()> {
     delete_source(ctx, &source)
 }
 
+/// Single source of truth for knowledge visibility against a pre-loaded source.
+fn permitted_with_source(item: &Entry, source: &Entry, agent: &str, room: Option<&Entry>) -> bool {
+    if item.text("state") != "approved" || (item.has("agent") && item.text("agent") != agent) {
+        return false;
+    }
+    if item.has("room") && room.is_none_or(|r| r.id != item.text("room")) {
+        return false;
+    }
+    if item.scope == "private" && room.is_some_and(|r| r.has("shared")) {
+        return false;
+    }
+    !(room.is_some() && source.has("folder")) && source.has("enabled") && item.has("text")
+}
+
 /// Personal facts never reach a shared room, and one agent's notes never reach another agent.
 pub fn permitted(ctx: &Ctx, item: &Entry, agent: &str, room: Option<&Entry>) -> Result<bool> {
     if item.text("state") != "approved" || (item.has("agent") && item.text("agent") != agent) {
@@ -356,7 +370,7 @@ pub fn permitted(ctx: &Ctx, item: &Entry, agent: &str, room: Option<&Entry>) -> 
         return Ok(false);
     }
     let source = ctx.get(item.text("source"), "source")?;
-    Ok(!(room.is_some() && source.has("folder")) && source.has("enabled") && item.has("text"))
+    Ok(permitted_with_source(item, &source, agent, room))
 }
 
 const STOP: &str = "to do a an for on that of the is are or this please find it in my i and how who we our me about \
@@ -380,11 +394,15 @@ pub fn search(
     limit: usize,
     folders: bool,
 ) -> Result<Vec<Value>> {
+    let sources: std::collections::HashMap<String, Entry> = ctx
+        .all("source")?
+        .into_iter()
+        .map(|s| (s.id.clone(), s))
+        .collect();
     let mut allowed = vec![];
     for item in ctx.all("knowledge")? {
-        if permitted(ctx, &item, agent, room)?
-            && (folders || !ctx.get(item.text("source"), "source")?.has("folder"))
-        {
+        let Some(source) = sources.get(item.text("source")) else { continue };
+        if permitted_with_source(&item, source, agent, room) && (folders || !source.has("folder")) {
             allowed.push(item);
         }
     }

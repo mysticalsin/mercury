@@ -8,10 +8,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::error::{Error, Result, allow, stale, valid};
+use crate::error::{Error, Result, allow, require, stale, valid};
 use crate::fields::{Edit, Line, List, Text, parse};
 use crate::module::{Action, Module};
-use crate::store::{Config, Ctx, now, uid};
+use crate::store::{Config, Ctx, exists, now, uid};
 use crate::{agents, folders, imports, jobs, room_tasks, sites, updates};
 
 static ADDRESS: LazyLock<Regex> =
@@ -85,6 +85,18 @@ pub fn create_workspace(db: &Connection, config: &Arc<Config>, actor: &str, name
     db.execute("INSERT INTO workspaces(id,name,created) VALUES(?,?,?)", params![id, name, now()])?;
     db.execute("INSERT INTO members(workspace,address,role) VALUES(?,?,'owner')", params![id, actor])?;
     agents::lead(&Ctx::new(db, &id, actor, config)?)?;
+    Ok(id)
+}
+
+/// Creates a workspace row + owner membership inside an existing DB transaction (used by tenant control plane).
+pub fn create_workspace_in_db(db: &Connection, actor: &str, name: &str) -> Result<String> {
+    let id = uid();
+    db.execute(
+        "INSERT OR IGNORE INTO accounts(address, name, prefs, instance) VALUES(?, ?, '{}', ?)",
+        params![actor, actor, uid()],
+    )?;
+    db.execute("INSERT INTO workspaces(id,name,created) VALUES(?,?,?)", params![id, name, now()])?;
+    db.execute("INSERT INTO members(workspace,address,role) VALUES(?,?,'owner')", params![id, actor])?;
     Ok(id)
 }
 
@@ -357,6 +369,17 @@ fn delete(ctx: &Ctx, p: Delete) -> Result<()> {
     if ctx.revision != p.revision {
         return stale();
     }
+    let held = exists(
+        ctx.db,
+        "SELECT 1 FROM legal_holds h JOIN workspaces w ON w.tenant_id = h.tenant_id \
+         WHERE w.id=? AND h.released_at=0 AND (h.workspace_id='' OR h.workspace_id=w.id)",
+        [&ctx.wid],
+    )?;
+    require(
+        !held,
+        409,
+        "This workspace is protected by an active compliance Legal Hold and cannot be deleted.",
+    )?;
     ctx.db.execute("DELETE FROM workspaces WHERE id=?", [&ctx.wid])?;
     Ok(())
 }

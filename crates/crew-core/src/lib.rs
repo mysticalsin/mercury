@@ -68,6 +68,7 @@ pub mod skills;
 pub mod statements;
 pub mod storage;
 pub mod store;
+pub mod tenancy;
 pub mod todos;
 pub mod tool_protocol;
 pub mod transcription;
