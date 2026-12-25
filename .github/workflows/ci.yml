@@ -5,26 +5,77 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
 jobs:
-  rust:
-    name: Rust Workspace Tests & Clippy
+  rust-test:
+    name: Rust Tests (nextest)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install fast linker (lld)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run Rust unit & integration tests (parallel)
+        run: cargo nextest run --workspace --all-targets --no-fail-fast
+      - name: Run Rust doc tests
+        run: cargo test --workspace --doc
+
+  rust-clippy:
+    name: Rust Clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - name: Install fast linker (lld)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld
       - uses: Swatinem/rust-cache@v2
-      - name: Run Rust unit & integration tests
-        run: cargo test --workspace
+        with:
+          shared-key: rust-clippy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+  rust-release-check:
+    name: Rust Release CLI Check (main)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install fast linker (lld)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build release CLI binary
         run: cargo build --release --bin local-brain
 
   desktop-ui:
     name: Desktop UI Typecheck, Vitest & Vite Build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: apps/desktop
