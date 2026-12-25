@@ -344,6 +344,19 @@ it("leads the owner through what is left after a restore, and starts the schedul
   await waitFor(() => expect(document.body.textContent).not.toContain("Finish the restore"));
 });
 
+it("says that a schedule rests after a restore, and names its next time once the owner starts them", async () => {
+  const { scheduleState, scheduleWord } = await import("../shell/schedule-details.js" as string);
+  const { s } = await import("../shell/state.js" as string);
+  const plan = { id: "plan1", kind: "schedule", enabled: true, frequency: "Daily", next: 1_800_000_000_000 };
+  expect(scheduleState(plan)).toMatch(/^Next run at /);
+  expect(scheduleWord(plan)).toBe("On");
+  s.ws.resting = true;
+  expect(scheduleState(plan)).toBe("Rests until the owner starts the schedules");
+  expect(scheduleWord(plan)).toBe("Resting");
+  expect(scheduleState({ ...plan, enabled: false })).toBe("Paused");
+  delete s.ws.resting;
+});
+
 it("says which device copies the backups by itself and takes that right back", async () => {
   answers["door/devices"] = [devices[0], { ...devices[1], name: "My Mac", copies: true }];
   await go("settings/profile");

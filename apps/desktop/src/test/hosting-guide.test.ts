@@ -58,13 +58,19 @@ it("quotes only sentences that are really shown", () => {
       .map((words) => [file.split("/").at(-1), words]),
   );
   expect(quoted.length).toBeGreaterThan(2);
-  // The question names the model when there is only one.
-  const known = (words: string) => said.includes(words) || (words.startsWith("Give your agents") && said.includes("Give your agents "));
-  expect(quoted.filter(([, words]) => !known(words!))).toEqual([]);
+  expect(quoted.filter(([, words]) => !said.includes(words!))).toEqual([]);
+});
+
+it("quotes only names that are on a page of Mercury or are a heading of the guide", () => {
+  const headings = pages.flatMap(([, text]) => [...text.matchAll(/^#+ (.+)$/gm)].map((found) => found[1]));
+  const names = pages.flatMap(([file, text]) =>
+    [...text.matchAll(/"([A-Z][^"\n]*[^"\n.:?])"/g)].map((found) => [file.split("/").at(-1), found[1]]));
+  expect(names.length).toBeGreaterThan(8);
+  expect(names.filter(([, words]) => !said.includes(words!) && !headings.includes(words))).toEqual([]);
 });
 
 it("sends the owner to Connected agents for the keys of AI tools", () => {
   const trouble = pages.find(([file]) => file.endsWith("what-to-do.md"))![1];
   expect(trouble).toMatch(/Settings, Connected agents,[^\n]*Manage AI tools/);
-  expect(trouble).not.toMatch(/Settings, Connections/);
+  expect(trouble).not.toMatch(/Settings, Connections,[^\n]*Manage AI tools/);
 });

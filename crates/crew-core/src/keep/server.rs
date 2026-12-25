@@ -290,11 +290,14 @@ fn count_rows(database: &Path, notes: u64) -> Result<Counts> {
     let db = Connection::open(database)?;
     let count = |sql: &str| -> Result<u64> { Ok(db.query_row(sql, [], |r| r.get::<_, i64>(0))?.max(0) as u64) };
     let people = format!("SELECT COUNT(*) FROM accounts WHERE address NOT IN ('{LOCAL}','{DELETED}')");
+    // An uploaded file has its bytes beside it, a text file somebody typed holds them itself.
+    let files = "SELECT COUNT(*) FROM entries e WHERE EXISTS(SELECT 1 FROM binaries b WHERE b.entry=e.id) \
+                 OR e.kind='artifact' AND json_extract(e.data,'$.type') IS NOT 'Pages'";
     Ok(Counts {
         people: count(&people)?,
         notes,
         chats: count("SELECT COUNT(*) FROM entries WHERE kind='thread'")?,
-        files: count("SELECT COUNT(*) FROM binaries")?,
+        files: count(files)?,
     })
 }
 
@@ -881,6 +884,8 @@ pub fn start_schedules(db: &Connection) -> Result<()> {
         }
     }
     db.execute("DELETE FROM server_settings WHERE key='resting'", [])?;
+    // Every open window says that schedules rest, so every one reads again.
+    db.execute("UPDATE workspaces SET revision=revision+1", [])?;
     Ok(())
 }
 

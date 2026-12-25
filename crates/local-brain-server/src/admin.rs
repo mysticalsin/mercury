@@ -109,7 +109,10 @@ fn answer(task: Task) -> Result<String> {
             let lines: Vec<_> = people
                 .into_iter()
                 .map(|p| {
+                    // Mercury does not delete this folder. Whoever looks after the server can, once they know its name.
+                    let notes = format!("people/{}", p.id);
                     let state: String = match (p.disabled, p.joined) {
+                        (true, _) if data.data.join(&notes).is_dir() => format!("switched off, notes in {notes}"),
                         (true, _) => "switched off".into(),
                         (false, false) => "no password yet".into(),
                         (false, true) => format!("signed in on {}", p.sessions),

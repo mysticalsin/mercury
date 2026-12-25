@@ -2,7 +2,7 @@ import {awayWords,cadence} from './schedule-language.js'
 import {hookLine} from './outside-links.js'
 import {api} from './api.js'
 import {observeRequests,requestCard} from './decisions.js'
-import {action,get,mine,all,afterDraw,path,needsAction,asleep,who} from './state.js'
+import {action,get,mine,all,afterDraw,path,needsAction,asleep,who,s} from './state.js'
 import {sleepCard,sleepText} from './sleeping.js'
 import {icon,face} from './icons.js'
 import {$,on,fire,h,ib,button,row,dialog,dismiss,date,clock,disabled,rev,toast,confirmAction} from './ui.js'
@@ -18,11 +18,15 @@ function latestState(item,runs){
   if(sleeping)return sleepText(sleeping)
   if(runs.some(needsAction))return 'Waiting for you'
   if(!item.enabled)return item.frequency==='Once'&&!item.next?'Finished':'Paused'
+  if(resting(item))return RESTS
   const last=get(item.last)
   if(last?.status==='failed')return 'Stuck'
   if(missed(item))return 'Missed while the Mac was off'
   return item.next?'Next run at '+when(item.next):'Finished'
 }
+// After a restore a server starts nothing by itself until its owner says so.
+const RESTS='Rests until the owner starts the schedules'
+const resting=item=>s.ws?.resting&&item.enabled&&item.next
 const missed=item=>item.enabled&&item.reason==='Mercury was closed.'
 const history=id=>all('job').filter(j=>j.schedule===id&&!j.parentJob).reverse()
 export const scheduleState=item=>latestState(item,history(item.id))
@@ -32,6 +36,7 @@ export function scheduleWord(item){
   if(item.looking||runs.some(run=>run.status==='running'))return 'Working'
   if(runs.some(run=>run.status==='queued'||run.status==='waiting'))return 'Waiting'
   if(!item.enabled)return item.frequency==='Once'&&!item.next?'Finished':'Paused'
+  if(resting(item))return 'Resting'
   if(get(item.last)?.status==='failed')return 'Stuck'
   if(missed(item))return 'Missed'
   return item.next?'On':'Finished'
@@ -73,7 +78,7 @@ function attributes(item,agent){
   const options=mine(item)&&!item.room
   const audience=item.room?'Participants in '+(get(item.room)?.name||'this room'):
     item.scope==='workspace'?'Everyone in this workspace':'Only you'
-  const next=item.enabled?when(item.next):item.next?'Paused':'No more times'
+  const next=resting(item)?RESTS:item.enabled?when(item.next):item.next?'Paused':'No more times'
   const rule=item.ask?'Ask me first':agent?.permission||'Agent settings'
   return `<div class="schedule-facts">
     ${detail('When',cadence(item))}${detail('Next run',next)}

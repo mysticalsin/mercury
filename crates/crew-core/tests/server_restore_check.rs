@@ -329,6 +329,27 @@ fn an_outside_agent_removed_since_the_backup_does_not_come_back_into_its_room() 
 }
 
 #[test]
+fn a_text_file_somebody_typed_counts_as_a_file_and_a_page_does_not() {
+    let dir = filled();
+    let data = dir.path();
+    let store = open(data);
+    let config = store.config.clone();
+    let make = |name: &str, kind: &str, bytes: Option<&[u8]>| {
+        store.write(|db| {
+            let made = crew_core::Ctx::new(db, "w1", OWNER, &config)?.create("artifact", json!({"name": name, "type": kind}), "private")?;
+            if let Some(bytes) = bytes {
+                db.execute("INSERT INTO binaries VALUES(?,?)", rusqlite::params![made.id, bytes])?;
+            }
+            Ok(())
+        })
+    };
+    make("photo.png", "Text and code", Some(b"one")).unwrap();
+    make("list.txt", "Text and code", None).unwrap();
+    make("Plan", "Pages", None).unwrap();
+    assert_eq!(server::make(data, FIRST, NOW).unwrap().counts.files, 2);
+}
+
+#[test]
 fn the_key_that_opened_the_file_opens_the_backups_made_after_the_restore() {
     let dir = filled();
     let data = dir.path();

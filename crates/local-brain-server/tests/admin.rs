@@ -76,6 +76,10 @@ fn whoever_runs_the_server_makes_the_owner_and_looks_after_people() {
     assert!(admin(data, &["disable", "pat@example.invalid"]).0);
     assert_eq!(kept.session(&pat.token, now()).err().unwrap().status, 401);
     assert!(admin(data, &["people"]).1.ends_with("pat\tswitched off"));
+    // Once they have notes here, whoever looks after the server is told where.
+    let id = kept.people(now()).unwrap().into_iter().find(|p| p.disabled).unwrap().id;
+    std::fs::create_dir_all(data.join("people").join(&id).join("notes")).unwrap();
+    assert!(admin(data, &["people"]).1.ends_with(&format!("pat\tswitched off, notes in people/{id}")));
     assert_eq!(admin(data, &["sign-out-all"]), (true, "Sessions ended: 1".into()));
     assert!(admin(data, &["people"]).1.contains("owner, signed in on 0"));
 

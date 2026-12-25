@@ -292,6 +292,7 @@ fn snapshot(ctx: &Ctx) -> Result<Value> {
         "notch": notch::visible(ctx, &entries)?, "actor": ctx.actor, "entries": present(ctx, &entries)?,
         "members": workspaces::members(ctx)?, "invitations": workspaces::invitations(ctx)?,
         "member": settings::member(ctx)?, "personal": settings::personal(ctx)?, "workspace": settings::workspace(ctx)?,
+        "resting": crew_core::keep::server::resting(ctx.db)?,
     }))
 }
 

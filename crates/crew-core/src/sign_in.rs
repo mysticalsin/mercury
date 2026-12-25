@@ -131,6 +131,9 @@ pub struct Wrong {
 
 #[derive(Debug, Serialize)]
 pub struct Listed {
+    /// Names their folder on the server. Only whoever looks after the server needs it.
+    #[serde(skip)]
+    pub id: String,
     pub address: String,
     pub name: String,
     pub owner: bool,
@@ -897,8 +900,10 @@ impl Accounts {
             let people = db
                 .prepare(sql)?
                 .query_map(params![DELETED, now - SESSION_FOR, now - UNUSED_FOR], |r| {
+                    let id: String = r.get(0)?;
                     Ok(Listed {
-                        owner: owner.as_ref() == Some(&r.get::<_, String>(0)?),
+                        owner: owner.as_ref() == Some(&id),
+                        id,
                         address: r.get(1)?,
                         name: r.get(2)?,
                         joined: r.get(3)?,

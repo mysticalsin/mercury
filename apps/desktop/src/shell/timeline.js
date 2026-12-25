@@ -9,7 +9,7 @@ const position=stamp=>clamp((minutes(stamp)-480)/720*100,0,100)
 function entries(){
   const today=dayKey()
   const jobs=runs().map(item=>({item,stamp:item.started||item.created}))
-  const due=all('schedule').filter(q=>q.enabled).flatMap(item=>
+  const due=all('schedule').filter(q=>q.enabled&&!s.ws.resting).flatMap(item=>
     (item.occurrences||[item.next]).map(stamp=>({item,stamp})))
   return [...jobs,...due].filter(entry=>dayKey(entry.stamp)===today).sort((a,b)=>a.stamp-b.stamp)
 }
