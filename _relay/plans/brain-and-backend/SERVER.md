@@ -131,9 +131,10 @@ The screen, the pointer, the notch, the dock, quick ask, talking, recording, spe
 
 - Every night one encrypted archive: the database, all notes folders, settings. The key is shown once at setup.
 - The archive also carries what is needed to open the sealed keys, itself closed with the backup key. So a new server can take everything over.
+- These take the place of the daily open copies of the database, which only a person's own Mac makes. Old ones on a server go after the next backup that passed its check.
 - Kept: 7 days, 4 weeks. The owner's Mac can fetch the newest one each night (ticket C3), so there is a copy in a second place without another account.
 - Every week the server restores its newest archive into an empty folder, opens it and counts. The result is on the status page. A backup counts as good only after that.
-- A person who was deleted stays deleted after a restore: a small list of deletions is applied before the server opens.
+- A person who was deleted stays deleted after a restore: a small list of deletions is applied before the server opens. A restore on the same server also keeps what was taken away since: invitations, lowered roles, removed or replaced keys and secrets, removed outside agents.
 
 ### What could go wrong, and the answer
 
@@ -151,7 +152,7 @@ The screen, the pointer, the notch, the dock, quick ask, talking, recording, spe
 | Hidden instructions in a shared page steer an agent | Outside words are marked, never get an "always allow", and a send still asks. The text check can miss things, so the question stays |
 | The disk is stolen or the hosting company looks | The key for secrets is not on the disk, locked notes stay locked, the host's disk encryption is on. The rest can be read, and the guide says so |
 | Costs run away | Limits per person and company, runs at the same time, one stop switch |
-| The disk is full, the certificate ends, a loop of crashes | A status page in plain words, uploads stop before the disk is full, one optional web address that gets a line when a check fails |
+| The disk is full, the certificate ends, a loop of crashes | A status page in plain words; what brings bytes in stops while the next backup and 500 MB still fit, and under 200 MB only what frees room or signs in goes on; the owner can limit each person; `MERCURY_ALERT_URL` gets a line when a backup or its check fails or room runs short, at most once a day each |
 
 ### Not in this version
 

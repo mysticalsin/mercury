@@ -2,12 +2,13 @@
 
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::Duration;
 
 use crew_core::apps::Hub;
+use crew_core::headroom::Disk;
 
 use crew_core::{Config, Store, now};
 use local_brain_server::crew::models::Providers;
@@ -84,6 +85,11 @@ pub struct Start {
     pub providers: Option<Arc<Providers>>,
     /// The server's secret key. Only with one does it make backups.
     pub secret: Option<&'static str>,
+    /// The free bytes of the disk, as the test sets them. `None` is the real disk.
+    pub free: Option<Arc<AtomicU64>>,
+    pub turn_wait: Option<Duration>,
+    pub stall: Option<Duration>,
+    pub alert: Option<String>,
 }
 
 impl Case {
@@ -139,6 +145,10 @@ impl Case {
             ..Options::default()
         };
         options.open_apps = start.open_apps.unwrap_or(options.open_apps);
+        options.disk = start.free.clone().map(|free| Disk(Arc::new(move |_: &Path| Some(free.load(Ordering::Relaxed)))));
+        options.turn_wait = start.turn_wait.unwrap_or(options.turn_wait);
+        options.stall = start.stall.unwrap_or(options.stall);
+        options.alert = start.alert.clone();
         if start.real_rules {
             (options.rules, options.fresh_actions) = (RULES, FRESH_ACTIONS);
         }

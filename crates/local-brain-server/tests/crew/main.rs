@@ -21,6 +21,7 @@ mod folders;
 #[path = "../door/free_port.rs"]
 mod free_port;
 mod full_backup;
+mod headroom;
 mod hostile;
 mod hover;
 mod http;

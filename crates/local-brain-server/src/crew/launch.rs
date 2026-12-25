@@ -111,6 +111,8 @@ impl Flags {
             models: RwLock::new(models()),
             meaning: Some(workspace_core::embed::installed),
             keep_free: KEEP_FREE,
+            disk: Default::default(),
+            measured: Default::default(),
             offers: Default::default(),
             stopped: Default::default(),
             looking_until: Default::default(),

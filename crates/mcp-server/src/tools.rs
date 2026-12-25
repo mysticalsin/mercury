@@ -19,6 +19,11 @@ struct Tool {
 
 const LIMIT: (&str, &str, &str, bool) = ("limit", "integer", "How many results, 1 to 30", false);
 
+/// Whether `name` is a tool that only reads.
+pub(crate) fn only_reads(name: &str) -> bool {
+    TOOLS.iter().any(|tool| tool.name == name && tool.access == Access::Read)
+}
+
 const TOOLS: &[Tool] = &[
     Tool { name: "brain_overview", access: Access::Read, about: "Count what is in the vault: notes, tasks, meetings, automations and skills, and how well the notes are linked.", input: &[] },
     Tool {

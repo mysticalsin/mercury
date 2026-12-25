@@ -5,8 +5,11 @@
 use std::collections::HashSet;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
+use axum::body::Body;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
@@ -14,13 +17,16 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router, ServiceExt};
 use crew_core::sign_in::Session;
+use crew_core::{Error, headroom};
+use futures::{StreamExt, stream};
+use tokio::time::{Instant, timeout};
 use percent_encoding::percent_decode_str;
 use serde_json::json;
 use tower_http::services::{ServeDir, ServeFile};
 
 use super::rules::{Rule, Who};
 use super::{Attempt, Inner, accounts, backup, held, keys, returns, streams};
-use crate::crew::guard::harden;
+use crate::crew::guard::{declared, harden};
 use crate::crew::identity::{self, ProofDue};
 use crate::public::{self, Policy};
 
@@ -38,8 +44,43 @@ pub(crate) struct Visit {
 /// `{"detail": "..."}`, the only shape the interface reads.
 pub(crate) fn refused(status: u16, detail: &str) -> Response {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (status, Json(json!({"detail": detail}))).into_response()
+    let mut body = json!({"detail": detail});
+    if detail == headroom::FULL {
+        body["full"] = true.into();
+    }
+    (status, Json(body)).into_response()
 }
+
+/// A body that stands still is dropped: while the server waits for it, more than a trickle of it
+/// has to arrive in each `window`, or its end. Time in which nobody reads it, as while an upload
+/// waits for its turn, is not counted.
+fn moving(body: Body, window: Duration) -> Body {
+    /// Less than this in a whole window is standing still.
+    const ENOUGH: usize = 256 * 1024;
+    let start = (Some(body.into_data_stream()), window, 0);
+    Body::from_stream(stream::unfold(start, move |(stream, left, got)| async move {
+        let mut stream = stream?;
+        let asked = Instant::now();
+        let next = timeout(left, stream.next()).await;
+        let left = left.saturating_sub(asked.elapsed());
+        match next {
+            Ok(Some(Ok(part))) if got + part.len() >= ENOUGH => Some((Ok(part), (Some(stream), window, 0))),
+            Ok(Some(Ok(part))) => {
+                let got = got + part.len();
+                Some((Ok(part), (Some(stream), left, got)))
+            }
+            Ok(Some(Err(error))) => Some((Err(error), (None, left, got))),
+            Ok(None) => None,
+            Err(_) => {
+                let stood = std::io::Error::new(std::io::ErrorKind::TimedOut, "The upload stood still.");
+                Some((Err(axum::Error::new(stood)), (None, left, got)))
+            }
+        }
+    }))
+}
+
+/// More than this is a large body: only two of them are taken in at once.
+const LARGE: u64 = 5_000_000;
 
 fn not_found() -> Response {
     refused(404, "Not Found")
@@ -90,11 +131,18 @@ impl Inner {
         let tokens = self.tokens(headers);
         let found = self.run(move |door| {
             let now = door.now();
-            let held = tokens.into_iter().find_map(|(token, cookie)| {
-                let session = door.accounts.session(&token, now).ok()?;
-                Some((session, token, cookie))
-            });
-            Ok(held)
+            for (token, cookie) in tokens {
+                match door.accounts.session(&token, now) {
+                    Ok(session) => return Ok(Some((session, token, cookie))),
+                    Err(error) if error.status == 401 => {}
+                    // Not the same as signed out: the person stays signed in and tries again.
+                    Err(error) => {
+                        let why = format!("Mercury cannot read its database just now. {} Try again in a moment.", error.message);
+                        return Err(Error::new(503, why));
+                    }
+                }
+            }
+            Ok(None)
         });
         let found = found.await.map_err(|error| refused(error.status, &error.message))?;
         let (session, token, cookie) = found.ok_or_else(signed_out)?;
@@ -158,7 +206,12 @@ pub(super) fn needs_proof(reason: &str) -> Response {
 }
 
 /// The public name, the pages of this server, and the headers every answer carries.
-async fn outside(State(door): State<Arc<Inner>>, request: Request, next: Next) -> Response {
+async fn outside(State(door): State<Arc<Inner>>, mut request: Request, next: Next) -> Response {
+    if !reads(request.method()) {
+        let window = door.options.stall;
+        request = request.map(|body| moving(body, window));
+    }
+    let full = headroom::for_change(&door.store.config, &door.data, request.method().as_str(), request.uri().path());
     let path = request.uri().path();
     let headers = request.headers();
     let host = text(headers, "host").or_else(|| request.uri().authority().map(|a| a.as_str()));
@@ -175,6 +228,8 @@ async fn outside(State(door): State<Arc<Inner>>, request: Request, next: Next) -
         refused(403, "Use Mercury in its own window.")
     } else if percent_decode_str(path).decode_utf8().is_err() {
         not_found()
+    } else if let Err(error) = full {
+        refused(error.status, &error.message)
     } else {
         next.run(request).await
     };
@@ -270,6 +325,28 @@ async fn forward(door: Arc<Inner>, rule: &'static Rule, mut request: Request) ->
     if removal && person.owner {
         return refused(422, "The server’s owner can’t delete their account.");
     }
+    // Room and turns go by the declared size. A body that is sent in pieces declares none.
+    if !reads(&method) && request.headers().contains_key(header::TRANSFER_ENCODING) {
+        return refused(413, "Request is missing a valid size or is too large.");
+    }
+    let new = declared(request.headers());
+    if headroom::brings(method.as_str(), request.uri().path()) {
+        let address = person.address.clone();
+        let asked = door.run(move |door| {
+            door.store.read(|db| headroom::for_new(db, &door.store.config, &door.data, &address, new))
+        });
+        if let Err(error) = asked.await {
+            return refused(error.status, &error.message);
+        }
+    }
+    // The turn is taken before the body is read, and held while it is worked on.
+    let _turn = match new > LARGE {
+        false => None,
+        true => match timeout(door.options.turn_wait, door.turns.acquire()).await {
+            Ok(Ok(turn)) => Some(turn),
+            _ => return refused(503, "The server is taking in other large files. Try again in a moment."),
+        },
+    };
     let app = match door.app(person).await {
         Ok(app) => app,
         Err(error) => return refused(error.status, &error.message),
@@ -312,9 +389,10 @@ async fn forward(door: Arc<Inner>, rule: &'static Rule, mut request: Request) ->
     }
     // Signed out while the answer was being made: it goes nowhere.
     let id = session.id.clone();
-    let alive = door.run(move |door| door.accounts.alive(&id, door.now())).await;
-    if !alive.unwrap_or(false) {
-        return signed_out();
+    match door.run(move |door| door.accounts.alive(&id, door.now())).await {
+        Ok(true) => {}
+        Ok(false) => return signed_out(),
+        Err(_) => return refused(503, "Mercury cannot read its database just now. Try again in a moment."),
     }
     streams::bound_to(&door, &session.id, response)
 }
@@ -334,6 +412,13 @@ pub(crate) fn peer(request: &Request) -> Option<SocketAddr> {
     request.extensions().get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(peer)| *peer)
 }
 
+/// 200 as long as the server answers, so that a host does not restart it in a circle. It says when
+/// room runs short.
+async fn health(State(door): State<Arc<Inner>>) -> &'static str {
+    let full = headroom::free(&door.store.config, &door.data).is_some_and(|free| free < headroom::FLOOR);
+    if full || door.low.load(Ordering::Relaxed) { "ok, disk low" } else { "ok" }
+}
+
 /// Paths the door answers itself, whatever a table says about them.
 fn own(path: &str) -> bool {
     matches!(path, returns::PATH | "/mcp" | "/" | "/sign-in" | "/join" | "/healthz" | "/api" | "/api/server" | "/api/{*rest}" | "/api/hooks/{id}" | "/p/{token}")
@@ -346,7 +431,7 @@ pub(super) fn router(door: Arc<Inner>) -> Router {
         .layer(DefaultBodyLimit::max(64 * 1024))
         .merge(backup::routes())
         .merge(public::routes())
-        .route("/healthz", get(|| async { "ok" }))
+        .route("/healthz", get(health))
         .route("/api/oauth/return", get(returns::answer).fallback(|| async { StatusCode::NOT_FOUND }))
         .route("/mcp", post(keys::mcp).layer(DefaultBodyLimit::max(crate::connect_routes::MCP_LIMIT)))
         .route("/api", any(|| async { not_found() }))

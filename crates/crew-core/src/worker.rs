@@ -241,7 +241,8 @@ impl Worker {
     /// A Mercury that stays open for days still makes its daily backup. [`backup::daily`] limits it to
     /// one a day, and only after a change. Its start made the first one.
     fn back_up(&self, state: &mut State, now: i64) {
-        if now < state.backup_due {
+        // A server has its sealed backups instead.
+        if now < state.backup_due || self.store.config.desk_person().is_none() {
             return;
         }
         if state.backup_due > 0

@@ -320,6 +320,22 @@ pub fn handle_http_with(vault: &WorkspaceVault, company: Option<&dyn Company>, h
     handle_http_while(vault, company, header, body, &|| true)
 }
 
+/// Whether this request, alone or in a list, asks a tool that adds or changes something.
+pub fn writes(company: Option<&dyn Company>, body: &[u8]) -> bool {
+    // One with too many values is refused unread.
+    if !crew_core::fields::few_enough(body) {
+        return false;
+    }
+    let Ok(message) = serde_json::from_slice::<Value>(body) else { return false };
+    let list = message.as_array().map_or(std::slice::from_ref(&message), Vec::as_slice);
+    list.iter().any(|message| {
+        let name = message["params"]["name"].as_str().unwrap_or_default();
+        // A tool of the company says what a use of it counts as only when it reads.
+        let read = company.and_then(|company| company.counts_as(name)).is_some_and(|word| !word.is_empty());
+        message["method"] == "tools/call" && !read && !tools::only_reads(name)
+    })
+}
+
 /// [`handle_http_with`] that stops answering a list once `go` says no: the caller has gone, or the
 /// key has ended.
 pub fn handle_http_while(vault: &WorkspaceVault, company: Option<&dyn Company>, header: impl Fn(&str) -> Option<String>, body: &[u8], go: &dyn Fn() -> bool) -> Reply {

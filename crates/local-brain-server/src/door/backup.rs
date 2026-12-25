@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderValue, header};
@@ -11,7 +12,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use crew_core::actions::{self, Act};
 use crew_core::keep::server;
-use crew_core::{Error, Result};
+use crew_core::{Error, Result, headroom};
 use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,6 +20,7 @@ use tokio::io::AsyncWriteExt;
 use tower_http::services::ServeFile;
 
 use super::Inner;
+use super::alert;
 use super::accounts::{fresh, member, owner, said};
 use super::checks::{changes, needs_proof, refused};
 
@@ -51,16 +53,28 @@ impl Inner {
 
     /// The nightly backup and the weekly check, when one is owed.
     pub(super) fn keep(&self) {
+        let free = headroom::free(&self.store.config, &self.data);
+        let short = free.is_some_and(|free| free < headroom::reserve(&self.store.config, &self.data, false));
+        self.low.store(short, Ordering::Relaxed);
+        if short {
+            self.alerts.send(alert::ROOM, self.now());
+        }
         let Ok((data, secret)) = self.keeping() else { return };
         let done = server::nightly(&data, &secret, self.now()).and_then(|_| server::weekly(&data, &secret, self.now()));
         if let Err(error) = done {
             tracing::error!("backup: {}", error.message);
+            self.alerts.send(alert::BACKUP, self.now());
         }
     }
 
     fn overview(&self) -> Result<Value> {
-        let free = crew_core::storage::free_space(&self.data);
-        Ok(json!({
+        let free = headroom::free(&self.store.config, &self.data);
+        let under = |needed: u64| free.is_some_and(|free| free < needed);
+        let room = json!({
+            "short": under(headroom::reserve(&self.store.config, &self.data, true)),
+            "update": !under(server::update_needs(&self.data)),
+        });
+        Ok(json!({"room": room,
             "version": env!("CARGO_PKG_VERSION"), "address": self.address, "free": free,
             "people": self.accounts.people(self.now())?.len(), "backup": server::status(&self.data)?,
         }))

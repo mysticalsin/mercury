@@ -37,7 +37,7 @@ function storage(){
   return block(onServer()?'Storage':'Storage on this computer',
     `<div class="setting-row" aria-live="polite" aria-busy="${!!busy}"><div class="fill">
       <h4>Here in ${h(s.ws.name)} · ${summary}</h4><p class="${error?'danger':''}">${h(hint)}</p></div>${control}</div>`+
-    (data?`<div class="storage-list">${lines}<div class="line"><b>${onServer()?'Free on the server':'Free on this device'}</b>${bytes(data.free)}</div>
+    (data?`<div class="storage-list">${lines}${onServer()&&data.free==null?'':`<div class="line"><b>${onServer()?'Free on the server':'Free on this device'}</b>${bytes(data.free)}</div>`}
     <p>Sizes include your visible records in this workspace. Database overhead, account exports and the original files outside this app are excluded.</p></div>`:'')+
     tidySetting()+
     (offered('openAtLogin')?setting('Logs and caches',logHint(),s.filters.logs?.size?button('Clear logs','logs-clear','','btn'):muted('Nothing to clear')):''))

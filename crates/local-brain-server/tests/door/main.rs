@@ -10,6 +10,7 @@ mod checks;
 mod company;
 mod copies;
 mod free_port;
+mod headroom;
 mod hostile_server;
 mod in_step;
 mod isolation;

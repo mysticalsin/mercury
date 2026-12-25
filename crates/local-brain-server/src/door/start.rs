@@ -82,7 +82,12 @@ impl Surroundings {
 /// Whether a file can be made and removed in the data folder.
 pub fn writable(data: &Path) -> Result<()> {
     valid(data.is_dir(), "The data folder does not exist. Make it first, or check --data.")?;
-    let failed = |_| Error::new(500, "The data folder can’t be written to. Give it to the user Mercury runs as.");
+    let failed = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::StorageFull => {
+            Error::new(507, "The disk of the data folder is full, so Mercury can’t start. Make the disk larger.")
+        }
+        _ => Error::new(500, "The data folder can’t be written to. Give it to the user Mercury runs as."),
+    };
     let probe = data.join(format!(".write-{}", std::process::id()));
     fs::write(&probe, b"ok").map_err(failed)?;
     fs::remove_file(probe).map_err(failed)

@@ -149,3 +149,5 @@ dialog::backdrop {background:#0007}
 @keyframes reduce-fade {from{opacity:.05}}
 @media(prefers-reduced-motion:reduce){*,*::after,*::before {animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important;scroll-behavior:auto!important}}
 @media(max-width:540px){.field-row{grid-template-columns:1fr}.dialog-body{padding:15px}.menu-item{min-height:36px}}
+
+.disk-full{position:fixed;inset:0 0 auto 0;z-index:1000;margin:0;padding:8px 16px;text-align:center;background:#8a1c1c;color:#fff}

@@ -6,7 +6,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use crew_core::{Error, Result, require};
+use crew_core::{Error, Result, headroom, require};
 use percent_encoding::percent_decode_str;
 use regex::Regex;
 use ring::digest::{Digest, SHA256, digest};
@@ -112,7 +112,26 @@ fn admit(state: &CrewState, request: &Request, entering: bool) -> std::result::R
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         require(text(headers, "x-mercury") == Some("local"), 403, "Open the app to make changes.")?;
     }
+    room_for(state, request)?;
     Ok(())
+}
+
+/// Whether the disk has room for what this request changes or brings.
+fn room_for(state: &CrewState, request: &Request) -> std::result::Result<(), Refusal> {
+    let (method, path) = (request.method().as_str(), request.uri().path());
+    let store = &state.store;
+    let folder = store.path().parent().unwrap_or(store.path());
+    headroom::for_change(&store.config, folder, method, path)?;
+    if headroom::brings(method, path) {
+        let new = declared(request.headers());
+        store.read(|db| headroom::for_new(db, &store.config, folder, &state.actor, new))?;
+    }
+    Ok(())
+}
+
+/// The size a request says its body has.
+pub(crate) fn declared(headers: &HeaderMap) -> u64 {
+    text(headers, "content-length").and_then(|size| size.parse().ok()).unwrap_or(0)
 }
 
 /// The addresses a whole file is sent to. Any other address that ends in the same word is not one.

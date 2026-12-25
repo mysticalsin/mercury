@@ -32,7 +32,7 @@ const people = [
   { address: "di@example.com", name: "Di", owner: false, joined: true, disabled: true, sessions: 0 },
 ];
 
-const limits = { version: 4, stopped: false, personAtOnce: 0, allAtOnce: 2, personPerDay: 0, allPerDay: 0, personTokens: 50000, allTokens: 0 };
+const limits = { version: 4, stopped: false, personAtOnce: 0, allAtOnce: 2, personPerDay: 0, allPerDay: 0, personTokens: 50000, allTokens: 0, personRoom: 0 };
 const used = { limits, runsToday: 3, tokensMonth: 1200,
   people: [{ address: "cy@example.com", name: "Cy", runsToday: 1, tokensMonth: 200 }] };
 
@@ -519,7 +519,7 @@ it("shows the owner what was used, saves the limits and stops every agent", asyn
   expect(sectionText()).toContain("Cy1 run today · 200 tokens this month");
 
   // A save answers with what the page shows next. It names the version the page showed, and not the switch.
-  const numbers = { personAtOnce: 0, allAtOnce: 2, personPerDay: 20, allPerDay: 0, personTokens: 50000, allTokens: 0 };
+  const numbers = { personAtOnce: 0, allAtOnce: 2, personPerDay: 20, allPerDay: 0, personTokens: 50000, allTokens: 0, personRoom: 0 };
   answers.limits = { ...used, limits: { ...limits, version: 5, personPerDay: 20 } };
   press("Change limits");
   let box = await shown();
@@ -534,6 +534,45 @@ it("shows the owner what was used, saves the limits and stops every agent", asyn
   fireEvent.submit(q("#dialog form"));
   await waitFor(() => expect(posted("limits").at(-1)).toEqual({ stopped: true }));
   await waitFor(() => expect(sectionText()).toContain("All agents are stopped"));
+});
+
+it("shows the owner the room each person takes and sets the most in GB", async () => {
+  answers.limits = { ...used, room: [{ address: "cy@example.com", name: "Cy", bytes: 1_500_000_000 }] };
+  await go("settings/plans");
+  // The page may still hold what it read on the last visit.
+  await waitFor(() => expect(sectionText()).toContain("Refresh"));
+  press("Refresh");
+  await waitFor(() => expect(sectionText()).toContain("Cy1.5 GB"));
+  expect(sectionText()).toContain("No limit");
+  press("Change limits");
+  const box = await shown();
+  fireEvent.input(box.getByLabelText("Room for each person, in GB"), { target: { value: "2.5" } });
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(posted("limits").at(-1)).toMatchObject({ personRoom: 2_500_000_000 }));
+});
+
+it("says before the next update that it would not start, and keeps one banner while the disk is full", async () => {
+  answers["admin/status"] = { ...(overview({}) as object), room: { short: true, update: false } };
+  await go("settings/profile");
+  await go("settings/server");
+  await waitFor(() => expect(sectionText()).toContain("The next update of Mercury would not start"));
+  const { api } = await import("../shell/api.js" as string);
+  const full = "The disk is almost full.";
+  const answered = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    new Response(JSON.stringify({ detail: full, full: true }), { status: 507 }));
+  await expect(api("w/studio/action/todo.create", {})).rejects.toThrow(full);
+  expect(q("#disk-full")).toHaveTextContent(full);
+  answered.mockResolvedValueOnce(new Response("{}", { status: 200 }));
+  await api("w/studio/action/todo.create", {});
+  expect(document.getElementById("disk-full")).toBeNull();
+  answered.mockRestore();
+});
+
+it("takes an action that answers with nothing", async () => {
+  const { api } = await import("../shell/api.js" as string);
+  const answered = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("null", { status: 200 }));
+  await expect(api("w/studio/action/artifact.delete", { id: "a", version: 1 })).resolves.toBeNull();
+  answered.mockRestore();
 });
 
 it("tells the server which zone this window is in", async () => {

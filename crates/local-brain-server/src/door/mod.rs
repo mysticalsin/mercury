@@ -6,6 +6,7 @@
 //! them.
 
 mod accounts;
+mod alert;
 mod backup;
 mod checks;
 mod clock;
@@ -26,12 +27,14 @@ use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use axum::Router;
 use axum::http::HeaderName;
 use clap::{Args, Parser};
+use crew_core::headroom::Disk;
 use crew_core::sign_in::{Accounts, ROUNDS, link_address, server_address};
 use crew_core::apps::Hub;
 use crew_core::{Config, Error, Host, Result, Store, now, valid};
@@ -111,6 +114,14 @@ pub struct Options {
     pub tick: Duration,
     /// The server's secret key, `MERCURY_SECRET_KEY`. Backups need it.
     pub secret: Option<String>,
+    /// The free room of the disk as a test says it is. `None` asks the disk.
+    pub disk: Option<Disk>,
+    /// How long a large upload waits for its turn.
+    pub turn_wait: Duration,
+    /// A body that stands still this long is dropped.
+    pub stall: Duration,
+    /// Where one line goes when a backup fails or room runs short: `MERCURY_ALERT_URL`.
+    pub alert: Option<String>,
 }
 
 impl Default for Options {
@@ -127,6 +138,10 @@ impl Default for Options {
             apps: None,
             tick: Duration::from_secs(20),
             secret: None,
+            disk: None,
+            turn_wait: Duration::from_secs(30),
+            stall: Duration::from_secs(30),
+            alert: None,
         }
     }
 }
@@ -153,6 +168,11 @@ pub(crate) struct Inner {
     restoring: tokio::sync::Mutex<()>,
     /// Set when the server has to be opened again, after a restore.
     again: CancellationToken,
+    /// The large uploads under way, two at most.
+    turns: tokio::sync::Semaphore,
+    /// Room runs short, as the clock last saw it.
+    low: AtomicBool,
+    alerts: alert::Alerts,
 }
 
 impl Inner {
@@ -182,7 +202,8 @@ impl Inner {
         }
         let dead = self.run(move |door| {
             let now = door.now();
-            Ok(open.into_iter().filter(|id| !door.accounts.alive(id, now).unwrap_or(false)).collect::<Vec<_>>())
+            // A database that cannot be read ends nobody's window.
+            Ok(open.into_iter().filter(|id| !door.accounts.alive(id, now).unwrap_or(true)).collect::<Vec<_>>())
         });
         if let Ok(dead) = dead.await {
             self.streams.end(&dead);
@@ -245,6 +266,9 @@ impl Door {
         if let Some(apps) = &options.apps {
             let _ = config.apps.set(apps.clone());
         }
+        if let Some(disk) = &options.disk {
+            let _ = config.disk.set(disk.clone());
+        }
         // An update makes a backup first.
         if let Some(secret) = &options.secret
             && crew_core::store::needs_update(&database)?
@@ -287,6 +311,9 @@ impl Door {
             data: data.into(),
             restoring: Default::default(),
             again: CancellationToken::new(),
+            turns: tokio::sync::Semaphore::new(2),
+            low: AtomicBool::new(false),
+            alerts: alert::Alerts::new(options.alert.clone(), data),
             secure: url.scheme() == "https",
             opened,
             store: store.clone(),
@@ -446,8 +473,24 @@ async fn open(flags: &Flags) -> Result<(Door, TcpListener, fs::File)> {
         tracing::warn!("Set --visitor-header to the header your proxy puts the visitor's address in.");
     }
     let secret = Some(secret);
-    let options = Options { ui_dir: flags.ui_dir.clone(), visitor_header: header, secret, ..Options::default() };
-    let door = Door::start(&flags.data, &address, port, options)?;
+    let alert = std::env::var("MERCURY_ALERT_URL").ok().filter(|url| !url.is_empty());
+    let options = Options {
+        ui_dir: flags.ui_dir.clone(),
+        visitor_header: header,
+        secret,
+        alert: alert.clone(),
+        ..Options::default()
+    };
+    let door = match Door::start(&flags.data, &address, port, options) {
+        Ok(door) => door,
+        Err(error) => {
+            // No room, also for the backup an update makes first.
+            if let Some(url) = alert.filter(|_| error.status == 507) {
+                alert::refused_start(&url, &flags.data).await;
+            }
+            return Err(error);
+        }
+    };
     Ok((door, listener, lock))
 }
 

@@ -230,7 +230,7 @@ pub fn checksum(path: &Path) -> Result<String> {
     }
 }
 
-fn size_of(path: &Path) -> u64 {
+pub(crate) fn size_of(path: &Path) -> u64 {
     let Ok(found) = fs::symlink_metadata(path) else { return 0 };
     if !found.is_dir() {
         return found.len();
@@ -238,11 +238,34 @@ fn size_of(path: &Path) -> u64 {
     fs::read_dir(path).into_iter().flatten().flatten().map(|entry| size_of(&entry.path())).sum()
 }
 
-/// A backup is packed, sealed and read back before the older ones go, so it needs its own size
-/// several times over.
+/// The bytes of the database that hold something: what a copy of it takes. The room that deleted
+/// things once took stays in the file and is not copied.
+fn used_pages(database: &Path) -> u64 {
+    let read = || -> rusqlite::Result<i64> {
+        let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(std::time::Duration::from_secs(8))?;
+        let sql = "SELECT (page_count - freelist_count) * page_size \
+                   FROM pragma_page_count, pragma_freelist_count, pragma_page_size";
+        db.query_row(sql, [], |r| r.get(0))
+    };
+    read().ok().and_then(|used| u64::try_from(used).ok()).unwrap_or_else(|| size_of(database))
+}
+
+/// What the next backup needs of the disk. It copies the database, packs that and the files, seals
+/// the pack and opens it again to check it, and each step is cleared away before the one after the
+/// next, so no more than twice what is kept is there at once.
+pub(crate) fn needed(data: &Path) -> u64 {
+    let files: u64 = [COMPANY, PEOPLE, RAIN].iter().map(|name| size_of(&data.join(name))).sum();
+    used_pages(&database(data)).saturating_add(files).saturating_mul(2).saturating_add(SPARE)
+}
+
+/// What the next update of Mercury needs: its backup first, then the database once more.
+pub fn update_needs(data: &Path) -> u64 {
+    needed(data).saturating_add(used_pages(&database(data)))
+}
+
 fn room(data: &Path, free: Option<u64>) -> Result<()> {
-    let holds: u64 = [DATABASE, COMPANY, PEOPLE, RAIN].iter().map(|name| size_of(&data.join(name))).sum();
-    let needed = holds.saturating_mul(3).saturating_add(SPARE);
+    let needed = needed(data);
     let gigabytes = |bytes: u64| format!("{:.1} GB", bytes as f64 / 1e9);
     match free {
         Some(free) if free < needed => Err(Error::new(
@@ -333,6 +356,7 @@ fn pack(data: &Path, work: &Path, master: &str, key: &str, now: i64) -> Result<(
     let notes = pack.contents.files.iter().filter_map(|file| file.path.strip_prefix(&format!("{PEOPLE}/")));
     let notes = notes.filter_map(|rest| rest.split_once("/notes/")).filter(|(_, rel)| is_note(rel)).count();
     pack.contents.counts = Some(count_rows(&copy, notes as u64)?);
+    fs::remove_file(&copy).map_err(disk)?;
     pack.finish()
 }
 
@@ -505,6 +529,9 @@ fn write(data: &Path, master: &str, state: &mut State, now: i64, free: Option<u6
         let mut file = new_file(part)?;
         seal::seal(&key, &mut packed, &mut file)?;
         file.sync_all().map_err(disk)?;
+        // What is not sealed goes before the check takes its own room.
+        drop(packed);
+        fs::remove_file(work.path().join("zip")).map_err(disk)?;
         // Read back from the disk and checked against its own list.
         open_archive(part, &key, work.path()).map(drop)
     })?;
@@ -588,6 +615,7 @@ pub fn verify(data: &Path, master: &str, name: Option<&str>, now: i64) -> Result
     };
     if checked.ok {
         state.good = name;
+        crate::backup::clear_open(&database(data));
     }
     state.checked = Some(checked);
     save(data, &state)?;
@@ -861,10 +889,14 @@ fn ready(data: &Path, master: &str, file: &Path, key: &str, work: &Path, stage: 
     // Opening it brings an older backup up to this version.
     let store = Store::open(database.clone(), config.clone())?;
     let known = passwords(data);
-    let invited = invitations(data);
+    let invited = standing(data, "invitations");
+    let roles = standing(data, "members");
+    let held = held(data);
     let older_passwords = store.write(|db| {
         delete_again(db, &config, &gone)?;
         keep_invitations(db, &invited)?;
+        keep_roles(db, &roles)?;
+        keep_held(db, &held)?;
         let older = keep_passwords(db, &known)?;
         // Everybody signs in again, and no link or code that was out still works.
         db.execute_batch(
@@ -929,22 +961,23 @@ fn keep_passwords(db: &Connection, known: &Passwords) -> Result<bool> {
     Ok(restored.iter().any(|account| !known.contains_key(account)))
 }
 
-/// Who is invited now, and as what, by each workspace this server has.
-type Invited = BTreeMap<String, BTreeMap<String, String>>;
+/// Who is in a table of this kind now, and as what, by each workspace this server has.
+type Standing = BTreeMap<String, BTreeMap<String, String>>;
 
-/// The invitations as they are on this server now. Empty when it has no database that can be read.
-fn invitations(data: &Path) -> Invited {
-    let read = || -> rusqlite::Result<Invited> {
+/// `members` or `invitations` as they are on this server now. Empty when it has no database that can
+/// be read.
+fn standing(data: &Path, table: &str) -> Standing {
+    let read = || -> rusqlite::Result<Standing> {
         let db = Connection::open_with_flags(database(data), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(std::time::Duration::from_secs(8))?;
-        let sql = "SELECT w.id,i.address,i.role FROM workspaces w LEFT JOIN invitations i ON i.workspace=w.id";
-        let mut statement = db.prepare(sql)?;
+        let sql = format!("SELECT w.id,t.address,t.role FROM workspaces w LEFT JOIN {table} t ON t.workspace=w.id");
+        let mut statement = db.prepare(&sql)?;
         let mut rows = statement.query([])?;
-        let mut found = Invited::new();
+        let mut found = Standing::new();
         while let Some(row) = rows.next()? {
-            let open = found.entry(row.get(0)?).or_default();
+            let listed = found.entry(row.get(0)?).or_default();
             if let (Some(address), Some(role)) = (row.get(1)?, row.get(2)?) {
-                open.insert(address, role);
+                listed.insert(address, role);
             }
         }
         Ok(found)
@@ -952,10 +985,93 @@ fn invitations(data: &Path) -> Invited {
     read().unwrap_or_default()
 }
 
+/// Gives the members the role they have now, so that one that was lowered since the backup stays
+/// lowered. A workspace keeps an owner: when the one it has now is not in the backup, the owner of
+/// the backup stays it.
+fn keep_roles(db: &Connection, now: &Standing) -> Result<()> {
+    for (workspace, roles) in now {
+        let sql = "SELECT address,role FROM members WHERE workspace=? ORDER BY role!='owner'";
+        let restored = db
+            .prepare(sql)?
+            .query_map([workspace], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let owner = restored.iter().find(|(address, _)| roles.get(address).is_some_and(|role| role == "owner"));
+        // The owner of the backup makes way first: there is only ever one.
+        if let Some((owner, _)) = owner {
+            let sql = "UPDATE members SET role='admin' WHERE workspace=? AND role='owner' AND address!=?";
+            db.execute(sql, [workspace, owner])?;
+        }
+        for (address, before) in &restored {
+            let Some(role) = roles.get(address) else { continue };
+            if owner.is_some() || before != "owner" {
+                let sql = "UPDATE members SET role=? WHERE workspace=? AND address=?";
+                db.execute(sql, params![role, workspace, address])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The saved secrets and outside agents as they are now, by workspace: data, when changed, version.
+type Held = BTreeMap<String, BTreeMap<String, (String, i64, i64)>>;
+
+fn held(data: &Path) -> Held {
+    let read = || -> rusqlite::Result<Held> {
+        let db = Connection::open_with_flags(database(data), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(std::time::Duration::from_secs(8))?;
+        let sql = "SELECT w.id,e.id,e.data,e.updated,e.version FROM workspaces w \
+                   LEFT JOIN entries e ON e.workspace=w.id AND e.kind IN ('secret','outside')";
+        let mut statement = db.prepare(sql)?;
+        let mut rows = statement.query([])?;
+        let mut found = Held::new();
+        while let Some(row) = rows.next()? {
+            let listed = found.entry(row.get(0)?).or_default();
+            if let Some(id) = row.get(1)? {
+                listed.insert(id, (row.get(2)?, row.get(3)?, row.get(4)?));
+            }
+        }
+        Ok(found)
+    };
+    read().unwrap_or_default()
+}
+
+/// A secret or an outside agent that was removed since the backup does not come back, and one that
+/// was changed since stays as it is now, with its key and with who may use it.
+fn keep_held(db: &Connection, now: &Held) -> Result<()> {
+    let sql = "SELECT workspace,id FROM entries WHERE kind IN ('secret','outside')";
+    let restored = db
+        .prepare(sql)?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (workspace, id) in restored {
+        let Some(listed) = now.get(&workspace) else { continue };
+        match listed.get(&id) {
+            Some((data, updated, version)) => {
+                let sql = "UPDATE entries SET data=?,updated=?,version=? WHERE id=?";
+                db.execute(sql, params![data, updated, version, id])?;
+            }
+            None => {
+                // What was said with a removed agent goes with it, as when a person removes it.
+                let turns = "DELETE FROM entries WHERE workspace=? AND kind='outsideTurn' \
+                             AND json_extract(data,'$.agent')=?";
+                db.execute(turns, [&workspace, &id])?;
+                // And it leaves the rooms it was a guest of.
+                let guests = "UPDATE entries SET data=json_set(data,'$.guests',json((SELECT json_group_array(json(g.value)) \
+                              FROM json_each(entries.data,'$.guests') g WHERE json_extract(g.value,'$.id')!=?1))) \
+                              WHERE workspace=?2 AND kind='room' AND EXISTS(SELECT 1 FROM \
+                              json_each(entries.data,'$.guests') g WHERE json_extract(g.value,'$.id')=?1)";
+                db.execute(guests, [&id, &workspace])?;
+                db.execute("DELETE FROM entries WHERE id=?", [&id])?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Takes out the invitations that are not open here any more, so that one that was answered or taken
 /// back cannot be used again, and gives the others the role they have now. Those of a workspace this
 /// server does not know stay as they are.
-fn keep_invitations(db: &Connection, now: &Invited) -> Result<()> {
+fn keep_invitations(db: &Connection, now: &Standing) -> Result<()> {
     let restored = db
         .prepare("SELECT workspace,address FROM invitations")?
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
