@@ -86,3 +86,14 @@ it("opens a record with all that is known, and the note a line comes from", asyn
   press("Open the source: Call with Acme");
   await waitFor(() => expect(location.hash).toBe("#mind/notes/open:n1"));
 });
+
+it("reads the records again on every return, also when nothing in the workspace changed", async () => {
+  const reads = () => sent.filter(([to]) => to === "w/studio/action/records.list").length;
+  location.hash = "#brain/records";
+  await waitFor(() => expect(q(".records .brain-slot")).not.toBeNull());
+  location.hash = "#brain";
+  await waitFor(() => expect(q(".records")).toBeNull());
+  const before = reads();
+  location.hash = "#brain/records";
+  await waitFor(() => expect(reads()).toBeGreaterThan(before));
+});

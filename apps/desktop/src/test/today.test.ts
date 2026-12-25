@@ -77,6 +77,8 @@ it("shows the first things with one step each, and ticks a task where it is", as
   await waitFor(() => expect(act("tasks.set")).toMatchObject({ key: "note:n1:0", due: "2026-02-01" }));
   fireEvent.change(q('[aria-label="Ask again: Send the offer"]'), { target: { value: "2026-01-20" } });
   await waitFor(() => expect(act("today.ask")).toEqual({ key: "claim:n2:send", day: "2026-01-20" }));
+  press("Received: Send the offer");
+  await waitFor(() => expect(act("today.received")).toEqual({ key: "claim:n2:send", received: true }));
 });
 
 it("never sends a draft, takes a line off, adds a task for a date, and stops and clears learning", async () => {

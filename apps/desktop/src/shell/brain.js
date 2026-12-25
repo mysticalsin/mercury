@@ -129,7 +129,7 @@ function directory(){
   })
   return `<div class="brain-directory">
     ${summary('People',areas.People.intro())}
-    ${searchField('Search '+list.length+' people',`value="${h(q)}" data-focus="directory"`)}
+    ${searchField('Search '+list.length+(list.length===1?' person':' people'),`value="${h(q)}" data-focus="directory"`)}
     ${segment(labels,type,'directory-filter','Relationship','directory-filters')}
     ${matches.length?matches.map(knowledgeLine).join(''):`<p class="upkeep-empty">${list.length?'No matching people.':'No one here yet. Add people in Sources › Company profile.'}</p>`}
     </div>`

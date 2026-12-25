@@ -6,7 +6,8 @@ import {$,h,on,button,toast} from './ui.js'
 import {icon} from './icons.js'
 import './ready.js'
 import {summary} from './brain-data.js'
-import {date} from './time.js'
+import {date,dayWords} from './time.js'
+import {markNext} from '../mark.ts'
 import {pairs} from './staying-true.js'
 import {forgetButton} from './forget.js'
 
@@ -35,7 +36,13 @@ async function read(){
   held={...next,wid:s.ws.id,sub,stamp:now}
   if(wanted())draw()
 }
-afterDraw(()=>{if(s.ws&&wanted()&&asked!==stamp())read()})
+afterDraw(()=>{
+  if(!s.ws)return
+  // Read again on every return: saving a note does not change the workspace. Another page starts at today.
+  if(day.sub&&(day.sub!==s.sub||!wanted()))day={sub:'',on:''}
+  if(!wanted())asked=''
+  else if(asked!==stamp())read()
+})
 window.addEventListener('workspace-changing',()=>{held=null;asked=''})
 
 const opens={
@@ -45,11 +52,12 @@ const opens={
 }
 function line(item,does=''){
   const [cmd,key]=opens[item.store](item)
-  const about=[said[item.type]||item.type,item.speaker,item.value&&item.value!==item.text?item.value:'',item.by==='model'?'Found by a model':'',date(item.statedOn),
+  const value=item.value===item.date&&/^\d{4}-\d\d-\d\d$/.test(item.value)?dayWords(item.value):item.value
+  const about=[(item.types||[item.type]).map(type=>said[type]||type).join(', '),item.speaker,value&&value!==item.text?value:'',item.by==='model'?'Found by a model':'',date(item.statedOn),
     item.old?'Old, may have changed':'',item.confirmedOn>item.statedOn?'Confirmed '+date(item.confirmedOn):'',item.replacedBy?'Replaced by: '+item.replacedBy:'']
   const also=(item.also||[]).map(other=>button(h(other.title),...opens[other.store](other),'link',`aria-label="Also said in: ${h(other.title)}"`)).join('')
   return `<li><div class="said"><q>${h(item.text)}</q>${item.says?`<b>Concluded: ${h(item.says)}</b>`:''}
-    <div class="flex wrap">${button(h(item.title),cmd,key,'link',`aria-label="Open the source: ${h(item.title)}"`)}${also}
+    <div class="flex wrap">${button(h(item.title),cmd,key,'link',`aria-label="Open the source: ${h(item.title)}" data-source="${h(item.source)}" data-passage="${h(item.text)}"`)}${also}
       <small>${h(about.filter(Boolean).join(' · '))}</small></div></div>
     ${does?`<div class="flex wrap">${does}</div>`:''}</li>`
 }
@@ -89,7 +97,8 @@ function record(page){
       ${page.on?button('Back to today','records-today','','quiet'):''}</div>
     ${page.on?`<p><strong>As known on ${h(date(Date.parse(page.on),{month:'long',day:'numeric',timeZone:'UTC'}))}</strong></p>
       <p class="dialog-hint">A line that was later taken out of its source is shown only to whoever wrote it.</p>`:''}
-    <ul class="day-lines">${page.claims.map(item=>line(item)).join('')}</ul>
+    ${page.claims.length?`<ul class="day-lines">${page.claims.map(item=>line(item)).join('')}</ul>`:
+      `<p class="upkeep-empty">${page.on?'Nothing was known on this day.':'No line names this any more.'}</p>`}
     ${replaced(page.replaced)}`
 }
 export function records(){
@@ -132,6 +141,11 @@ on('claims-join',key=>{
   return redo('claims.join',{a,b,same:!!same})
 })
 on('claims-restore',id=>redo('claims.restore',{id}))
+// The line that was meant is marked in the source that opens. Before the command of the button runs.
+document.addEventListener('click',event=>{
+  const from=event.target.closest?.('.records [data-passage]')
+  if(from)markNext(from.dataset.source,from.dataset.passage)
+},true)
 const setDay=value=>{
   day={sub:s.sub,on:value}
   draw()

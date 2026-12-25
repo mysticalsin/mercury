@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use workspace_core::search::fold;
 use workspace_core::{Marks, MeetingRecord, WorkspaceVault};
 
-use crate::extract_claims::{self, COMPANY, Found, Name, PERSON, PROJECT, Read};
+use crate::extract_claims::{self, COMPANY, Found, Name, PERSON, PROJECT, Read, whole_day};
 use crate::fields::{Id, Line, parse};
 use crate::retrieval::{close, millis};
 use crate::{Action, Config, Ctx, Entry, Errand, Memory, Module, Result, Store, brain, company, forgetting, require, staying, uid,
@@ -29,6 +29,7 @@ const BYTES: usize = 1_000_000;
 const CHUNK: usize = 4000;
 /// Text a request reads by itself. What is more waits for the background, which holds nothing up.
 const AT_ONCE: usize = 256_000;
+const NOON: i64 = 43_200_000;
 /// Claims of one kind a list shows.
 const LISTED: usize = 200;
 
@@ -102,6 +103,16 @@ pub(crate) fn key(name: &str) -> String {
     fold(name).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Whether a title is somebody's name and not a sentence that begins with one.
+fn named_like(title: &str) -> bool {
+    let words: Vec<&str> = title.split_whitespace().collect();
+    let part = |w: &str| {
+        ["de", "van", "von", "du", "le", "la", "da", "del", "der", "bin", "al", "y"].contains(&w)
+            || w.starts_with("d'") || w.chars().next().is_some_and(|c| c.is_alphabetic() && !c.is_lowercase())
+    };
+    words.len() <= 5 && !title.ends_with(['.', '!', '?']) && words.iter().all(|w| part(w))
+}
+
 pub(crate) fn knowledge(entry: &Entry) -> Doc {
     let title = entry.text("title").to_string();
     let about = match (entry.text("area"), entry.text("slot")) {
@@ -121,12 +132,15 @@ pub(crate) fn knowledge(entry: &Entry) -> Doc {
         workspace: entry.workspace.clone(),
         owner: entry.owner.clone(),
         version: entry.version.to_string(),
-        about: about.filter(|_| title.chars().count() <= 60).map(|kind| Name { kind, name: title.clone() }),
+        about: about
+            .filter(|kind| title.chars().count() <= 60 && (*kind != PERSON || named_like(&title)))
+            .map(|kind| Name { kind, name: title.clone() }),
         title,
         text: entry.text("text").to_string(),
         date: entry.updated,
         // Written by hand: not a file, a page, mail, a copy, a line drawn from a document or a program's.
-        own: !["inferred", "outside", "drawnFrom", "agent"].iter().any(|key| entry.has(key)),
+        // Or a file the person said they wrote.
+        own: entry.has("wrote") || !["inferred", "outside", "drawnFrom", "agent"].iter().any(|key| entry.has(key)),
         slot,
         meeting: None,
         forgotten: Arc::default(),
@@ -165,7 +179,9 @@ pub(crate) fn files(vault: &WorkspaceVault, person: &str) -> Vec<Doc> {
         .collect();
     out.extend(vault.load_meetings().into_iter().map(|m| {
         let text = m.search_text();
-        let mut out = doc("meeting", m.id.clone(), m.version.clone(), m.title.clone(), text, millis(&m.date));
+        // A meeting has a day and no time: noon is that day in every zone people work in.
+        let at = millis(&m.date) + if m.date.len() == 10 { NOON } else { 0 };
+        let mut out = doc("meeting", m.id.clone(), m.version.clone(), m.title.clone(), text, at);
         out.meeting = Some(Box::new(m));
         out
     }));
@@ -359,7 +375,8 @@ pub(crate) fn insert(db: &Connection, doc: &Doc, reader: &str, claim: &Found, sa
         None => None,
     };
     db.prepare_cached("INSERT INTO claims VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?)")?.execute(params![
-        uid(), about, doc.workspace, reader, claim.kind, claim.text, claim.value, claim.date, claim.speaker, says,
+        uid(), about, doc.workspace, reader, claim.kind, claim.text, whole_day(&claim.value, doc.date),
+        whole_day(&claim.date, doc.date), claim.speaker, says,
         doc.store, doc.id, doc.version, claim.start as i64, claim.end as i64, doc.date, doc.date, state, by
     ])?;
     Ok(())
@@ -928,17 +945,20 @@ fn visible_at(ctx: &Ctx, until: Option<i64>) -> Result<Vec<Claim>> {
                 continue;
             }
         }
+        // Rows written before a bare day was kept at noon read the same way.
+        let day_of = |stamp: i64| if store == "meeting" && stamp % 86_400_000 == 0 { stamp + NOON } else { stamp };
+        let stated_on = day_of(r.get(12)?);
         out.push(Claim {
             line: staying::line_key(&store, &source, &text),
-            confirmed_on: r.get(20)?,
+            confirmed_on: day_of(r.get(20)?),
             replaced_by: None,
             also: Vec::new(),
             id: r.get(0)?,
             record,
             kind: r.get(1)?,
             text,
-            value: r.get(3)?,
-            date: r.get(4)?,
+            value: whole_day(&r.get::<_, String>(3)?, stated_on),
+            date: whole_day(&r.get::<_, String>(4)?, stated_on),
             speaker: r.get(5)?,
             says: r.get(6)?,
             store,
@@ -946,7 +966,7 @@ fn visible_at(ctx: &Ctx, until: Option<i64>) -> Result<Vec<Claim>> {
             title,
             start: r.get(10)?,
             end: r.get(11)?,
-            stated_on: r.get(12)?,
+            stated_on,
             state: r.get(13)?,
             by: r.get(14)?,
             owner: r.get(15)?,
@@ -1109,7 +1129,11 @@ fn list(ctx: &Ctx) -> Result<Value> {
         claims.iter().filter(|c| c.state == "kept" && !c.says.is_empty()).take(LISTED).map(|c| view(ctx, c)).collect();
     let listed: Vec<Value> = records
         .iter()
-        .map(|r| json!({"id": r.id, "kind": r.kind, "name": r.name, "claims": r.claims.len()}))
+        .map(|r| {
+            let sentences: HashSet<(&str, i64, &str, &str)> =
+                r.claims.iter().map(|c| (c.source.as_str(), c.start, c.text.as_str(), c.says.as_str())).collect();
+            json!({"id": r.id, "kind": r.kind, "name": r.name, "claims": sentences.len()})
+        })
         .collect();
     let replaced = replaced(ctx, &claims, None);
     Ok(json!({"replaced": replaced, "records": listed, "decisions": of(&["decision"]), "promises": of(&["promise"]), "dates": dates,
@@ -1153,24 +1177,36 @@ fn page(ctx: &Ctx, p: Open) -> Result<Value> {
             Some(day.and_utc().timestamp_millis())
         }
     };
+    // Who the page is about is read from what is known today, so that a day before that shows the name and no lines.
+    let now = visible(ctx)?;
+    let now_records = grouped(&now);
+    let key_of = under(&now_records, &now, &p.id)?;
+    let Some(found) = now_records.iter().find(|r| r.key == key_of) else { unreachable!("found above") };
     let claims = visible_at(ctx, until)?;
     let records = grouped(&claims);
-    let key_of = under(&records, &claims, &p.id)?;
-    let Some(found) = records.iter().find(|r| r.key == key_of) else { unreachable!("found above") };
     let joins = joined(ctx)?;
     let mut also: Vec<Value> = Vec::new();
     for from in joins.keys().filter(|from| resolve(&joins, from) == key_of) {
         also.push(json!({"key": from}));
     }
     let at = until.unwrap_or_else(crate::now);
-    let mut current: Vec<&Claim> = found.claims.clone();
+    let mut current: Vec<&Claim> = records.iter().find(|r| r.key == key_of).map(|r| r.claims.clone()).unwrap_or_default();
     current.sort_by_key(|c| staying::old(c, at));
-    let mut seen = HashSet::new();
-    let lines: Vec<Value> = current
-        .iter()
-        .filter(|c| seen.insert((&c.source, c.start, &c.kind, &c.value, &c.says)))
-        .map(|c| view(ctx, c))
-        .collect();
+    // One row for each sentence, with all that it says.
+    let mut at_line: HashMap<(&str, i64, &str, &str), usize> = HashMap::new();
+    let mut lines: Vec<Value> = Vec::new();
+    for claim in current {
+        let n = *at_line.entry((&claim.source, claim.start, &claim.text, &claim.says)).or_insert_with(|| {
+            let mut line = view(ctx, claim);
+            line["types"] = json!([]);
+            lines.push(line);
+            lines.len() - 1
+        });
+        let types = lines[n]["types"].as_array_mut().expect("types");
+        if !types.iter().any(|kind| kind == claim.kind.as_str()) {
+            types.push(json!(claim.kind));
+        }
+    }
     let replaced = replaced(ctx, &claims, Some(&key_of));
     Ok(json!({"id": found.id, "kind": found.kind, "name": found.name, "claims": lines, "joined": also,
         "replaced": replaced, "on": p.on.to_string()}))

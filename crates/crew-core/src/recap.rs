@@ -40,6 +40,11 @@ pub static MODULE: Module = Module {
          CREATE TABLE today_asks (workspace TEXT NOT NULL REFERENCES workspaces ON DELETE CASCADE, person TEXT NOT \
          NULL REFERENCES accounts ON DELETE CASCADE, key TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY (workspace, \
          person, key));",
+    ), (
+        "today_received",
+        "CREATE TABLE today_received (workspace TEXT NOT NULL REFERENCES workspaces ON DELETE CASCADE, person TEXT \
+         NOT NULL REFERENCES accounts ON DELETE CASCADE, key TEXT NOT NULL, source TEXT NOT NULL, words TEXT NOT \
+         NULL, at INTEGER NOT NULL, PRIMARY KEY (workspace, person, key));",
     )],
     actions: &[
         Action { name: "today.read", run: |c, v| read(c, parse(v)?) },
@@ -47,6 +52,7 @@ pub static MODULE: Module = Module {
         Action { name: "today.opened", run: |c, v| opened(c, parse(v)?) },
         Action { name: "today.aside", run: |c, v| aside(c, parse(v)?) },
         Action { name: "today.ask", run: |c, v| ask(c, parse(v)?) },
+        Action { name: "today.received", run: |c, v| receive(c, parse(v)?) },
         Action { name: "today.learning", run: |c, v| learning(c, parse(v)?) },
         Action { name: "today.clear", run: |c, _| clear(c) },
     ],
@@ -119,6 +125,42 @@ fn said(line: &str) -> &str {
     ["[ ]", "[x]", "[X]"].iter().find_map(|mark| line.strip_prefix(mark)).unwrap_or(line).trim_start()
 }
 
+/// What the person said has arrived: the key of the line, where it stands and in which words.
+fn received(ctx: &Ctx) -> Result<Vec<(String, String, String)>> {
+    let mut statement = ctx
+        .db
+        .prepare_cached("SELECT key,source,words FROM today_received WHERE workspace=? AND person=? ORDER BY at DESC")?;
+    let rows = statement.query_map(params![ctx.wid, ctx.actor], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Received {
+    key: Line,
+    /// False takes it back.
+    received: bool,
+}
+
+fn receive(ctx: &Ctx, p: Received) -> Result<Value> {
+    if p.received {
+        records::fresh(ctx)?;
+        let claims = records::visible(ctx)?;
+        let today = day_of(ctx, now(), &Zone { zone: None })?;
+        let open = promises(ctx, &claims, today)?;
+        let found = open.iter().find(|promise| !promise.by_me && promise.line.key == *p.key && promise.line.store != "todo");
+        let line = &found.ok_or_else(|| crate::Error::new(409, "This line has changed. Look again."))?.line;
+        ctx.db.execute(
+            "INSERT OR REPLACE INTO today_received VALUES(?,?,?,?,?,?)",
+            params![ctx.wid, ctx.actor, line.key, line.source, line.text, now()],
+        )?;
+    } else {
+        ctx.db.execute("DELETE FROM today_received WHERE workspace=? AND person=? AND key=?", params![ctx.wid, ctx.actor, &*p.key])?;
+    }
+    ctx.touch()?;
+    Ok(Value::Null)
+}
+
 /// Promises from to-dos and from what the sources say, each once. A note that has a to-do of its
 /// promise is spoken for by the to-do, also once that is handled.
 pub(crate) fn promises(ctx: &Ctx, claims: &[Claim], today: NaiveDate) -> Result<Vec<Promise>> {
@@ -164,6 +206,8 @@ pub(crate) fn promises(ctx: &Ctx, claims: &[Claim], today: NaiveDate) -> Result<
         }
         out.push(Promise { line, by_me });
     }
+    let arrived: HashSet<String> = received(ctx)?.into_iter().map(|(key, _, _)| key).collect();
+    out.retain(|p| p.by_me || !arrived.contains(&p.line.key));
     for promise in out.iter_mut().filter(|p| !p.by_me) {
         let line = &mut promise.line;
         // The day after it is due, or a week after it was said.
@@ -189,7 +233,7 @@ pub(crate) fn unattended(claims: &[Claim], open: &[&Task], today: NaiveDate) -> 
     let until = today.checked_add_days(Days::new(AHEAD)).unwrap_or(today);
     let handled: HashSet<(&str, i64)> = claims
         .iter()
-        .filter(|c| c.kind == "promise" || c.kind == "task")
+        .filter(|c| c.kind == "task" || c.kind == "promise" && !c.speaker.is_empty())
         .map(|c| (c.source.as_str(), c.start))
         .collect();
     let titles: Vec<HashSet<String>> = open.iter().map(|t| words(&t.title)).collect();
@@ -284,7 +328,9 @@ fn page(ctx: &Ctx, local: &dyn Fn(i64) -> NaiveDateTime) -> Result<Value> {
     own.sort_by_key(|t| (t.due.is_empty(), t.due.clone(), fold(&t.title)));
     let theirs: Vec<Row> = promises.iter().filter(|p| !p.by_me).map(|p| p.line.clone()).collect();
     // What the person gave to others and is due. One that is also a promise is listed as the promise.
-    let promised: HashSet<(&str, String)> = theirs.iter().map(|t| (t.source.as_str(), without_day(&t.text))).collect();
+    let arrived = received(ctx)?;
+    let mut promised: HashSet<(&str, String)> = theirs.iter().map(|t| (t.source.as_str(), without_day(&t.text))).collect();
+    promised.extend(arrived.iter().map(|(_, source, words)| (source.as_str(), without_day(words))));
     let mut given: Vec<&Task> = open.iter().copied().filter(|t| !t.owner.is_empty() && t.from != "todo").collect();
     given.retain(|t| !t.due.is_empty() && t.due.as_str() <= day.as_str());
     given.retain(|t| t.written.as_ref().is_none_or(|(source, words)| !promised.contains(&(source.as_str(), without_day(words)))));
@@ -345,6 +391,7 @@ fn page(ctx: &Ctx, local: &dyn Fn(i64) -> NaiveDateTime) -> Result<Value> {
         "given": given,
         "byYou": by_you,
         "theirs": theirs,
+        "received": arrived.iter().take(8).map(|(key, _, words)| json!({"key": key, "text": words})).collect::<Vec<_>>(),
         "unattended": dates,
         "changed": changed,
         "learning": {"on": learns(ctx)?, "remembered": weights.len()},
@@ -467,7 +514,10 @@ fn week(ctx: &Ctx, zone: Zone) -> Result<Value> {
     let lines = |list: Vec<Promise>| list.into_iter().map(|p| p.line).collect::<Vec<_>>();
     let (by_you, to_you) = (lines(by_you), lines(to_you));
     let overdue = |date: &str| !date.is_empty() && date < day.as_str();
-    let mut late: Vec<Row> = all.iter().filter(|t| !t.done && overdue(&t.due)).map(of_task).collect();
+    let arrived = received(ctx)?;
+    let gone: HashSet<(&str, String)> = arrived.iter().map(|(_, source, words)| (source.as_str(), without_day(words))).collect();
+    let has_arrived = |t: &Task| t.written.as_ref().is_some_and(|(source, words)| gone.contains(&(source.as_str(), without_day(words))));
+    let mut late: Vec<Row> = all.iter().filter(|t| !t.done && overdue(&t.due) && !has_arrived(t)).map(of_task).collect();
     // A promise that is also a task is listed as the task, which says whether it is done and when.
     let filed = filed(&all);
     let apart = |p: &&Row| p.store != "todo" && !filed.contains(&(p.source.as_str(), without_day(&p.text)));

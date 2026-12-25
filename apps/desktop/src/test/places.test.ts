@@ -446,7 +446,7 @@ it("adds a memory, a web page, documents and images from one drawer with their l
   const submit = () => q<HTMLButtonElement>('#dialog [type="submit"]');
   expect(dialog().getByLabelText("What should Mercury know?")).toHaveAttribute("placeholder");
   expect(dialog().getByText("Title and description")).toBeInTheDocument();
-  expect(dialog().getByLabelText("Who can use this?")).toHaveValue("workspace");
+  expect(dialog().getByLabelText("Who can use this?")).toHaveValue("private");
   expect(submit()).toBeDisabled();
   expect(submit()).toHaveTextContent("Add memory");
   expect(dialog().getByRole("button", { name: "Cancel" })).toBeInTheDocument();
