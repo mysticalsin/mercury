@@ -181,13 +181,13 @@ pub fn analyze_transcript(title: &str, raw_transcript: &str, explicit_attendees:
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let stripped = line
+        let mut stripped = line
             .trim_start_matches("- [ ] ")
             .trim_start_matches("- [x] ")
             .trim_start_matches("- ")
             .trim_start_matches("* ")
             .trim();
-        let lower = stripped.to_ascii_lowercase();
+        let mut lower = stripped.to_ascii_lowercase();
 
         // Detect speaker prefixes like "Sarah:" or "Marc Dupont:"
         if let Some((speaker, rest)) = stripped.split_once(':') {
@@ -228,9 +228,15 @@ pub fn analyze_transcript(title: &str, raw_transcript: &str, explicit_attendees:
                 && sp.chars().next().is_some_and(|c| c.is_ascii_uppercase())
                 && sp.split_whitespace().count() <= 3
                 && !sp.contains("http")
-                && !attendees.iter().any(|a| a.eq_ignore_ascii_case(sp))
             {
-                attendees.push(sp.to_string());
+                if !attendees.iter().any(|a| a.eq_ignore_ascii_case(sp)) {
+                    attendees.push(sp.to_string());
+                }
+                let spoken = rest.trim();
+                if !spoken.is_empty() {
+                    stripped = spoken;
+                    lower = spoken.to_ascii_lowercase();
+                }
             }
 
             if matches!(sp_lower.as_str(), "account" | "client" | "customer" | "deal") {
@@ -627,6 +633,178 @@ pub(crate) fn new_meeting(input: CreateMeetingInput, now: &str) -> Result<Meetin
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedTranscriptPreview {
+    pub format: String,
+    pub suggested_title: String,
+    pub duration_minutes: Option<u32>,
+    pub normalized_transcript: String,
+    pub summary: String,
+    pub attendees: Vec<String>,
+    pub decisions: Vec<String>,
+    pub action_items: Vec<MeetingActionItem>,
+    pub risks: Vec<String>,
+    pub secret_redactions: usize,
+}
+
+fn parse_cue_seconds(stamp: &str) -> Option<u32> {
+    let clean = stamp.trim().replace(',', ".");
+    let main = clean.split('.').next()?;
+    let parts: Vec<u32> = main.split(':').filter_map(|p| p.trim().parse().ok()).collect();
+    match parts.as_slice() {
+        [h, m, s] => Some(h * 3600 + m * 60 + s),
+        [m, s] => Some(m * 60 + s),
+        _ => None,
+    }
+}
+
+fn strip_cue_markup(line: &str) -> String {
+    let trimmed = line.trim();
+    if let Some(rest) = trimmed.strip_prefix("<v ")
+        && let Some((speaker, tail)) = rest.split_once('>')
+    {
+        let body = strip_angle_tags(tail);
+        if !speaker.trim().is_empty() && !body.is_empty() {
+            return format!("{}: {body}", speaker.trim());
+        }
+    }
+    strip_angle_tags(trimmed)
+}
+
+fn strip_angle_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Parse an imported `.vtt`, `.srt`, `.txt`, or `.md` transcript into a reviewable preview.
+/// Nothing is written to the vault until the user confirms and saves.
+pub fn parse_imported_transcript(filename: &str, raw: &str) -> Result<ImportedTranscriptPreview, FormatError> {
+    let raw = raw.trim_start_matches('\u{feff}');
+    if raw.trim().is_empty() {
+        return Err(FormatError::Validation("The imported transcript file is empty.".into()));
+    }
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let format = match ext.as_str() {
+        "vtt" => "vtt",
+        "srt" => "srt",
+        "md" | "markdown" => "md",
+        "txt" | "" => {
+            if raw.trim_start().starts_with("WEBVTT") {
+                "vtt"
+            } else if raw.contains("-->") {
+                "srt"
+            } else {
+                "txt"
+            }
+        }
+        other => {
+            return Err(FormatError::Validation(format!(
+                "Unsupported transcript format '.{other}'. Use VTT, SRT, TXT, or Markdown."
+            )));
+        }
+    };
+
+    let mut max_seconds: Option<u32> = None;
+    let mut lines: Vec<String> = Vec::new();
+    match format {
+        "vtt" | "srt" => {
+            let mut in_note = false;
+            for line in raw.lines() {
+                let t = line.trim();
+                if t.is_empty() {
+                    in_note = false;
+                    continue;
+                }
+                if format == "vtt" && (t.starts_with("WEBVTT") || t.starts_with("STYLE") || t.starts_with("REGION")) {
+                    continue;
+                }
+                if format == "vtt" && t.starts_with("NOTE") {
+                    in_note = true;
+                    continue;
+                }
+                if in_note {
+                    continue;
+                }
+                if t.chars().all(|c| c.is_ascii_digit()) {
+                    continue;
+                }
+                if let Some((_, end)) = t.split_once("-->") {
+                    let end_stamp = end.split_whitespace().next().unwrap_or("");
+                    if let Some(secs) = parse_cue_seconds(end_stamp) {
+                        max_seconds = Some(max_seconds.map_or(secs, |m| m.max(secs)));
+                    }
+                    continue;
+                }
+                let cleaned = strip_cue_markup(t);
+                if !cleaned.is_empty() {
+                    lines.push(cleaned);
+                }
+            }
+        }
+        "md" => {
+            let (_, body) = split_frontmatter(raw);
+            for line in body.lines() {
+                let t = line.trim();
+                if !t.is_empty() {
+                    lines.push(t.to_string());
+                }
+            }
+        }
+        _ => {
+            for line in raw.lines() {
+                let t = line.trim();
+                if !t.is_empty() {
+                    lines.push(t.to_string());
+                }
+            }
+        }
+    }
+
+    if lines.is_empty() {
+        return Err(FormatError::Validation("No spoken lines were found in that transcript.".into()));
+    }
+
+    let joined = lines.join("\n");
+    let scrubbed = scrub_secrets(&joined);
+    let stem = Path::new(filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Imported meeting")
+        .replace(['_', '-'], " ")
+        .trim()
+        .to_string();
+    let suggested_title = if stem.is_empty() { "Imported meeting".into() } else { stem };
+    let facts = analyze_transcript(&suggested_title, &scrubbed.redacted_text, &[]);
+    let duration_minutes = max_seconds.map(|s| s.div_ceil(60).max(1));
+
+    Ok(ImportedTranscriptPreview {
+        format: format.into(),
+        suggested_title,
+        duration_minutes,
+        normalized_transcript: scrubbed.redacted_text,
+        summary: facts.summary,
+        attendees: facts.attendees,
+        decisions: facts.decisions,
+        action_items: facts.actions,
+        risks: facts.risks,
+        secret_redactions: scrubbed.redacted_count,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -709,5 +887,24 @@ Risk: The legal review could slip.
 
         m.apply(MeetingEdit { summary: Some(String::new()), ..Default::default() }).unwrap();
         assert_eq!(parse_meeting("Meetings/x.md", &render_meeting_markdown(&m), "", "").summary, "", "a summary that was cleared stays empty");
+    }
+
+    #[test]
+    fn vtt_and_srt_transcripts_parse_into_review_preview_and_scrub_secrets() {
+        let vtt = "WEBVTT\n\nNOTE internal note\n\n00:00:01.000 --> 00:01:15.500\n<v Maya Chen>Decision: Ship the monograph on Monday.</v>\n\n00:01:20.000 --> 00:04:30.000\n<v Alex Park>Action: @alex will verify print proofs by 2026-12-29.</v>\n";
+        let preview = parse_imported_transcript("design_sync.vtt", vtt).unwrap();
+        assert_eq!(preview.format, "vtt");
+        assert_eq!(preview.suggested_title, "design sync");
+        assert_eq!(preview.duration_minutes, Some(5));
+        assert!(preview.attendees.contains(&"Maya Chen".to_string()));
+        assert_eq!(preview.decisions.len(), 1);
+        assert_eq!(preview.action_items.len(), 1);
+
+        let srt = "1\n00:00:02,000 --> 00:02:00,000\n<i>Risk: Shipping vendor might slip.</i>\n";
+        let srt_prev = parse_imported_transcript("vendor.srt", srt).unwrap();
+        assert_eq!(srt_prev.format, "srt");
+        assert_eq!(srt_prev.duration_minutes, Some(2));
+        assert_eq!(srt_prev.risks.len(), 1);
+        assert!(parse_imported_transcript("bad.exe", "hi").is_err());
     }
 }

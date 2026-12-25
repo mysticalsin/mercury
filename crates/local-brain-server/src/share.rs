@@ -1,0 +1,300 @@
+//! Temporary Scoped Note Sharing (`G-Share`):
+//! Grants temporary read-only access to up to 8 chosen unlocked notes for one named client,
+//! expiring within 15 minutes. Raw tokens are returned once at creation and stored only as
+//! SHA-256 digests. Lock state and expiry are re-verified on every external read.
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::{delete, get};
+use axum::{Json, Router};
+use chrono::{DateTime, Duration, Utc};
+use ring::digest::{SHA256, digest};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::AppState;
+use crate::reply::{Answer, Fault};
+
+pub const MAX_SHARED_NOTES: usize = 8;
+pub const MAX_TTL_MINUTES: u32 = 15;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareAuditEntry {
+    pub at: String,
+    pub note_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct ShareGrant {
+    id: String,
+    client_name: String,
+    token_hash: [u8; 32],
+    note_ids: Vec<String>,
+    note_titles: Vec<String>,
+    created_at: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
+    revoked: bool,
+    audit: Vec<ShareAuditEntry>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicShareGrant {
+    pub id: String,
+    pub client_name: String,
+    pub note_ids: Vec<String>,
+    pub note_titles: Vec<String>,
+    pub created_at: String,
+    pub expires_at: String,
+    pub remaining_seconds: i64,
+    pub active: bool,
+    pub revoked: bool,
+    pub read_count: usize,
+    pub last_read_at: Option<String>,
+    pub audit: Vec<ShareAuditEntry>,
+}
+
+#[derive(Default, Clone)]
+pub struct ShareRegistry {
+    grants: Arc<Mutex<Vec<ShareGrant>>>,
+}
+
+fn hash_token(token: &str) -> [u8; 32] {
+    let d = digest(&SHA256, token.as_bytes());
+    let mut out = [0u8; 32];
+    out.copy_from_slice(d.as_ref());
+    out
+}
+
+impl ShareGrant {
+    fn to_public(&self, now: DateTime<Utc>) -> PublicShareGrant {
+        let remaining = (self.expires_at - now).num_seconds().max(0);
+        let active = !self.revoked && remaining > 0;
+        PublicShareGrant {
+            id: self.id.clone(),
+            client_name: self.client_name.clone(),
+            note_ids: self.note_ids.clone(),
+            note_titles: self.note_titles.clone(),
+            created_at: self.created_at.to_rfc3339(),
+            expires_at: self.expires_at.to_rfc3339(),
+            remaining_seconds: if active { remaining } else { 0 },
+            active,
+            revoked: self.revoked,
+            read_count: self.audit.len(),
+            last_read_at: self.audit.last().map(|a| a.at.clone()),
+            audit: self.audit.clone(),
+        }
+    }
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/share/grants", get(list_grants).post(create_grant))
+        .route("/api/share/grants/{id}", delete(revoke_grant))
+        .route("/api/share/read", get(read_shared_notes))
+}
+
+async fn list_grants(State(app): State<AppState>) -> Answer {
+    let now = Utc::now();
+    let list: Vec<PublicShareGrant> = app
+        .shares
+        .grants
+        .lock()
+        .expect("shares lock")
+        .iter()
+        .rev()
+        .map(|g| g.to_public(now))
+        .collect();
+    Ok(Json(json!({ "ok": true, "grants": list, "maxNotes": MAX_SHARED_NOTES, "maxMinutes": MAX_TTL_MINUTES })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateGrantReq {
+    client_name: String,
+    note_ids: Vec<String>,
+    #[serde(default = "default_ttl")]
+    ttl_minutes: u32,
+}
+
+fn default_ttl() -> u32 {
+    15
+}
+
+async fn create_grant(State(app): State<AppState>, Json(req): Json<CreateGrantReq>) -> Answer {
+    let client_name = req.client_name.trim().to_string();
+    if client_name.is_empty() || client_name.len() > 80 {
+        return Err(Fault::new(StatusCode::UNPROCESSABLE_ENTITY, "Enter a client name (1 to 80 characters)."));
+    }
+    if req.ttl_minutes == 0 || req.ttl_minutes > MAX_TTL_MINUTES {
+        return Err(Fault::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("Temporary note shares must expire within {MAX_TTL_MINUTES} minutes."),
+        ));
+    }
+    let mut seen = HashSet::new();
+    let unique_ids: Vec<String> = req
+        .note_ids
+        .into_iter()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty() && seen.insert(id.clone()))
+        .collect();
+    if unique_ids.is_empty() || unique_ids.len() > MAX_SHARED_NOTES {
+        return Err(Fault::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("Choose between 1 and {MAX_SHARED_NOTES} unlocked notes to share."),
+        ));
+    }
+
+    let check_ids = unique_ids.clone();
+    let titles: Vec<String> = app
+        .work(move |v| {
+            let mut resolved = Vec::with_capacity(check_ids.len());
+            for id in &check_ids {
+                let note = v.note(id)?;
+                if note.locked {
+                    return Err(Fault::new(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        format!("Locked note '{}' cannot be shared with external clients.", note.title),
+                    ));
+                }
+                resolved.push(note.title);
+            }
+            Ok(resolved)
+        })
+        .await?;
+
+    let token = format!("merc_share_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let now = Utc::now();
+    let expires_at = now + Duration::minutes(i64::from(req.ttl_minutes));
+    let grant = ShareGrant {
+        id: format!("shr_{}", &Uuid::new_v4().simple().to_string()[..10]),
+        client_name,
+        token_hash: hash_token(&token),
+        note_ids: unique_ids,
+        note_titles: titles,
+        created_at: now,
+        expires_at,
+        revoked: false,
+        audit: vec![],
+    };
+    let public = grant.to_public(now);
+    app.shares.grants.lock().expect("shares lock").push(grant);
+
+    Ok(Json(json!({
+        "ok": true,
+        "grant": public,
+        "token": token,
+        "readUrl": format!("{}/api/share/read", app.public_url),
+    })))
+}
+
+async fn revoke_grant(State(app): State<AppState>, Path(id): Path<String>) -> Answer {
+    let mut grants = app.shares.grants.lock().expect("shares lock");
+    let Some(grant) = grants.iter_mut().find(|g| g.id == id) else {
+        return Err(Fault::missing("share grant"));
+    };
+    grant.revoked = true;
+    let public = grant.to_public(Utc::now());
+    Ok(Json(json!({ "ok": true, "grant": public })))
+}
+
+#[derive(Default, Deserialize)]
+struct ReadShareQuery {
+    #[serde(default)]
+    id: Option<String>,
+}
+
+async fn read_shared_notes(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ReadShareQuery>,
+) -> Answer {
+    let raw_auth = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if raw_auth.is_empty() || !raw_auth.starts_with("merc_share_") {
+        return Err(Fault::new(StatusCode::UNAUTHORIZED, "Provide a valid temporary Mercury share token."));
+    }
+    let want_hash = hash_token(raw_auth);
+    let now = Utc::now();
+
+    let (client_name, expires_at, allowed_ids) = {
+        let grants = app.shares.grants.lock().expect("shares lock");
+        let Some(grant) = grants.iter().find(|g| g.token_hash == want_hash) else {
+            return Err(Fault::new(StatusCode::UNAUTHORIZED, "This temporary share token is invalid."));
+        };
+        if grant.revoked {
+            return Err(Fault::new(StatusCode::UNAUTHORIZED, "This temporary share was revoked."));
+        }
+        if now >= grant.expires_at {
+            return Err(Fault::new(StatusCode::UNAUTHORIZED, "This temporary share has expired."));
+        }
+        (grant.client_name.clone(), grant.expires_at.to_rfc3339(), grant.note_ids.clone())
+    };
+
+    let target_ids = if let Some(ref single) = query.id {
+        if !allowed_ids.contains(single) {
+            return Err(Fault::new(StatusCode::NOT_FOUND, "That note is not included in this temporary share."));
+        }
+        vec![single.clone()]
+    } else {
+        allowed_ids.clone()
+    };
+
+    let fetch_ids = target_ids.clone();
+    let notes: Vec<Value> = app
+        .work(move |v| {
+            let mut out = Vec::new();
+            for id in &fetch_ids {
+                // Re-verify on every read: if a note was locked or deleted since sharing, exclude it immediately.
+                if let Ok(note) = v.note(id)
+                    && !note.locked
+                {
+                    out.push(json!({
+                        "id": note.id,
+                        "title": note.title,
+                        "folder": note.folder,
+                        "tags": note.tags,
+                        "updated": note.updated,
+                        "body": note.body,
+                    }));
+                }
+            }
+            Ok(out)
+        })
+        .await?;
+
+    let returned_ids: Vec<String> = notes
+        .iter()
+        .filter_map(|n| n["id"].as_str().map(String::from))
+        .collect();
+    {
+        let mut grants = app.shares.grants.lock().expect("shares lock");
+        if let Some(grant) = grants.iter_mut().find(|g| g.token_hash == want_hash) {
+            grant.audit.push(ShareAuditEntry {
+                at: Utc::now().to_rfc3339(),
+                note_ids: returned_ids,
+            });
+            if grant.audit.len() > 50 {
+                let drop_n = grant.audit.len() - 50;
+                grant.audit.drain(0..drop_n);
+            }
+        }
+    }
+
+    Ok(Json(json!({
+        "ok": true,
+        "clientName": client_name,
+        "expiresAt": expires_at,
+        "readOnly": true,
+        "notes": notes,
+    })))
+}

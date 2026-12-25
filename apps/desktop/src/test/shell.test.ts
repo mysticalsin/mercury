@@ -116,17 +116,24 @@ it("puts Mercury mind directly under the five sections", () => {
 
 it("opens the section in the page frame and keeps it through redraws", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Mercury mind" }));
-  expect(await screen.findByRole("heading", { level: 1, name: "Mercury" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { level: 1, name: "Mercury Brain" })).toBeInTheDocument();
   expect(within(rail()).getByRole("button", { name: "Mercury mind" })).toHaveAttribute("aria-current", "page");
   const list = screen.getByRole("navigation", { name: "Mercury mind" });
   expect(within(list).getAllByRole("button").map((el) => el.textContent)).toEqual([
-    "Notes",
-    "Meetings",
-    "Tasks",
-    "Mind graph",
-    "Automations",
+    "Today",
+    "Mercury Brain",
+    "Mind & Ask",
     "Connections",
-    "Enterprise",
+    "Notes Studio",
+    "Vault",
+    "Recall",
+    "Insights",
+    "To-dos",
+    "Meetings",
+    "Writing Style",
+    "GenUI Canvas",
+    "Automations",
+    "Enterprise Brain",
   ]);
   const root = document.querySelector("[data-live=mind]") as HTMLElement;
   expect(root.closest("main#page.frame")).not.toBeNull();
@@ -215,7 +222,7 @@ it("shows what the last search found when an earlier one answers late", async ()
 
 it("opens Notes for a mistyped address", async () => {
   location.hash = "#mind/notes/open:%";
-  expect(await screen.findByRole("heading", { level: 1, name: "Mercury" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { level: 1, name: "Notes Studio" })).toBeInTheDocument();
   expect(await screen.findByRole("button", { name: "Retry" }, { timeout: 5000 })).toBeInTheDocument();
   location.hash = "#agents";
   await waitFor(() => expect(document.querySelector("[data-live]")).toBeNull());

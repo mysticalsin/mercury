@@ -13,13 +13,20 @@ const nav=[['Bot','Agents'],['LayoutDashboard','Canvas'],['Brain','Brain'],['Sha
 export const destinations=nav.map(([,name])=>name)
 // The person's own notes, meetings and tasks. Drawn by the React section in ../mercury.
 export const mindViews={
-  notes:{icon:'FileText',label:'Notes',tabs:[['','Notes'],['vault','Vault']]},
-  meetings:{icon:'AudioLines',label:'Meetings'},
-  tasks:{icon:'ListChecks',label:'Tasks'},
-  graph:{icon:'Network',label:'Mind graph',tabs:[['','Graph'],['brain','Living brain'],['ask','Ask'],['canvas','Canvas']]},
-  automations:{icon:'Repeat',label:'Automations',tabs:[['','Automations'],['alerts','Alerts']]},
-  connections:{icon:'Plug',label:'Connections',tabs:[['','Apps'],['models','Models'],['sign-in','Sign-in setup']]},
-  enterprise:{icon:'Building2',label:'Enterprise'}
+  today:{icon:'Sun',label:'Today',group:''},
+  brain:{icon:'Network',label:'Mercury Brain',group:''},
+  ask:{icon:'MessageCircle',label:'Mind & Ask',group:''},
+  connections:{icon:'Plug',label:'Connections',group:'',tabs:[['','Apps'],['models','Models'],['sign-in','Sign-in setup']]},
+  notes:{icon:'FileText',label:'Notes Studio',group:'Library'},
+  vault:{icon:'Archive',label:'Vault',group:'Library'},
+  recall:{icon:'History',label:'Recall',group:'Library'},
+  insights:{icon:'Lightbulb',label:'Insights',group:'Library'},
+  tasks:{icon:'ListChecks',label:'To-dos',group:'Work'},
+  meetings:{icon:'AudioLines',label:'Meetings',group:'Work'},
+  voice:{icon:'PenTool',label:'Writing Style',group:'Studio'},
+  canvas:{icon:'Sparkles',label:'GenUI Canvas',group:'Studio'},
+  automations:{icon:'Repeat',label:'Automations',group:'Studio',tabs:[['','Automations'],['alerts','Alerts']]},
+  enterprise:{icon:'Building2',label:'Enterprise Brain',group:'_footer'}
 }
 export const settingsMap={
   'You':{profile:'Profile',appearance:'Appearance',notifications:'Notifications',devices:'Devices',privacy:'Privacy',vault:'Vault'},

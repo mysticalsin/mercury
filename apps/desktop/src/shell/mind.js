@@ -6,15 +6,34 @@ import {icon} from './icons.js'
 import {speechSetup} from './speech.js'
 import {frame,mindViews} from './shell.js'
 
-const view=()=>Object.hasOwn(mindViews,s.id)?s.id:'notes'
+const aliases={graph:'insights'}
+const resolveView=()=>{
+  if(s.id==='graph'&&s.sub==='brain')return 'brain'
+  if(s.id==='graph'&&s.sub==='ask')return 'ask'
+  if(s.id==='graph'&&s.sub==='canvas')return 'canvas'
+  if(s.id==='notes'&&s.sub==='vault')return 'vault'
+  if(Object.hasOwn(mindViews,s.id))return s.id
+  if(Object.hasOwn(aliases,s.id))return aliases[s.id]
+  return 'brain'
+}
 export function mindPage() {
-  const current=view(), {label,tabs}=mindViews[current]
-  const list=`<nav class="brain-nav" aria-label="Mercury mind" data-scroll="mind-nav">${Object.entries(mindViews).map(([id,v])=>
-    button(`${icon(v.icon)}<span class="clip">${h(v.label)}</span>${id==='automations'&&unread?`<small aria-label="${unread} alerts">${unread}</small>`:''}`,
-      'go','mind/'+id,'brain-nav-link'+selected(id===current),id===current?'aria-current="page"':'')).join('')}</nav>`
+  const current=resolveView(), {label,tabs}=mindViews[current]
+  let lastGroup=''
+  const items=Object.entries(mindViews).map(([id,v])=>{
+    let prefix=''
+    if(v.group!==lastGroup){
+      if(v.group==='_footer')prefix='<hr class="mind-nav-sep">'
+      else if(v.group)prefix=`<div class="mind-nav-group">${h(v.group)}</div>`
+      lastGroup=v.group
+    }
+    const badge=id==='automations'&&unread?`<small aria-label="${unread} alerts">${unread}</small>`:''
+    return prefix+button(`${icon(v.icon)}<span class="clip">${h(v.label)}</span>${badge}`,
+      'go','mind/'+id,'brain-nav-link'+selected(id===current),id===current?'aria-current="page"':'')
+  }).join('')
+  const list=`<nav class="brain-nav mind-grouped-nav" aria-label="Mercury mind" data-scroll="mind-nav">${items}</nav>`
   const route=key=>'mind/'+current+(key&&'/'+key)
   const tab=tabs?.some(([key])=>key===s.sub)?s.sub:''
-  return frame(list,`<header class="library-title"><h1>Mercury</h1>${tabs?
+  return frame(list,`<header class="library-title"><h1>${h(label)}</h1>${tabs?
     segment(tabs.map(([key,name])=>[route(key),name]),route(tab),'go',label):''}</header>
     <div class="mind" data-live="mind"></div>`,'mind-page')
 }
@@ -26,7 +45,7 @@ const host={
   go:route=>navigate('mind/'+route),
   open(id) {
     s.sub=id?'open:'+encodeURIComponent(id):''
-    history.replaceState(null,'','#mind/'+view()+(s.sub&&'/'+s.sub))
+    history.replaceState(null,'','#mind/'+resolveView()+(s.sub&&'/'+s.sub))
     show()
   }
 }
@@ -34,7 +53,7 @@ let section=null, opening=null
 function show() {
   let sub=''
   try {sub=decodeURIComponent(s.sub)} catch {} // A mistyped address opens the plain view.
-  section.show(view(),sub)
+  section.show(resolveView(),sub)
 }
 async function open(box) {
   opening=box
@@ -86,7 +105,7 @@ function showAlerts({alerts,preferences,unreadCount}) {
 
 // Notes, meetings and tasks in the search box, found by the vault's own index.
 const kinds={note:['notes','FileText','Note'],meeting:['meetings','AudioLines','Meeting'],task:['tasks','ListChecks','Task'],
-  orb:['automations','Repeat','Automation'],view:['graph/canvas','Network','Canvas']}
+  orb:['automations','Repeat','Automation'],view:['canvas','Sparkles','Canvas']}
 let hits={query:'',found:[]}, wanted='', finding=0, missing=false
 export const vaultHits=query=>hits.query===query?hits.found:[]
 export function searchVault(query) {

@@ -14,6 +14,7 @@ import { type ChangeEvent, useEffect, useRef, useState } from "react";
 import {
   client,
   type EnterpriseStatus,
+  type ImportedTranscriptPreview,
   type MeetingRecord,
   type VaultOverview,
 } from "../api/client";
@@ -57,6 +58,11 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
   const [recording, setRecording] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [importingFile, setImportingFile] = useState(false);
+  const [importedPreview, setImportedPreview] = useState<{
+    filename: string;
+    preview: ImportedTranscriptPreview;
+  } | null>(null);
   const [showTranscript, setShowTranscript] = useState(true);
   const [pushTarget, setPushTarget] = useState<MeetingRecord | null>(null);
 
@@ -123,19 +129,39 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
   const uploadTranscriptFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setImportingFile(true);
     try {
       const text = await file.text();
-      setTranscript(text);
-      if (!title.trim()) setTitle(file.name.replace(/\.[^.]+$/, ""));
-      say(`Loaded transcript from ${file.name}`);
-    } catch {
-      say("Could not read transcript file");
+      const res = await client.importTranscriptPreview(file.name, text);
+      setImportedPreview({ filename: file.name, preview: res.preview });
+      setTranscript(res.preview.normalizedTranscript);
+      setTitle(res.preview.suggestedTitle || file.name.replace(/\.[^.]+$/, ""));
+      if (res.preview.attendees.length > 0) {
+        setAttendeesText(res.preview.attendees.join(", "));
+      }
+      setCreating(true);
+      say(
+        `Parsed ${file.name} (${res.preview.format.toUpperCase()}) for review — nothing saved yet.`,
+      );
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Could not parse transcript file");
     } finally {
+      setImportingFile(false);
       e.target.value = "";
     }
   };
 
+  const discardImport = () => {
+    setImportedPreview(null);
+    setTitle("");
+    setDepartment("");
+    setAttendeesText("");
+    setTranscript("");
+    say("Discarded imported transcript without saving");
+  };
+
   const loadSample = () => {
+    setImportedPreview(null);
     setTitle("Solara Wind Bid Review");
     setDepartment("Bid & Pre-sales");
     setAttendeesText("Claire Martin, Marc Dupont, Sarah Chen");
@@ -154,8 +180,11 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean),
-        durationMinutes: elapsedSec ? Math.max(1, Math.round(elapsedSec / 60)) : undefined,
+        durationMinutes:
+          importedPreview?.preview.durationMinutes ??
+          (elapsedSec ? Math.max(1, Math.round(elapsedSec / 60)) : undefined),
       });
+      setImportedPreview(null);
       setTitle("");
       setDepartment("");
       setAttendeesText("");
@@ -284,8 +313,14 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                   {recording ? `Stop (${formatTimer(elapsedSec)})` : "Live Dictate"}
                 </button>
                 <label className="btn sm" style={{ cursor: "pointer" }}>
-                  <Upload size={13} /> Upload .txt / .vtt
-                  <input type="file" accept=".txt,.md,.vtt,.srt" onChange={uploadTranscriptFile} hidden />
+                  <Upload size={13} /> {importingFile ? "Parsing…" : "Import .vtt / .srt / .txt"}
+                  <input
+                    type="file"
+                    accept=".txt,.md,.vtt,.srt"
+                    onChange={uploadTranscriptFile}
+                    hidden
+                    data-testid="lb-meeting-file-input"
+                  />
                 </label>
                 {transcript.trim() ? null : (
                   <button type="button" className="btn sm" onClick={loadSample}>
@@ -294,6 +329,53 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 )}
               </div>
             </div>
+
+            {importedPreview ? (
+              <div className="transcript-review-card" data-testid="lb-transcript-import-preview">
+                <div className="panel-head">
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                    <span className="chip pousse">
+                      Review before saving · {importedPreview.preview.format.toUpperCase()}
+                    </span>
+                    <span className="chip">{importedPreview.filename}</span>
+                    {importedPreview.preview.durationMinutes ? (
+                      <span className="chip">~{importedPreview.preview.durationMinutes} min</span>
+                    ) : null}
+                    {importedPreview.preview.secretRedactions > 0 ? (
+                      <span className="chip">
+                        {importedPreview.preview.secretRedactions} secret
+                        {importedPreview.preview.secretRedactions === 1 ? "" : "s"} redacted
+                      </span>
+                    ) : null}
+                  </div>
+                  <button type="button" className="btn ghost sm" onClick={discardImport}>
+                    Discard import
+                  </button>
+                </div>
+                <p className="transcript-review-summary">{importedPreview.preview.summary}</p>
+                <div className="transcript-review-counts">
+                  <span>
+                    {importedPreview.preview.attendees.length}{" "}
+                    {importedPreview.preview.attendees.length === 1 ? "attendee" : "attendees"}
+                  </span>
+                  <span>·</span>
+                  <span>
+                    {importedPreview.preview.decisions.length}{" "}
+                    {importedPreview.preview.decisions.length === 1 ? "decision" : "decisions"}
+                  </span>
+                  <span>·</span>
+                  <span>
+                    {importedPreview.preview.actionItems.length}{" "}
+                    {importedPreview.preview.actionItems.length === 1 ? "action item" : "action items"}
+                  </span>
+                  <span>·</span>
+                  <span>
+                    {importedPreview.preview.risks.length}{" "}
+                    {importedPreview.preview.risks.length === 1 ? "risk" : "risks"}
+                  </span>
+                </div>
+              </div>
+            ) : null}
 
             <div className="fields">
               <label className="field">
@@ -344,7 +426,11 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
             </label>
 
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-              {active ? (
+              {importedPreview ? (
+                <button type="button" className="btn ghost" onClick={discardImport}>
+                  Discard import
+                </button>
+              ) : active ? (
                 <button
                   type="button"
                   className="btn ghost"
@@ -363,7 +449,11 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 onClick={() => void saveMeeting()}
                 data-testid="lb-meeting-save-btn"
               >
-                {saving ? "Extracting…" : "Extract Summary, Decisions & Actions"}
+                {saving
+                  ? "Extracting…"
+                  : importedPreview
+                    ? "Confirm & Save Reviewed Meeting"
+                    : "Extract Summary, Decisions & Actions"}
               </button>
             </div>
           </div>

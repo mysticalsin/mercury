@@ -8,6 +8,7 @@ import {
   type VaultOverview,
 } from "./api/client";
 import { type BrainMotionMode, type Place, places } from "./places";
+import { DropOrb } from "./components/DropOrb";
 import { AlertsView } from "./views/AlertsView";
 import { BrainStudioView } from "./views/BrainStudioView";
 import { ConnectionsView } from "./views/ConnectionsView";
@@ -19,9 +20,12 @@ import { MindHomeView } from "./views/MindHomeView";
 import { ModelsView } from "./views/ModelsView";
 import { NotesStudio } from "./views/NotesStudio";
 import { OrbsConsole } from "./views/OrbsConsole";
+import { RecallView } from "./views/RecallView";
 import { SignInView } from "./views/SignInView";
 import { TasksBoard } from "./views/TasksBoard";
+import { TodayView } from "./views/TodayView";
 import { VaultView } from "./views/VaultView";
+import { WritingStyleView } from "./views/WritingStyleView";
 
 /** What the shell lends the section. */
 export interface Host {
@@ -34,9 +38,16 @@ export interface Host {
   speechSetup: () => void;
 }
 
-const FLUSH = ["notes", "meetings", "graph/brain", "graph/ask"];
+const FLUSH = ["notes", "meetings", "brain", "ask", "graph/brain", "graph/ask"];
 const ITEM = "open:";
-const PAGES = new Set<string>(Object.values(places));
+const PAGES = new Set<string>([
+  ...Object.values(places),
+  "notes/vault",
+  "graph",
+  "graph/brain",
+  "graph/ask",
+  "graph/canvas",
+]);
 
 function savedMotion(): BrainMotionMode {
   const saved = localStorage.getItem("mercury:motion");
@@ -55,7 +66,11 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
   const [busyAlert, setBusyAlert] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<string | null>(null);
-  const [motion, setMotion] = useState(savedMotion);
+  const [motion, setMotion] = useState<BrainMotionMode>(savedMotion);
+
+  useEffect(() => {
+    document.documentElement.dataset.motion = motion;
+  }, [motion]);
 
   const page = PAGES.has(`${view}/${sub}`) ? `${view}/${sub}` : view;
   const item = sub.startsWith(ITEM) ? sub.slice(ITEM.length) : null;
@@ -173,8 +188,21 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
   const shared = { overview, onRefresh: refresh, say };
   const body = () => {
     switch (page) {
+      case "today":
+        return (
+          <TodayView
+            {...shared}
+            motionMode={motion}
+            onOpenNote={openNote}
+            onNavigate={go}
+            onAskMind={ask}
+          />
+        );
+      case "vault":
       case "notes/vault":
         return <VaultView {...shared} />;
+      case "recall":
+        return <RecallView overview={overview} onOpenNote={openNote} onAskMind={ask} />;
       case "meetings":
         return (
           <MeetingsView
@@ -187,7 +215,9 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
       case "tasks":
         return <TasksBoard {...shared} />;
       case "graph":
+      case "insights":
         return <GraphExplorer {...shared} motionMode={motion} onOpenNote={openNote} go={host.go} />;
+      case "brain":
       case "graph/brain":
         return (
           <BrainStudioView
@@ -204,6 +234,7 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
             onAskMind={ask}
           />
         );
+      case "ask":
       case "graph/ask":
         return (
           <MindHomeView
@@ -218,6 +249,9 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
             go={host.go}
           />
         );
+      case "voice":
+        return <WritingStyleView {...shared} onOpenNote={openNote} />;
+      case "canvas":
       case "graph/canvas":
         return <GenUiStudio {...shared} onOpenNote={openNote} go={host.go} />;
       case "automations":
@@ -250,6 +284,7 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
         return (
           <ConnectionsView
             initialSection={sub === "mac" || sub === "mcp" ? sub : "oauth"}
+            notes={overview.notes}
             onOpenSettings={() => go("signIn")}
             onRefresh={refresh}
             say={say}
@@ -263,5 +298,10 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
         return <NotesStudio {...shared} selectedNoteId={item} onSelectNote={host.open} />;
     }
   };
-  return <div className={`lb-scroll${FLUSH.includes(page) ? " flush" : ""}`}>{body()}</div>;
+  return (
+    <div className={`lb-scroll${FLUSH.includes(page) ? " flush" : ""}`}>
+      {body()}
+      <DropOrb onRefresh={refresh} onAskMind={ask} onOpenNote={openNote} say={say} />
+    </div>
+  );
 }

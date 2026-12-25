@@ -819,17 +819,27 @@ describe("Mercury section", () => {
     });
   });
 
-  it("opens the Living brain, lights what a search finds and remembers the motion setting", async () => {
+  it("opens the 0.2.0 Cortex brain, lights what a search finds and remembers the motion setting", async () => {
     open("graph/brain");
     expect(await screen.findByTestId("lb-brain-studio")).toBeInTheDocument();
-    expect(screen.getByText("Mercury Living Brain")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Cortex" })).toBeInTheDocument();
 
-    fireEvent.change(screen.getByPlaceholderText(/ask/i), { target: { value: "dora" } });
+    fireEvent.change(screen.getByPlaceholderText("Find a note or person"), { target: { value: "dora" } });
     expect(await screen.findByText(/lit · 0\.4ms/)).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Motion"), { target: { value: "reduced" } });
     expect(screen.getByLabelText("Motion")).toHaveValue("reduced");
     expect(localStorage.getItem("mercury:motion")).toBe("reduced");
+  });
+
+  it("opens Today and Recall views with quick capture and live weight sliders", async () => {
+    open("today");
+    expect(await screen.findByTestId("lb-today-view")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Capture a thought/i)).toBeInTheDocument();
+
+    open("recall");
+    expect(await screen.findByTestId("lb-recall-view")).toBeInTheDocument();
+    expect(screen.getByText(/Recall weights/i)).toBeInTheDocument();
   });
 
   it("shows where the vault is, switches it and imports a zip", async () => {

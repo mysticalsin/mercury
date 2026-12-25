@@ -18,9 +18,11 @@ import {
   Plus,
   Save,
   Sparkles,
+  Square,
   Table,
   Trash2,
   Unlock,
+  Volume2,
 } from "lucide-react";
 import { type ChangeEvent, type DragEvent, type ReactNode, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
@@ -33,6 +35,7 @@ import {
   type VaultOverview,
 } from "../api/client";
 import { Modal } from "../components/Modal";
+import { isSpeechSupported, speakText, stopSpeaking } from "../speech";
 import { EnterprisePushModal } from "./EnterprisePushModal";
 
 interface NotesStudioProps {
@@ -353,6 +356,13 @@ export function NotesStudio({
   // Enterprise push modal state
   const [enterprise, setEnterprise] = useState<EnterpriseStatus | null>(null);
   const [pushOpen, setPushOpen] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+
+  useEffect(() => {
+    stopSpeaking();
+    setSpeaking(false);
+    return () => stopSpeaking();
+  }, [selectedNoteId]);
 
   useEffect(() => {
     void client
@@ -942,6 +952,33 @@ export function NotesStudio({
                   </button>
                 </>
               )}
+              {isSpeechSupported() && (title.trim() || body.trim()) ? (
+                <button
+                  type="button"
+                  className={`btn sm ${speaking ? "pousse" : "ghost"}`}
+                  onClick={() => {
+                    if (speaking) {
+                      stopSpeaking();
+                      setSpeaking(false);
+                      return;
+                    }
+                    const ok = speakText(`${title}. ${body}`, {
+                      onEnd: () => setSpeaking(false),
+                      onError: (msg) => {
+                        setSpeaking(false);
+                        say(msg);
+                      },
+                    });
+                    if (ok) setSpeaking(true);
+                  }}
+                  title={speaking ? "Stop speaking" : "Read note aloud locally"}
+                  aria-label={speaking ? "Stop reading note" : "Read note aloud"}
+                  data-testid="lb-speak-note-btn"
+                >
+                  {speaking ? <Square size={11} /> : <Volume2 size={13} />}
+                  {speaking ? "Stop" : "Speak"}
+                </button>
+              ) : null}
               {isNew || unsaved ? (
                 <button type="button" className="btn ghost sm" onClick={discard}>
                   Discard

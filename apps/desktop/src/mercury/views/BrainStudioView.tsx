@@ -1,35 +1,37 @@
 import {
-  ArrowRight,
-  Bot,
-  Brain,
-  Building2,
-  ChevronLeft,
   ChevronRight,
-  FileText,
-  Globe2,
-  LayoutGrid,
-  Network,
+  Crosshair,
+  List,
+  Minus,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
   Search,
-  Sparkles,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   client,
   type EnterpriseStatus,
   type HindsightGraphPayload,
   type VaultOverview,
 } from "../api/client";
+import { ConstellationCanvas } from "../components/ConstellationCanvas";
 import {
   NeuralBrainCanvas,
+  nodeGlyphGroup,
   type NeuralLink,
   type NeuralNode,
 } from "../components/NeuralBrainCanvas";
 import { type BrainMotionMode, type Place, sourceRoute } from "../places";
 import { EnterprisePushModal } from "./EnterprisePushModal";
 
-type BrainViewMode = "neural" | "orbit" | "matrix";
-type KindFilter = "all" | "note" | "meeting" | "task" | "observation" | "mental_model" | "skill";
+type BrainViewMode = "cortex" | "network" | "list";
+type KindFilter = "all" | "note" | "context" | "work" | "meeting" | "task" | "observation" | "mental_model";
+type LinkFilter = "all" | "markdown" | "entity" | "semantic" | "causal";
+type LayerFilter = "all" | "world" | "experience" | "observation" | "mental_model";
 
 interface BrainStudioViewProps {
   overview: VaultOverview;
@@ -44,10 +46,9 @@ interface BrainStudioViewProps {
   say: (msg: string) => void;
 }
 
-function cleanMarkdownPreview(raw: string, maxLen = 120): string {
+function cleanMarkdownPreview(raw: string, maxLen = 180): string {
   const plain = raw
     .replace(/^#{1,6}\s+/gm, "")
-    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target, alias) => alias || target)
     .replace(/(\*\*|__|\*|`|~~)/g, "")
     .replace(/^\s*[-*+]\s+/gm, "• ")
     .replace(/\s+/g, " ")
@@ -58,6 +59,41 @@ function cleanMarkdownPreview(raw: string, maxLen = 120): string {
   const cut = lastSpace > maxLen * 0.6 ? slice.slice(0, lastSpace) : slice;
   return `${cut.replace(/[,:;.\-–—\s]+$/, "")}…`;
 }
+
+function formatDateDmy(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  const dd = String(d.getDate()).padStart(2, "0");
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const yyyy = d.getFullYear();
+  return `${dd}/${mm}/${yyyy}`;
+}
+
+function describeLinkRelation(kind: string, direction: "incoming" | "outgoing"): string {
+  const k = kind.toLowerCase();
+  if (k === "wikilink" || k === "markdown") return `Markdown link · ${direction}`;
+  if (k === "entity") return `Markdown record: based on · ${direction}`;
+  if (k === "causal") return `Causal link · ${direction}`;
+  if (k === "temporal") return `Temporal link · ${direction}`;
+  return `Semantic link · ${direction}`;
+}
+
+const LINK_CYCLE: { id: LinkFilter; label: string }[] = [
+  { id: "all", label: "All links" },
+  { id: "markdown", label: "Markdown links" },
+  { id: "entity", label: "Entity links" },
+  { id: "semantic", label: "Semantic links" },
+  { id: "causal", label: "Causal links" },
+];
+
+const LAYER_CYCLE: { id: LayerFilter; label: string }[] = [
+  { id: "all", label: "All layers" },
+  { id: "world", label: "World" },
+  { id: "experience", label: "Experience" },
+  { id: "observation", label: "Observation" },
+  { id: "mental_model", label: "Mental model" },
+];
 
 export function BrainStudioView({
   overview,
@@ -71,17 +107,33 @@ export function BrainStudioView({
   onRefresh,
   say,
 }: BrainStudioViewProps) {
-  const [mode, setMode] = useState<BrainViewMode>("neural");
+  const [mode, setMode] = useState<BrainViewMode>("cortex");
   const [filter, setFilter] = useState<KindFilter>("all");
+  const [linkFilter, setLinkFilter] = useState<LinkFilter>("all");
+  const [layerFilter, setLayerFilter] = useState<LayerFilter>("all");
   const [hindsight, setHindsight] = useState<HindsightGraphPayload | null>(null);
   const [selected, setSelected] = useState<NeuralNode | null>(null);
   const [dockQuery, setDockQuery] = useState("");
   const [highlightIds, setHighlightIds] = useState<string[]>([]);
   const [searchMs, setSearchMs] = useState<number | null>(null);
-  const [orbitPage, setOrbitPage] = useState(0);
-  const [pushModalNote, setPushModalNote] = useState<{ id: string; title: string; body: string } | null>(null);
+  const [paused, setPaused] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [resetCounter, setResetCounter] = useState(0);
+  const [centerCounter, setCenterCounter] = useState(0);
+  const inspectorRef = useRef<HTMLElement>(null);
+  const [pushModalNote, setPushModalNote] = useState<{
+    id: string;
+    title: string;
+    body: string;
+  } | null>(null);
 
   useEffect(() => {
+    if (inspectorRef.current) {
+      inspectorRef.current.scrollTop = 0;
+    }
+  }, [selected?.id]);
+
+  const loadGraph = useCallback(() => {
     let alive = true;
     void client
       .hindsightGraph()
@@ -92,7 +144,9 @@ export function BrainStudioView({
     return () => {
       alive = false;
     };
-  }, [overview.notes.length, overview.meetings.length, overview.tasks.length]);
+  }, []);
+
+  useEffect(() => loadGraph(), [loadGraph, overview.notes.length, overview.meetings.length, overview.tasks.length]);
 
   const { allNodes, allLinks } = useMemo(() => {
     if (hindsight && hindsight.nodes.length > 0) {
@@ -122,6 +176,7 @@ export function BrainStudioView({
       subtitle: n.meta,
       cluster: n.group,
       degree: n.degree,
+      factType: n.kind === "note" ? "world" : n.kind === "meeting" ? "experience" : "world",
     }));
     const fallbackLinks: NeuralLink[] = overview.graph.edges.map((e) => ({
       from: e.from,
@@ -131,15 +186,41 @@ export function BrainStudioView({
     return { allNodes: fallbackNodes, allLinks: fallbackLinks };
   }, [hindsight, overview.graph]);
 
-  const filtered = useMemo(() => {
-    const nodes =
-      filter === "all" ? allNodes : allNodes.filter((n) => n.kind === filter);
-    const idSet = new Set(nodes.map((n) => n.id));
-    const links = allLinks.filter((l) => idSet.has(l.from) && idSet.has(l.to));
-    return { nodes, links };
-  }, [allNodes, allLinks, filter]);
+  // Auto-select the highest-degree unlocked note on first load when data exists so
+  // users immediately see the luminous synapse arcs and right inspector (matching 0.2.0)
+  useEffect(() => {
+    if (!selected && allNodes.length > 0) {
+      const top = [...allNodes].sort((a, b) => b.degree - a.degree)[0];
+      if (top && top.degree > 0) {
+        setSelected(top);
+      }
+    }
+  }, [allNodes, selected]);
 
-  // Real-time Hybrid RRF search-and-fire illumination inside the 3D Brain!
+  const filtered = useMemo(() => {
+    let nodes = allNodes;
+    if (filter === "note") nodes = nodes.filter((n) => nodeGlyphGroup(n.kind) === "note");
+    else if (filter === "context") nodes = nodes.filter((n) => nodeGlyphGroup(n.kind) === "context");
+    else if (filter === "work") nodes = nodes.filter((n) => nodeGlyphGroup(n.kind) === "work");
+    else if (filter !== "all") nodes = nodes.filter((n) => n.kind === filter);
+
+    if (layerFilter !== "all") {
+      nodes = nodes.filter((n) => (n.factType ?? "world") === layerFilter);
+    }
+
+    const idSet = new Set(nodes.map((n) => n.id));
+    let links = allLinks.filter((l) => idSet.has(l.from) && idSet.has(l.to));
+    if (linkFilter !== "all") {
+      links = links.filter((l) => {
+        const k = l.kind.toLowerCase();
+        if (linkFilter === "markdown") return k === "wikilink" || k === "markdown";
+        return k === linkFilter;
+      });
+    }
+    return { nodes, links };
+  }, [allNodes, allLinks, filter, layerFilter, linkFilter]);
+
+  // Real-time Hybrid RRF search-and-fire illumination inside the 3D Cortex
   useEffect(() => {
     const q = dockQuery.trim();
     if (!q) {
@@ -156,7 +237,6 @@ export function BrainStudioView({
         for (const hit of res.results) {
           matched.add(`${hit.kind}:${hit.id}`);
         }
-        // Also match node labels directly (e.g. observations & mental models)
         const low = q.toLowerCase();
         for (const n of allNodes) {
           if (n.label.toLowerCase().includes(low) || n.subtitle.toLowerCase().includes(low)) {
@@ -175,23 +255,28 @@ export function BrainStudioView({
     };
   }, [dockQuery, allNodes]);
 
-  // Connected 1-hop neighbors for the Obsidian Peek Drawer
+  // Connected 1-hop neighbors with incoming/outgoing provenance for the Inspector
   const selectedNeighbors = useMemo(() => {
     if (!selected) return [];
     const byId = new Map(allNodes.map((n) => [n.id, n]));
     const seen = new Set<string>();
-    const out: { node: NeuralNode; edgeKind: string }[] = [];
+    const out: { node: NeuralNode; edgeKind: string; direction: "incoming" | "outgoing" }[] = [];
     for (const l of allLinks) {
-      const otherId = l.from === selected.id ? l.to : l.to === selected.id ? l.from : null;
-      if (otherId && !seen.has(otherId)) {
-        const target = byId.get(otherId);
+      if (l.from === selected.id && !seen.has(l.to)) {
+        const target = byId.get(l.to);
         if (target) {
-          seen.add(otherId);
-          out.push({ node: target, edgeKind: l.kind });
+          seen.add(l.to);
+          out.push({ node: target, edgeKind: l.kind, direction: "outgoing" });
+        }
+      } else if (l.to === selected.id && !seen.has(l.from)) {
+        const target = byId.get(l.from);
+        if (target) {
+          seen.add(l.from);
+          out.push({ node: target, edgeKind: l.kind, direction: "incoming" });
         }
       }
     }
-    return out.slice(0, 8);
+    return out;
   }, [selected, allNodes, allLinks]);
 
   const selectedFullNote = useMemo(() => {
@@ -199,119 +284,242 @@ export function BrainStudioView({
     return overview.notes.find((n) => n.id === selected.sourceId) ?? null;
   }, [selected, overview.notes]);
 
-  const unlockedNotes = useMemo(
-    () => overview.notes.filter((n) => !n.locked),
-    [overview.notes],
+  const selectedEntityTags = useMemo(() => {
+    if (!selected) return [];
+    const tags = new Set<string>();
+    if (selectedFullNote) {
+      for (const t of selectedFullNote.tags) tags.add(t);
+    }
+    if (hindsight?.entities) {
+      for (const ent of hindsight.entities) {
+        if (
+          ent.memories.some(
+            (m) => m.sourceId === selected.sourceId || m.sourceId === selected.id,
+          )
+        ) {
+          tags.add(ent.canonicalName);
+        }
+      }
+    }
+    return Array.from(tags).slice(0, 6);
+  }, [selected, selectedFullNote, hindsight]);
+
+  const handleDropFiles = useCallback(
+    async (files: FileList) => {
+      let saved = 0;
+      for (const file of Array.from(files).slice(0, 5)) {
+        try {
+          const text = await file.text();
+          const title = file.name.replace(/\.[^.]+$/, "") || "Dropped note";
+          await client.upsertNote({
+            title,
+            body: text.slice(0, 50_000) || `Dropped file: ${file.name}`,
+            folder: "Notes",
+            tags: ["captured"],
+          });
+          saved += 1;
+        } catch {
+          // ignore unreadable binary
+        }
+      }
+      if (saved > 0) {
+        say(`Saved ${saved} ${saved === 1 ? "file" : "files"} into Mercury Brain`);
+        onRefresh();
+      } else {
+        say("Drop a Markdown or text file to save it into Mercury Brain.");
+      }
+    },
+    [onRefresh, say],
   );
-  const orbitTotalPages = Math.max(1, Math.ceil(unlockedNotes.length / 4));
-  const safeOrbitPage = orbitPage % orbitTotalPages;
-  const orbitSlice = unlockedNotes.slice(safeOrbitPage * 4, safeOrbitPage * 4 + 4);
+
+  const cycleLinkFilter = () => {
+    const idx = LINK_CYCLE.findIndex((c) => c.id === linkFilter);
+    setLinkFilter(LINK_CYCLE[(idx + 1) % LINK_CYCLE.length].id);
+  };
+
+  const cycleLayerFilter = () => {
+    const idx = LAYER_CYCLE.findIndex((c) => c.id === layerFilter);
+    setLayerFilter(LAYER_CYCLE[(idx + 1) % LAYER_CYCLE.length].id);
+  };
+
+  const linkLabel = LINK_CYCLE.find((c) => c.id === linkFilter)?.label ?? "All links";
+  const layerLabel = LAYER_CYCLE.find((c) => c.id === layerFilter)?.label ?? "All layers";
+  const healthScore = overview.health?.score ?? null;
+  const networkNodes = useMemo(() => {
+    if (hindsight?.nodes.length) {
+      const ids = new Set(filtered.nodes.map((n) => n.id));
+      return hindsight.nodes.filter((n) => ids.has(n.id));
+    }
+    return filtered.nodes.map((n, idx) => ({
+      id: n.id,
+      sourceId: n.sourceId,
+      sourceKind: n.kind,
+      label: n.label,
+      factType: (n.factType as "world" | "experience" | "observation" | "mental_model") || "world",
+      clusterKey: n.cluster,
+      clusterLabel: n.cluster,
+      snippet: n.subtitle,
+      entities: [],
+      tags: [],
+      degree: n.degree,
+      proofCount: 1,
+      confidence: 1,
+      connectivityHeat: Math.min(1, n.degree / 8),
+      recencyHeat: 0.6,
+      occurredAt: "",
+      mentionedAt: "",
+      fx: Math.cos(idx * 2.399) * 0.45,
+      fy: Math.sin(idx * 2.399) * 0.45,
+    }));
+  }, [hindsight, filtered.nodes]);
+  const networkEdges = useMemo(() => {
+    return filtered.links.map((l) => ({
+      from: l.from,
+      to: l.to,
+      linkType: (l.kind as "causal" | "entity" | "semantic" | "temporal") || "semantic",
+      weight: l.weight ?? 0.7,
+      label: l.kind,
+    }));
+  }, [filtered.links]);
+
+  const namedByCount = selectedNeighbors.filter((n) => n.direction === "incoming").length;
 
   return (
     <div className="brain-studio" data-testid="lb-brain-studio">
-      {/* Top Floating HUD */}
-      <header className="brain-hud-top">
-        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-          <Brain size={18} style={{ color: "var(--pousse)", flexShrink: 0 }} />
-          <div>
-            <div style={{ fontFamily: "var(--font-display)", fontSize: 16, fontWeight: 600, color: "#ffffff", lineHeight: 1.15 }}>
-              Mercury Living Brain
-            </div>
-            <div style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "#90a4ac" }}>
-              {filtered.nodes.length} neurons · {filtered.links.length} synapses ·{" "}
-              {hindsight?.stats.entityCount ?? 0} Hindsight entities · drag to orbit
-            </div>
-          </div>
+      {/* Top 0.2.0 Toolbar Row */}
+      <header className="cortex-toolbar">
+        <div className="cortex-stats">
+          <span className="cortex-counts">
+            {filtered.nodes.length} {filtered.nodes.length === 1 ? "item" : "items"} ·{" "}
+            {filtered.links.length} {filtered.links.length === 1 ? "connection" : "connections"}
+          </span>
+          {healthScore !== null ? <span className="cortex-health-pill">Health {healthScore}%</span> : null}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <div className="seg-tabs" role="tablist" aria-label="Brain visualization mode" style={{ background: "rgba(233, 238, 234, 0.06)", borderColor: "rgba(233, 238, 234, 0.1)" }}>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "neural"}
-              className={`seg-tab ${mode === "neural" ? "active" : ""}`}
-              onClick={() => setMode("neural")}
-            >
-              <Brain size={13} /> Neural 3D
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "orbit"}
-              className={`seg-tab ${mode === "orbit" ? "active" : ""}`}
-              onClick={() => setMode("orbit")}
-            >
-              <Globe2 size={13} /> Orbit
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "matrix"}
-              className={`seg-tab ${mode === "matrix" ? "active" : ""}`}
-              onClick={() => setMode("matrix")}
-            >
-              <LayoutGrid size={13} /> Matrix
-            </button>
-          </div>
+        <div className="cortex-controls">
+          <form
+            className="cortex-search"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (dockQuery.trim()) onAskMind(dockQuery.trim());
+            }}
+          >
+            <Search size={14} className="cortex-search-icon" aria-hidden="true" />
+            <input
+              type="text"
+              placeholder="Find a note or person"
+              value={dockQuery}
+              onChange={(e) => setDockQuery(e.target.value)}
+              aria-label="Find a note or person or ask Mercury Brain"
+            />
+            {highlightIds.length > 0 ? (
+              <span className="cortex-lit-badge">
+                {highlightIds.length} lit{searchMs !== null ? ` · ${searchMs.toFixed(1)}ms` : ""}
+              </span>
+            ) : null}
+            {dockQuery ? (
+              <button
+                type="button"
+                className="cortex-clear-btn"
+                onClick={() => setDockQuery("")}
+                aria-label="Clear brain search"
+              >
+                <X size={12} />
+              </button>
+            ) : null}
+          </form>
 
-          {mode !== "orbit" ? (
-            <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-              {(
-                [
-                  ["all", "All"],
-                  ["note", "Notes"],
-                  ["meeting", "Meetings"],
-                  ["task", "Tasks"],
-                  ["observation", "Observations"],
-                  ["mental_model", "Models"],
-                ] as [KindFilter, string][]
-              ).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`chip clickable ${filter === k ? "pousse" : ""}`}
-                  style={{
-                    background: filter === k ? "rgba(199, 223, 78, 0.2)" : "rgba(233, 238, 234, 0.06)",
-                    color: filter === k ? "#C7DF4E" : "#c5d3d8",
-                    borderColor: filter === k ? "rgba(199, 223, 78, 0.45)" : "rgba(233, 238, 234, 0.12)",
-                  }}
-                  onClick={() => setFilter(k)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          ) : null}
+          <select
+            className="cortex-select"
+            aria-label="Filter items"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value as KindFilter)}
+          >
+            <option value="all">All items</option>
+            <option value="note">Notes</option>
+            <option value="context">Context</option>
+            <option value="work">Work</option>
+            <option value="meeting">Meetings</option>
+            <option value="task">Tasks</option>
+            <option value="observation">Observations</option>
+            <option value="mental_model">Models</option>
+          </select>
 
-          <label className="motion-field">
-            Motion
-            <select
-              className="select"
-              value={motionMode}
-              onChange={(event) => onChangeMotion(event.target.value as BrainMotionMode)}
-            >
-              <option value="balanced">Balanced</option>
-              <option value="high">High</option>
-              <option value="reduced">Reduced</option>
-            </select>
-          </label>
+          <button type="button" className="cortex-filter-btn" onClick={cycleLinkFilter}>
+            {linkLabel}
+          </button>
+
+          <button type="button" className="cortex-filter-btn" onClick={cycleLayerFilter}>
+            {layerLabel}
+          </button>
+
+          <select
+            className="cortex-select cortex-motion-select"
+            aria-label="Motion"
+            value={motionMode}
+            onChange={(event) => onChangeMotion(event.target.value as BrainMotionMode)}
+          >
+            <option value="balanced">Balanced</option>
+            <option value="high">High</option>
+            <option value="reduced">Reduced</option>
+          </select>
 
           <button
             type="button"
-            className="btn sm"
-            style={{ background: "rgba(233, 238, 234, 0.08)", color: "#edf2ef", borderColor: "rgba(233, 238, 234, 0.14)" }}
-            onClick={() => onNavigate("graph")}
+            className="cortex-icon-btn"
+            onClick={() => {
+              onRefresh();
+              loadGraph();
+            }}
+            aria-label="Refresh Mercury Brain"
+            title="Refresh Mercury Brain"
           >
-            <Network size={13} /> Full Hindsight Ontology
+            <RefreshCw size={14} />
           </button>
         </div>
       </header>
 
-      {/* Main Stage Body */}
-      {mode === "neural" ? (
-        <div className={`brain-stage-body${selected ? " with-drawer" : ""}`}>
-          <div className="brain-canvas-wrap">
+      {/* Framed Pure-Black Stage */}
+      <section className={`cortex-stage${selected ? " with-inspector" : ""}`}>
+        <div className="cortex-canvas-pane">
+          {/* Top-left Mode Segmented Pill (Cortex | Network | List) */}
+          <div className="cortex-mode-tabs" role="tablist" aria-label="Brain visualization mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "cortex"}
+              className={`cortex-mode-tab${mode === "cortex" ? " active" : ""}`}
+              onClick={() => setMode("cortex")}
+            >
+              Cortex
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "network"}
+              className={`cortex-mode-tab${mode === "network" ? " active" : ""}`}
+              onClick={() => setMode("network")}
+            >
+              Network
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "list"}
+              className={`cortex-mode-tab${mode === "list" ? " active" : ""}`}
+              onClick={() => setMode("list")}
+            >
+              <List size={13} /> List
+            </button>
+          </div>
+
+          {mode === "cortex" ? (
+            <div className="cortex-hint" aria-hidden="true">
+              Drag to orbit · Shift to pan
+            </div>
+          ) : null}
+
+          {mode === "cortex" ? (
             <NeuralBrainCanvas
               variant="studio"
               nodes={filtered.nodes}
@@ -320,303 +528,262 @@ export function BrainStudioView({
               selectedId={selected?.id ?? null}
               active={Boolean(dockQuery.trim())}
               motionMode={motionMode}
+              paused={paused}
+              zoom={zoom}
+              resetCounter={resetCounter}
+              centerCounter={centerCounter}
+              onZoomChange={setZoom}
               onSelectNode={setSelected}
+              onDropFiles={handleDropFiles}
             />
-
-            {/* Floating Search-and-Fire Glass Dock */}
-            <form
-              className="brain-dock"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (dockQuery.trim()) onAskMind(dockQuery.trim());
-              }}
-            >
-              <Search size={15} style={{ color: "var(--pousse)", flexShrink: 0 }} />
-              <input
-                type="text"
-                placeholder="Search to fire matching synapses, or press Enter to ask Mercury Brain…"
-                value={dockQuery}
-                onChange={(e) => setDockQuery(e.target.value)}
-                aria-label="Search or ask Mercury Living Brain"
-              />
-              {highlightIds.length > 0 ? (
-                <span className="chip pousse" style={{ flexShrink: 0 }}>
-                  {highlightIds.length} lit{searchMs !== null ? ` · ${searchMs.toFixed(1)}ms` : ""}
-                </span>
-              ) : null}
-              {dockQuery ? (
-                <button
-                  type="button"
-                  className="btn ghost sm icon-only"
-                  style={{ color: "#9eb1b8" }}
-                  onClick={() => setDockQuery("")}
-                  aria-label="Clear brain search"
-                >
-                  <X size={13} />
-                </button>
-              ) : null}
-              <button
-                type="submit"
-                className="btn pousse sm"
-                disabled={!dockQuery.trim()}
-                title="Ask Mercury Brain with full citations"
-              >
-                Ask <ArrowRight size={12} />
-              </button>
-            </form>
-          </div>
-
-          {/* Right-hand Obsidian Peek Drawer */}
-          {selected ? (
-            <aside className="brain-drawer" aria-label="Selected neuron inspector">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  <span className="chip pousse">{selected.kind.replace("_", " ")}</span>
-                  {selected.factType && selected.factType !== selected.kind ? (
-                    <span className="chip">{selected.factType.replace("_", " ")}</span>
-                  ) : null}
-                </div>
-                <button
-                  type="button"
-                  className="btn ghost sm icon-only"
-                  style={{ color: "#b6c7cc" }}
-                  onClick={() => setSelected(null)}
-                  aria-label="Close peek drawer"
-                >
-                  <X size={14} />
-                </button>
-              </div>
-
-              <h2 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: 18, color: "#ffffff", lineHeight: 1.25 }}>
-                {selected.label}
-              </h2>
-              <div style={{ fontSize: 11.5, fontFamily: "var(--font-mono)", color: "#8ba0a7" }}>
-                Region: {selected.cluster} · {selected.degree} synapse{selected.degree === 1 ? "" : "s"}
-              </div>
-
-              <div
-                style={{
-                  padding: 12,
-                  borderRadius: 11,
-                  background: "rgba(233, 238, 234, 0.04)",
-                  border: "1px solid rgba(233, 238, 234, 0.09)",
-                  fontSize: 12.5,
-                  lineHeight: 1.55,
-                  color: "#d4e0e3",
-                  maxHeight: 200,
-                  overflowY: "auto",
-                  whiteSpace: "pre-wrap",
+          ) : mode === "network" ? (
+            <div style={{ width: "100%", height: "100%", paddingTop: 48 }}>
+              <ConstellationCanvas
+                nodes={networkNodes}
+                edges={networkEdges}
+                selectedId={selected?.id ?? null}
+                highlightIds={highlightIds}
+                colorMode="fact_type"
+                showHulls={false}
+                motionMode={motionMode}
+                onSelectNode={(n) => {
+                  const found = filtered.nodes.find((x) => x.id === n.id);
+                  if (found) setSelected(found);
                 }}
-              >
-                {selectedFullNote ? cleanMarkdownPreview(selectedFullNote.body, 720) : cleanMarkdownPreview(selected.subtitle, 420)}
-              </div>
-
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                {selected.kind === "note" ? (
-                  <button
-                    type="button"
-                    className="btn pousse sm"
-                    onClick={() => onOpenNote(selected.sourceId)}
-                  >
-                    <FileText size={12} /> Open in Notes Studio
-                  </button>
-                ) : selected.kind === "meeting" ? (
-                  <button type="button" className="btn pousse sm" onClick={() => go(sourceRoute("meeting", selected.sourceId) as string)}>
-                    Open Meeting
-                  </button>
-                ) : selected.kind === "task" ? (
-                  <button type="button" className="btn pousse sm" onClick={() => onNavigate("tasks")}>
-                    Open Task
-                  </button>
-                ) : null}
-
-                <button
-                  type="button"
-                  className="btn sm"
-                  style={{ background: "rgba(233, 238, 234, 0.08)", color: "#edf2ef", borderColor: "rgba(233, 238, 234, 0.14)" }}
-                  onClick={() => onAskMind(`Tell me everything connected to ${selected.label}`)}
-                >
-                  <Bot size={12} /> Ask Mind
-                </button>
-
-                {selectedFullNote && !selectedFullNote.locked ? (
-                  <button
-                    type="button"
-                    className="btn sm"
-                    style={{ background: "rgba(255, 154, 98, 0.14)", color: "#ffb083", borderColor: "rgba(255, 154, 98, 0.34)" }}
-                    onClick={() => {
-                      if (enterprise?.connected) {
-                        setPushModalNote({
-                          id: selectedFullNote.id,
-                          title: selectedFullNote.title,
-                          body: selectedFullNote.body,
-                        });
-                      } else {
-                        say("Everything stays local on this device until you connect Enterprise Brain and confirm.");
-                        onNavigate("gateway");
-                      }
-                    }}
-                    title="Inspect Privacy Firewall diff and explicitly confirm before anything leaves this device"
-                  >
-                    <Building2 size={12} /> Enterprise Brain
-                  </button>
-                ) : null}
-              </div>
-
-              <hr style={{ width: "100%", border: 0, borderTop: "1px solid rgba(233, 238, 234, 0.1)" }} />
-
-              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                <span style={{ fontSize: 11.5, fontWeight: 600, color: "#9eb1b8", textTransform: "uppercase", letterSpacing: "0.05em" }}>
-                  Connected Synapses ({selectedNeighbors.length})
-                </span>
-                {selectedNeighbors.length === 0 ? (
-                  <span style={{ fontSize: 12, color: "#7f949b" }}>
-                    No direct synapses yet. Add a [[wikilink]] or run Hindsight Reflect.
-                  </span>
-                ) : (
-                  selectedNeighbors.map(({ node, edgeKind }) => (
+              />
+            </div>
+          ) : (
+            <div className="cortex-list-view">
+              {filtered.nodes.length === 0 ? (
+                <div className="cortex-empty">No items match the current filter.</div>
+              ) : (
+                filtered.nodes.map((n) => {
+                  const grp = nodeGlyphGroup(n.kind);
+                  return (
                     <button
-                      key={node.id}
+                      key={n.id}
                       type="button"
-                      className="brain-orbit-card"
-                      style={{ padding: "8px 10px" }}
-                      onClick={() => setSelected(node)}
+                      className={`cortex-list-row${selected?.id === n.id ? " active" : ""}`}
+                      onClick={() => setSelected(n)}
                     >
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                        <strong style={{ fontSize: 12.5 }}>{node.label}</strong>
-                        <span className="chip" style={{ fontSize: 10 }}>{edgeKind}</span>
-                      </div>
+                      <span className="cortex-glyph" aria-hidden="true">
+                        {grp === "note" ? "●" : grp === "context" ? "○" : "◆"}
+                      </span>
+                      <span className="cortex-list-main">
+                        <strong>{n.label}</strong>
+                        <small>{cleanMarkdownPreview(n.subtitle, 96)}</small>
+                      </span>
+                      <span className="cortex-list-deg">{n.degree} links</span>
+                      <ChevronRight size={14} className="cortex-chev" />
                     </button>
-                  ))
-                )}
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          {/* Bottom-left Floating Zoom Bar + Category Legend */}
+          {mode === "cortex" ? (
+            <div className="cortex-bottom-left">
+              <div className="cortex-zoom-pill" role="group" aria-label="Zoom controls">
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.max(0.55, +(z - 0.15).toFixed(2)))}
+                  aria-label="Zoom out"
+                >
+                  <Minus size={13} />
+                </button>
+                <span className="cortex-zoom-pct">{Math.round(zoom * 100)}%</span>
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.min(2.2, +(z + 0.15).toFixed(2)))}
+                  aria-label="Zoom in"
+                >
+                  <Plus size={13} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCenterCounter((c) => c + 1)}
+                  aria-label="Center cortex"
+                  title="Center cortex"
+                >
+                  <Crosshair size={13} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setResetCounter((c) => c + 1)}
+                  aria-label="Reset view"
+                  title="Reset view"
+                >
+                  <RotateCcw size={13} />
+                </button>
               </div>
-            </aside>
+
+              <div className="cortex-legend" aria-label="Node types">
+                <span>
+                  <i className="g-dot" /> Note
+                </span>
+                <span>
+                  <i className="g-ring" /> Context
+                </span>
+                <span>
+                  <i className="g-dia" /> Work
+                </span>
+              </div>
+            </div>
           ) : null}
+
+          {/* Bottom-right Pause & Visible Count */}
+          <div className="cortex-bottom-right">
+            {mode === "cortex" ? (
+              <button
+                type="button"
+                className="cortex-pause-btn"
+                onClick={() => setPaused((p) => !p)}
+                aria-label={paused ? "Resume rotation" : "Pause rotation"}
+                title={paused ? "Resume rotation" : "Pause rotation"}
+              >
+                {paused ? <Play size={13} /> : <Pause size={13} />}
+              </button>
+            ) : null}
+            <span className="cortex-visible-count">{filtered.nodes.length} visible</span>
+          </div>
         </div>
-      ) : mode === "orbit" ? (
-        /* Signature Orbit View (Mind.tsx DNA: glowing neural sphere flanked by clickable memory cards) */
-        <div className="brain-orbit-stage">
-          <div className="brain-orbit-grid">
-            {orbitSlice[0] ? (
+
+        {/* Right-Side Sleek Inspector Panel (Matches Screenshot `Studio visit`) */}
+        {selected ? (
+          <aside ref={inspectorRef} className="cortex-inspector" aria-label="Selected item inspector">
+            <div className="cortex-inspector-head">
+              <span className="cortex-eyebrow">
+                {nodeGlyphGroup(selected.kind).toUpperCase()}
+              </span>
               <button
                 type="button"
-                className="brain-orbit-card"
-                style={{ gridColumn: 1, gridRow: 1 }}
-                onClick={() => onOpenNote(orbitSlice[0].id)}
+                className="cortex-close-btn"
+                onClick={() => setSelected(null)}
+                aria-label="Close inspector"
               >
-                <span className="chip pousse" style={{ alignSelf: "flex-start" }}>{orbitSlice[0].folder}</span>
-                <strong style={{ fontSize: 14 }}>{orbitSlice[0].title}</strong>
-                <span style={{ fontSize: 12, color: "#9bb0b7", lineHeight: 1.45 }}>
-                  {cleanMarkdownPreview(orbitSlice[0].body, 118)}
-                </span>
+                <X size={15} />
               </button>
-            ) : <div />}
+            </div>
 
-            {orbitSlice[1] ? (
-              <button
-                type="button"
-                className="brain-orbit-card"
-                style={{ gridColumn: 3, gridRow: 1 }}
-                onClick={() => onOpenNote(orbitSlice[1].id)}
-              >
-                <span className="chip" style={{ alignSelf: "flex-start" }}>{orbitSlice[1].folder}</span>
-                <strong style={{ fontSize: 14 }}>{orbitSlice[1].title}</strong>
-                <span style={{ fontSize: 12, color: "#9bb0b7", lineHeight: 1.45 }}>
-                  {cleanMarkdownPreview(orbitSlice[1].body, 118)}
-                </span>
-              </button>
-            ) : <div />}
-
-            <div className="brain-orbit-center">
-              <div style={{ width: 250, height: 250, borderRadius: "50%", overflow: "hidden" }}>
-                <NeuralBrainCanvas variant="orb" active motionMode={motionMode} />
+            <h2 className="cortex-inspector-title">{selected.label}</h2>
+            <div className="cortex-inspector-meta">
+              <div>
+                {selectedFullNote?.folder || selected.cluster}
+                {selectedFullNote?.updated ? ` · ${formatDateDmy(selectedFullNote.updated)}` : ""}
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <button
-                  type="button"
-                  className="btn sm"
-                  style={{ background: "rgba(233,238,234,0.08)", color: "#edf2ef", borderColor: "rgba(233,238,234,0.14)" }}
-                  onClick={() => setOrbitPage((p) => (p - 1 + orbitTotalPages) % orbitTotalPages)}
-                  aria-label="Previous orbiting memories"
-                >
-                  <ChevronLeft size={14} />
-                </button>
-                <span style={{ fontSize: 12, fontFamily: "var(--font-mono)", color: "#9bb0b7" }}>
-                  {safeOrbitPage + 1} / {orbitTotalPages}
-                </span>
-                <button
-                  type="button"
-                  className="btn sm"
-                  style={{ background: "rgba(233,238,234,0.08)", color: "#edf2ef", borderColor: "rgba(233,238,234,0.14)" }}
-                  onClick={() => setOrbitPage((p) => (p + 1) % orbitTotalPages)}
-                  aria-label="Next orbiting memories"
-                >
-                  <ChevronRight size={14} />
-                </button>
+              <div>
+                {selected.factType || "world"}, named by {namedByCount}{" "}
+                {namedByCount === 1 ? "item" : "items"}
               </div>
             </div>
 
-            {orbitSlice[2] ? (
-              <button
-                type="button"
-                className="brain-orbit-card"
-                style={{ gridColumn: 1, gridRow: 2 }}
-                onClick={() => onOpenNote(orbitSlice[2].id)}
-              >
-                <span className="chip" style={{ alignSelf: "flex-start" }}>{orbitSlice[2].folder}</span>
-                <strong style={{ fontSize: 14 }}>{orbitSlice[2].title}</strong>
-                <span style={{ fontSize: 12, color: "#9bb0b7", lineHeight: 1.45 }}>
-                  {cleanMarkdownPreview(orbitSlice[2].body, 118)}
-                </span>
-              </button>
-            ) : <div />}
+            <p className="cortex-inspector-excerpt">
+              {selectedFullNote
+                ? cleanMarkdownPreview(selectedFullNote.body, 320)
+                : cleanMarkdownPreview(selected.subtitle, 240)}
+            </p>
 
-            {orbitSlice[3] ? (
+            <div className="cortex-inspector-actions">
+              {selected.kind === "note" ? (
+                <button
+                  type="button"
+                  className="cortex-btn-primary"
+                  onClick={() => onOpenNote(selected.sourceId)}
+                >
+                  Open note
+                </button>
+              ) : selected.kind === "meeting" ? (
+                <button
+                  type="button"
+                  className="cortex-btn-primary"
+                  onClick={() => go(sourceRoute("meeting", selected.sourceId) as string)}
+                >
+                  Open meeting
+                </button>
+              ) : selected.kind === "task" ? (
+                <button
+                  type="button"
+                  className="cortex-btn-primary"
+                  onClick={() => onNavigate("tasks")}
+                >
+                  Open task
+                </button>
+              ) : null}
+
               <button
                 type="button"
-                className="brain-orbit-card"
-                style={{ gridColumn: 3, gridRow: 2 }}
-                onClick={() => onOpenNote(orbitSlice[3].id)}
+                className="cortex-btn-secondary"
+                onClick={() => onAskMind(`Tell me everything connected to ${selected.label}`)}
               >
-                <span className="chip pousse" style={{ alignSelf: "flex-start" }}>{orbitSlice[3].folder}</span>
-                <strong style={{ fontSize: 14 }}>{orbitSlice[3].title}</strong>
-                <span style={{ fontSize: 12, color: "#9bb0b7", lineHeight: 1.45 }}>
-                  {cleanMarkdownPreview(orbitSlice[3].body, 118)}
-                </span>
+                Ask about it
               </button>
-            ) : <div />}
-          </div>
-        </div>
-      ) : (
-        /* Matrix Overview Mode */
-        <div style={{ padding: 20, overflowY: "auto", flex: 1 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 12 }}>
-            {filtered.nodes.map((n) => (
-              <button
-                key={n.id}
-                type="button"
-                className="brain-orbit-card"
-                onClick={() => {
-                  setSelected(n);
-                  setMode("neural");
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                  <span className="chip pousse">{n.kind.replace("_", " ")}</span>
-                  <span style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "#8ba0a7" }}>
-                    <Sparkles size={10} style={{ verticalAlign: "-1px", marginRight: 3 }} />
-                    {n.degree} links
+
+              {selectedFullNote && !selectedFullNote.locked ? (
+                <button
+                  type="button"
+                  className="cortex-btn-secondary"
+                  onClick={() => {
+                    if (enterprise?.connected) {
+                      setPushModalNote({
+                        id: selectedFullNote.id,
+                        title: selectedFullNote.title,
+                        body: selectedFullNote.body,
+                      });
+                    } else {
+                      say(
+                        "Everything stays local on this device until you connect Enterprise Brain and confirm.",
+                      );
+                      onNavigate("gateway");
+                    }
+                  }}
+                >
+                  Send to department
+                </button>
+              ) : null}
+            </div>
+
+            {selectedEntityTags.length > 0 ? (
+              <div className="cortex-entity-tags">
+                {selectedEntityTags.map((tag) => (
+                  <span key={tag} className="cortex-entity-tag">
+                    {tag}
                   </span>
-                </div>
-                <strong style={{ fontSize: 14 }}>{n.label}</strong>
-                <span style={{ fontSize: 12, color: "#9bb0b7", lineHeight: 1.45 }}>
-                  {cleanMarkdownPreview(n.subtitle, 130)}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
+                ))}
+              </div>
+            ) : null}
+
+            <div className="cortex-conn-header">
+              <span>CONNECTIONS</span>
+              <strong>{selectedNeighbors.length}</strong>
+            </div>
+
+            <div className="cortex-conn-list">
+              {selectedNeighbors.length === 0 ? (
+                <p className="cortex-conn-empty">
+                  No direct connections yet. Add a [[wikilink]] or run Reflect.
+                </p>
+              ) : (
+                selectedNeighbors.map(({ node, edgeKind, direction }) => (
+                  <button
+                    key={`${node.id}:${direction}`}
+                    type="button"
+                    className="cortex-conn-row"
+                    onClick={() => setSelected(node)}
+                  >
+                    <span className="cortex-conn-copy">
+                      <strong>{node.label}</strong>
+                      <small>{describeLinkRelation(edgeKind, direction)}</small>
+                    </span>
+                    <ChevronRight size={14} className="cortex-chev" />
+                  </button>
+                ))
+              )}
+            </div>
+          </aside>
+        ) : null}
+      </section>
 
       {pushModalNote && enterprise?.connected ? (
         <EnterprisePushModal
@@ -625,9 +792,7 @@ export function BrainStudioView({
           noteBody={pushModalNote.body}
           enterprise={enterprise}
           onClose={() => setPushModalNote(null)}
-          onPushed={() => {
-            onRefresh();
-          }}
+          onPushed={() => onRefresh()}
           say={say}
         />
       ) : null}

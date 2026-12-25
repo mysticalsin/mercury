@@ -1,5 +1,9 @@
-.mind-page-list {width:256px}
-.mind-page>.library-title {gap:16px;justify-content:space-between}
+.mind-page-list {width:236px;padding:6px 8px 12px}
+.mind-page>.library-title {gap:16px;justify-content:space-between;border-bottom:1px solid var(--line)}
+.mind-page>.library-title h1 {font-size:1.05rem;font-weight:600;letter-spacing:-.015em}
+.mind-grouped-nav {display:flex;flex-direction:column;gap:2px}
+.mind-nav-group {padding:16px 10px 6px;font-size:.78rem;font-weight:500;color:var(--quiet);letter-spacing:.01em}
+.mind-nav-sep {border:0;border-top:1px solid var(--line);margin:10px 8px}
 .mind {flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
 @media(max-width:1030px){.mind-page-list {width:190px}}
 @media(max-width:720px){.mind-page-list {width:148px}.mind-page>.library-title {padding:0 12px;gap:8px}.mind-page .segment {overflow-x:auto;flex-shrink:1}}

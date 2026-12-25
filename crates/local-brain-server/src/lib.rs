@@ -21,6 +21,7 @@ mod search_model;
 #[cfg(test)]
 mod secret_tests;
 pub mod security;
+pub mod share;
 mod vault_routes;
 pub mod voice_routes;
 
@@ -61,6 +62,7 @@ pub struct AppState {
     pub pending_oauth: PendingOAuthStore,
     clock: Arc<Once>,
     pub voice: Arc<voice::Voice>,
+    pub shares: share::ShareRegistry,
 }
 
 impl AppState {
@@ -73,6 +75,7 @@ impl AppState {
             pending_oauth: new_pending_oauth_store(),
             clock: Arc::new(Once::new()),
             voice: voice::Voice::open(voice_routes::folder()),
+            shares: share::ShareRegistry::default(),
         }
     }
 
@@ -136,6 +139,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .route("/api/connect/status", get(api_connect_status))
         .route("/api/connect/llm", post(api_set_llm_config))
         .merge(vault_routes::router())
+        .merge(share::router())
         .merge(connect_routes::router())
         .merge(model_routes::router())
         .merge(routes_gateway::gateway_router())

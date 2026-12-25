@@ -22,6 +22,7 @@ pub mod privacy;
 pub mod search;
 pub mod seed;
 pub mod state;
+pub mod style;
 mod trash;
 mod vault;
 
@@ -65,11 +66,12 @@ pub use hindsight::{
 pub use insights::{DailyBrief, ProactiveInsight, generate_proactive_insights};
 pub use links::{UnlinkedMention, extract_inline_tags, extract_wikilinks, find_unlinked_mentions, link_first_mention};
 pub use meetings::{
-    ActionEdit, CreateMeetingInput, MeetingActionItem, MeetingEdit, MeetingOntologyCandidate, MeetingRecord, TranscriptFacts,
-    analyze_transcript,
+    ActionEdit, CreateMeetingInput, ImportedTranscriptPreview, MeetingActionItem, MeetingEdit, MeetingOntologyCandidate,
+    MeetingRecord, TranscriptFacts, analyze_transcript, parse_imported_transcript,
 };
 pub use places::{MoveOutcome, TidyMove, TidyPlan, TidyReport, TidySkip};
 pub use search::{IndexStats, SearchHit, SearchResults};
+pub use style::{AdaptedDraft, MAX_STYLE_SAMPLES, WritingStyleProfile, adapt_draft_locally, analyze_writing_style};
 pub use trash::TrashItem;
 pub use vault::{BacklinkEntry, NoteEdit, NoteMentionsView, TaskEdit, WorkspaceVault};
 

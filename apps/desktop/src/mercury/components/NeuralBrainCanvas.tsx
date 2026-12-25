@@ -4,7 +4,17 @@ import type { BrainMotionMode } from "../places";
 export interface NeuralNode {
   id: string;
   sourceId: string;
-  kind: "note" | "meeting" | "task" | "skill" | "orb" | "email" | "calendar" | "observation" | "mental_model" | string;
+  kind:
+    | "note"
+    | "meeting"
+    | "task"
+    | "skill"
+    | "orb"
+    | "email"
+    | "calendar"
+    | "observation"
+    | "mental_model"
+    | string;
   label: string;
   subtitle: string;
   cluster: string;
@@ -19,17 +29,13 @@ export interface NeuralLink {
   weight?: number;
 }
 
-const KIND_COLOR: Record<string, string> = {
-  note: "#E9EEEA",
-  meeting: "#7BB5C2",
-  task: "#FF9A62",
-  orb: "#C7DF4E",
-  skill: "#9FD8CB",
-  email: "#FFD485",
-  calendar: "#86D2E0",
-  observation: "#B9E36B",
-  mental_model: "#D6F26D",
-};
+export type NodeGlyphGroup = "note" | "context" | "work";
+
+export function nodeGlyphGroup(kind: string): NodeGlyphGroup {
+  if (kind === "note") return "note";
+  if (kind === "task" || kind === "meeting" || kind === "orb" || kind === "skill") return "work";
+  return "context";
+}
 
 function hashSeed(s: string): number {
   let h = 2166136261;
@@ -40,31 +46,73 @@ function hashSeed(s: string): number {
   return Math.abs(h);
 }
 
-/**
- * Projects a 3D point inside a sculpted dual-hemisphere cerebral envelope.
- * Left hemisphere holds factual & structural memory; right holds episodes, tasks & reflections.
- */
-function sculptBrainPoint(u: number, v: number, hemisphereSign: number): [number, number, number] {
-  const phi = Math.acos(2 * v - 1);
-  const theta = u * Math.PI * 2;
-  let sx = Math.sin(phi) * Math.cos(theta);
-  let sy = Math.cos(phi);
-  let sz = Math.sin(phi) * Math.sin(theta);
-
-  // Compress vertically slightly & elongate front-to-back like real cortex
-  sx *= 0.86;
-  sy *= 0.78;
-  sz *= 1.12;
-
-  // Sculpt longitudinal fissure separating left & right hemispheres
-  const lobeOffset = 0.24 * hemisphereSign;
-  const x = sx * 0.64 + lobeOffset;
-  const y = sy + 0.08 * Math.sin(sz * 2.2) - 0.05 * Math.abs(x);
-  const z = sz;
-  return [x, y, z];
+/** Deterministic PRNG (Mulberry32) so the monochrome point-cloud cortex is crisp and stable. */
+function mulberry32(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
-interface NeuralBrainCanvasProps {
+/**
+ * Sculpts a realistic bilateral cerebral hemisphere point with organic sulci/gyri relief
+ * and a clear central longitudinal fissure matching the 0.2.0 monochrome Cortex design.
+ */
+function sculptHemispherePoint(
+  u: number,
+  v: number,
+  hemi: number,
+  shellJitter: number,
+): [number, number, number, number] {
+  const phi = Math.acos(2 * v - 1);
+  const theta = u * Math.PI * 2;
+  const sinPhi = Math.sin(phi);
+  let sx = sinPhi * Math.cos(theta);
+  let sy = Math.cos(phi);
+  let sz = sinPhi * Math.sin(theta);
+
+  // Flatten the medial inner face where the two hemispheres meet along the fissure
+  const medial = sx * hemi < 0;
+  if (medial) {
+    sx *= 0.56;
+  } else {
+    sx *= 0.98;
+  }
+
+  // Organic cortical gyri/sulci folding relief
+  const fold1 = Math.sin(sy * 11.5 + sz * 7.2 + sx * 5.0);
+  const fold2 = Math.cos(sz * 13.0 - sy * 6.5 + hemi * 1.3);
+  const ridge = (fold1 * 0.6 + fold2 * 0.4) * 0.5 + 0.5;
+  const bump = 1 + (ridge - 0.5) * 0.09 + shellJitter * 0.065;
+
+  // Plump parietal/occipital silhouette matching 0.2.0 Cortex Brain proportions
+  const lowerTaper = sy > 0.22 ? 1 - (sy - 0.22) * 0.14 : 1;
+  const x = sx * 0.63 * bump * lowerTaper + hemi * 0.34;
+  const y = sy * 0.88 * bump - 0.12 + 0.04 * Math.sin(sz * 2.1);
+  const z = sz * 0.86 * bump;
+  return [x, y, z, ridge];
+}
+
+/**
+ * Sculpts points along the delicate tapering brainstem funnel beneath the bilateral hemispheres.
+ */
+function sculptBrainstemPoint(t: number, angle: number, jitter: number): [number, number, number, number] {
+  // t in [0..1] goes from beneath corpus callosum downward
+  const y = 0.54 + t * 0.78;
+  // Wide flare at top merging into hemispheres, tapering gracefully into a slender neural column
+  const flare = Math.pow(1 - t, 1.85) * 0.36 + 0.065;
+  const r = flare * (0.72 + jitter * 0.45);
+  const x = Math.cos(angle) * r;
+  const z = Math.sin(angle) * r * 0.75;
+  const density = 0.35 + (1 - t) * 0.55;
+  return [x, y, z, density];
+}
+
+export interface NeuralBrainCanvasProps {
   variant: "orb" | "studio";
   nodes?: NeuralNode[];
   links?: NeuralLink[];
@@ -72,7 +120,13 @@ interface NeuralBrainCanvasProps {
   selectedId?: string | null;
   active?: boolean;
   motionMode?: BrainMotionMode;
+  paused?: boolean;
+  zoom?: number;
+  resetCounter?: number;
+  centerCounter?: number;
+  onZoomChange?: (zoom: number) => void;
   onSelectNode?: (node: NeuralNode) => void;
+  onDropFiles?: (files: FileList) => void;
 }
 
 interface ProjectedNeuron {
@@ -83,6 +137,27 @@ interface ProjectedNeuron {
   r: number;
 }
 
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
 export function NeuralBrainCanvas({
   variant,
   nodes = [],
@@ -91,20 +166,68 @@ export function NeuralBrainCanvas({
   selectedId = null,
   active = false,
   motionMode = "balanced",
+  paused = false,
+  zoom = 1,
+  resetCounter = 0,
+  centerCounter = 0,
+  onZoomChange,
   onSelectNode,
+  onDropFiles,
 }: NeuralBrainCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [hovered, setHovered] = useState<NeuralNode | null>(null);
+  const [draggingOver, setDraggingOver] = useState(false);
   const projectedRef = useRef<ProjectedNeuron[]>([]);
-  const dragRef = useRef<{ down: boolean; lastX: number; lastY: number; moved: boolean }>({
+  const dragRef = useRef<{
+    down: boolean;
+    panning: boolean;
+    lastX: number;
+    lastY: number;
+    moved: boolean;
+  }>({
     down: false,
+    panning: false,
     lastX: 0,
     lastY: 0,
     moved: false,
   });
-  const cameraRef = useRef({ rotY: 0.42, rotX: 0.18, zoom: 1.0, pointerX: 0, pointerY: 0 });
+  const cameraRef = useRef({
+    rotY: 0.12,
+    rotX: 0.08,
+    panX: 0,
+    panY: 0,
+    zoom,
+    pointerX: 0,
+    pointerY: 0,
+  });
+
+  // Sync external zoom controls cleanly
+  useEffect(() => {
+    cameraRef.current.zoom = zoom;
+  }, [zoom]);
+
+  useEffect(() => {
+    if (resetCounter > 0) {
+      cameraRef.current.rotY = 0.12;
+      cameraRef.current.rotX = 0.08;
+      cameraRef.current.panX = 0;
+      cameraRef.current.panY = 0;
+      cameraRef.current.zoom = 1;
+      onZoomChange?.(1);
+    }
+  }, [resetCounter, onZoomChange]);
+
+  useEffect(() => {
+    if (centerCounter > 0) {
+      cameraRef.current.panX = 0;
+      cameraRef.current.panY = 0;
+    }
+  }, [centerCounter]);
+
   const activeRef = useRef(active);
   activeRef.current = active;
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
   const selectedRef = useRef(selectedId);
   selectedRef.current = selectedId;
   const highlightRef = useRef<Set<string>>(new Set(highlightIds));
@@ -124,57 +247,96 @@ export function NeuralBrainCanvas({
       (typeof window !== "undefined" &&
         window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
 
-    const shellCount = isOrb
+    // Rich monochrome stipple point cloud matching the 0.2.0 Cortex screenshot
+    const rand = mulberry32(42079);
+    const hemiCount = isOrb
       ? motionMode === "high"
-        ? 3600
-        : 2400
+        ? 3800
+        : 2800
       : motionMode === "high"
-        ? 4400
-        : 2800;
+        ? 9200
+        : 7400;
+    const stemCount = isOrb ? 480 : 1350;
 
-    // Seed dual-hemisphere cortical shell particles (Sphere.tsx + Mercury Brain DNA)
-    const shellPts: {
+    interface CloudPt {
       x: number;
       y: number;
       z: number;
-      hemi: number;
+      brightness: number;
+      size: number;
       phase: number;
-    }[] = [];
-    for (let i = 0; i < shellCount; i++) {
+    }
+
+    const cloudPts: CloudPt[] = [];
+    for (let i = 0; i < hemiCount; i++) {
       const hemi = i % 2 === 0 ? -1 : 1;
-      const u = ((i * 0.61803398875) % 1 + 1) % 1;
-      const v = (i + 0.5) / shellCount;
-      const [x, y, z] = sculptBrainPoint(u, v, hemi);
-      shellPts.push({ x, y, z, hemi, phase: (i * 0.17) % (Math.PI * 2) });
+      // Golden-ratio Fibonacci sphere + subtle cortical jitter for organic stipple feel
+      const u = ((i * 0.61803398875 + (rand() - 0.5) * 0.03) % 1 + 1) % 1;
+      const v = Math.min(0.992, Math.max(0.008, (i + 0.5) / hemiCount + (rand() - 0.5) * 0.025));
+      const jitter = (rand() - 0.5) * 1.4;
+      const [x, y, z, ridge] = sculptHemispherePoint(u, v, hemi, jitter);
+      // Interior vs surface density modulation
+      const depthFactor = rand() < 0.16 ? 0.68 + rand() * 0.28 : 0.94 + rand() * 0.08;
+      cloudPts.push({
+        x: x * depthFactor,
+        y: y * depthFactor,
+        z: z * depthFactor,
+        brightness: 0.22 + ridge * 0.72 + (rand() > 0.92 ? 0.24 : 0),
+        size: rand() > 0.86 ? 1.55 : rand() > 0.45 ? 1.05 : 0.75,
+        phase: rand() * Math.PI * 2,
+      });
+    }
+    for (let i = 0; i < stemCount; i++) {
+      const t = Math.pow(rand(), 0.9);
+      const angle = rand() * Math.PI * 2;
+      const [x, y, z, density] = sculptBrainstemPoint(t, angle, rand());
+      cloudPts.push({
+        x,
+        y,
+        z,
+        brightness: density * (0.45 + rand() * 0.45),
+        size: rand() > 0.78 ? 1.15 : 0.75,
+        phase: rand() * Math.PI * 2,
+      });
     }
 
-    // Seed glowing cortical sulcus ribbons (bi-hemispheric brain folds like Mercury - Today)
-    const corticalRibbons: [number, number, number][][] = [];
-    const ribbonCount = isOrb ? 14 : 18;
-    for (let r = 0; r < ribbonCount; r++) {
-      const hemi = r % 2 === 0 ? -1 : 1;
-      const band: [number, number, number][] = [];
-      const baseV = 0.16 + ((r / ribbonCount) * 0.68);
-      for (let step = 0; step <= 26; step++) {
-        const u = (step / 26) * 0.85 + r * 0.13;
-        const wiggle = Math.sin(step * 0.65 + r * 1.4) * 0.06;
-        const [bx, by, bz] = sculptBrainPoint(u % 1, Math.min(0.95, Math.max(0.05, baseV + wiggle)), hemi);
-        band.push([bx * 0.94, by * 0.94, bz * 0.94]);
+    // Subtle internal gossamer cortical fiber curves
+    const fiberCurves: [number, number, number][][] = [];
+    const fiberCount = isOrb ? 10 : 16;
+    for (let f = 0; f < fiberCount; f++) {
+      const hemi = f % 2 === 0 ? -1 : 1;
+      const pts: [number, number, number][] = [];
+      const baseV = 0.2 + (f / fiberCount) * 0.6;
+      for (let s = 0; s <= 18; s++) {
+        const u = (s / 18) * 0.6 + f * 0.19;
+        const [bx, by, bz] = sculptHemispherePoint(
+          u % 1,
+          Math.min(0.92, Math.max(0.08, baseV + Math.sin(s * 0.55 + f) * 0.06)),
+          hemi,
+          0,
+        );
+        pts.push([bx * 0.88, by * 0.88, bz * 0.88]);
       }
-      corticalRibbons.push(band);
+      fiberCurves.push(pts);
     }
 
-    // Map real vault nodes deterministically to 3D cortical regions inside the brain
+    // Place real vault nodes evenly across left & right hemispheres with clear breathing room
     const placedNodes = nodes.map((n, idx) => {
       const h = hashSeed(n.id);
+      const grp = nodeGlyphGroup(n.kind);
+      // Spread Notes across both hemispheres, Work slightly right, Context slightly left
       const hemi =
-        n.kind === "task" || n.kind === "meeting" || n.kind === "calendar" || n.kind === "email"
+        grp === "work"
           ? 1
-          : -1;
-      const u = ((h % 997) / 997 + idx * 0.11) % 1;
-      const v = 0.18 + ((Math.floor(h / 997) % 640) / 1000);
-      const [bx, by, bz] = sculptBrainPoint(u, v, hemi);
-      const depthScale = 0.72 + ((h % 19) / 100);
+          : grp === "context"
+            ? -1
+            : idx % 2 === 0
+              ? 1
+              : -1;
+      const u = (((idx * 0.381966 + (h % 193) / 193) % 1) + 1) % 1;
+      const v = 0.22 + ((idx * 0.29 + (Math.floor(h / 193) % 500) / 1000) % 0.56);
+      const [bx, by, bz] = sculptHemispherePoint(u, v, hemi, 0);
+      const depthScale = 0.82 + ((h % 14) / 100);
       return {
         node: n,
         x: bx * depthScale,
@@ -194,16 +356,6 @@ export function NeuralBrainCanvas({
       })
       .filter((x): x is { a: number; b: number; kind: string; weight: number } => x !== null);
 
-    // Synaptic electrons racing along real links (jarvis-orb.ts DNA!)
-    const electronCount = Math.min(36, Math.max(10, resolvedLinks.length * 2));
-    const electrons = Array.from({ length: electronCount }, (_, i) => ({
-      linkIdx: resolvedLinks.length > 0 ? i % resolvedLinks.length : -1,
-      t: (i * 0.27) % 1,
-      speed: 0.0045 + (i % 5) * 0.0014,
-      color: i % 3 === 0 ? "#C7DF4E" : i % 3 === 1 ? "#FF9A62" : "#7BB5C2",
-    }));
-
-    // Build 1-hop adjacency for focus highlighting
     const adjacency = new Map<string, Set<string>>();
     for (const l of links) {
       if (!adjacency.has(l.from)) adjacency.set(l.from, new Set());
@@ -213,15 +365,15 @@ export function NeuralBrainCanvas({
     }
 
     let raf = 0;
-    let prevTs = 0;
-    let energy = 0;
+    let lastTs = 0;
+    let simTime = 0;
     let width = 320;
     let height = 320;
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
-      width = Math.max(180, rect.width || (isOrb ? 210 : 720));
-      height = Math.max(180, rect.height || (isOrb ? 210 : 520));
+      width = Math.max(180, rect.width || (isOrb ? 210 : 760));
+      height = Math.max(180, rect.height || (isOrb ? 210 : 540));
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
@@ -244,7 +396,7 @@ export function NeuralBrainCanvas({
       const rz = z * cosY + x * sinY;
       const ry = y * cosX - rz * sinX;
       const fz = rz * cosX + y * sinX;
-      const persp = 3.1 / (3.1 - fz * 0.72);
+      const persp = 3.25 / (3.25 - fz * 0.78);
       return {
         sx: cx + rx * radius * persp,
         sy: cy + ry * radius * persp,
@@ -253,378 +405,460 @@ export function NeuralBrainCanvas({
       };
     };
 
-    const draw = (ts: number) => {
+    const drawFrame = (ts: number) => {
       if (!reduced && !document.hidden) {
-        raf = requestAnimationFrame(draw);
+        raf = requestAnimationFrame(drawFrame);
       }
-      if (ts > 0 && ts - prevTs < 16) return;
-      prevTs = ts;
 
-      const t = reduced ? 1.2 : ts * 0.00055;
+      // Clock-timed delta (seconds) so 60Hz and 120Hz displays rotate identically (DESIGN.md / J03)
+      const dt = lastTs > 0 ? Math.min(0.05, Math.max(0, (ts - lastTs) / 1000)) : 0;
+      lastTs = ts;
+
       const cam = cameraRef.current;
-      if (!dragRef.current.down && !reduced) {
-        cam.rotY += isOrb ? 0.0042 : 0.0024;
+      const isMoving = !reduced && !pausedRef.current;
+      if (isMoving) {
+        simTime += dt;
+        if (!dragRef.current.down) {
+          cam.rotY += (isOrb ? 0.24 : 0.11) * dt;
+        }
       }
 
-      const targetEnergy = activeRef.current || highlightRef.current.size > 0 ? 1 : 0;
-      energy += (targetEnergy - energy) * 0.06;
+      // Pure pitch-black #000000 backdrop
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, width, height);
 
-      ctx.clearRect(0, 0, width, height);
+      const cx = width * 0.5 + cam.panX;
+      const cy = height * (isOrb ? 0.48 : 0.45) + cam.panY;
+      const baseRadius = Math.min(width, height) * (isOrb ? 0.36 : 0.31) * cam.zoom;
 
-      const cx = width * 0.5;
-      const cy = height * (isOrb ? 0.5 : 0.47);
-      const baseRadius = Math.min(width, height) * (isOrb ? 0.39 : 0.34) * cam.zoom;
-
-      // Ambient cerebral core halo
-      const halo = ctx.createRadialGradient(cx, cy, baseRadius * 0.08, cx, cy, baseRadius * 1.42);
-      halo.addColorStop(0, "rgba(123, 181, 194, 0.24)");
-      halo.addColorStop(0.45, "rgba(199, 223, 78, 0.09)");
-      halo.addColorStop(1, "rgba(8, 14, 18, 0)");
+      // Subtle monochrome radial ambient depth glow behind the cortex
+      const halo = ctx.createRadialGradient(cx, cy, baseRadius * 0.05, cx, cy, baseRadius * 1.35);
+      halo.addColorStop(0, "rgba(255, 255, 255, 0.055)");
+      halo.addColorStop(0.55, "rgba(255, 255, 255, 0.018)");
+      halo.addColorStop(1, "rgba(0, 0, 0, 0)");
       ctx.fillStyle = halo;
       ctx.fillRect(0, 0, width, height);
 
-      const rotY = cam.rotY + cam.pointerX * 0.25;
-      const rotX = cam.rotX + cam.pointerY * 0.22;
+      const rotY = cam.rotY + cam.pointerX * 0.14;
+      const rotX = cam.rotX + cam.pointerY * 0.12;
       const sinY = Math.sin(rotY);
       const cosY = Math.cos(rotY);
       const sinX = Math.sin(rotX);
       const cosX = Math.cos(rotX);
 
-      // 1. Draw glowing cortical ribbons (gyri wave contours)
+      // 1. Subtle monochrome interior cortical fiber curves
       ctx.save();
-      ctx.globalCompositeOperation = "lighter";
-      for (let r = 0; r < corticalRibbons.length; r++) {
-        const band = corticalRibbons[r];
-        const pulse = 0.5 + 0.5 * Math.sin(t * 2.1 + r * 0.7);
+      ctx.lineWidth = 0.7;
+      for (let f = 0; f < fiberCurves.length; f++) {
+        const band = fiberCurves[f];
         ctx.beginPath();
         for (let i = 0; i < band.length; i++) {
           const [bx, by, bz] = band[i];
-          const breathe = 1 + 0.025 * Math.sin(t * 2.4 + by * 5 + r) + energy * 0.025;
-          const p = project(bx * breathe, by * breathe, bz * breathe, sinY, cosY, sinX, cosX, baseRadius, cx, cy);
+          const p = project(bx, by, bz, sinY, cosY, sinX, cosX, baseRadius, cx, cy);
           if (i === 0) ctx.moveTo(p.sx, p.sy);
           else ctx.lineTo(p.sx, p.sy);
         }
-        ctx.lineWidth = isOrb ? 1.15 : 1.0;
-        ctx.strokeStyle =
-          r % 3 === 0
-            ? `rgba(199, 223, 78, ${0.09 + pulse * 0.14 + energy * 0.09})`
-            : r % 3 === 1
-              ? `rgba(123, 181, 194, ${0.14 + pulse * 0.18})`
-              : `rgba(233, 238, 234, ${0.09 + pulse * 0.12})`;
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.045)";
         ctx.stroke();
       }
       ctx.restore();
 
-      // 2. Draw dual-hemisphere particle cloud (Sphere.tsx flowing ridge wave)
-      ctx.save();
-      ctx.globalCompositeOperation = "lighter";
-      const colors = ["#9EE6D5", "#E9EEEA", "#C7DF4E", "#FF9A62", "#7BB5C2"];
-      for (let i = 0; i < shellPts.length; i++) {
-        const pt = shellPts[i];
-        const wave = Math.sin(pt.y * 8.5 + pt.z * 3.8 + t * 1.9 + pt.phase * 0.15);
-        const ridge = Math.pow((1 + Math.sin(pt.y * 14 + pt.x * 7 + t * 1.4)) * 0.5, 4);
-        const scale = 1 + 0.048 * wave + energy * 0.032 * Math.sin(t * 6 - pt.z * 4);
-        const p = project(pt.x * scale, pt.y * scale, pt.z * scale, sinY, cosY, sinX, cosX, baseRadius, cx, cy);
-        const alpha = Math.min(0.88, Math.max(0.08, (0.28 + 0.34 * (p.sz + 0.8)) * (0.45 + ridge * 1.1)));
-        const dot = (isOrb ? 1.05 : 1.18) + ridge * 1.1 + Math.max(0, p.sz) * 0.42;
-        const cIdx =
-          ridge > 0.72
-            ? 2
-            : pt.hemi > 0 && wave > 0.55
-              ? 3
-              : wave < -0.55
-                ? 4
-                : pt.x + pt.y > 0.45
-                  ? 1
-                  : 0;
-        ctx.fillStyle = colors[cIdx];
-        ctx.globalAlpha = isOrb ? alpha * 0.92 : alpha * 0.52;
-        ctx.fillRect(p.sx, p.sy, dot, dot);
+      // 2. Monochrome bilateral 3D stipple point cloud + brainstem
+      const breath = reduced ? 1 : 1 + 0.008 * Math.sin(simTime * 1.4);
+      const isLitMode = activeRef.current || highlightRef.current.size > 0;
+      for (let i = 0; i < cloudPts.length; i++) {
+        const pt = cloudPts[i];
+        const p = project(
+          pt.x * breath,
+          pt.y * breath,
+          pt.z * breath,
+          sinY,
+          cosY,
+          sinX,
+          cosX,
+          baseRadius,
+          cx,
+          cy,
+        );
+        // Depth-attenuated luminance + crisp Fresnel-like cortical rim glow
+        const depthFade = Math.max(0.1, Math.min(1, (p.sz + 1.12) * 0.55));
+        const rimBoost = 1 + Math.max(0, 1 - Math.abs(p.sz) * 1.45) * 0.42;
+        const shimmer = reduced ? 1 : 0.9 + 0.1 * Math.sin(simTime * 1.8 + pt.phase);
+        const alpha = Math.min(
+          0.98,
+          pt.brightness * depthFade * rimBoost * shimmer * (isOrb ? 0.96 : isLitMode ? 0.52 : 0.88),
+        );
+        const lum = Math.round(190 + depthFade * 65);
+        ctx.fillStyle = `rgba(${lum},${lum},${lum},${alpha.toFixed(3)})`;
+        const s = pt.size * (0.76 + depthFade * 0.44);
+        ctx.fillRect(p.sx, p.sy, s, s);
       }
 
-      // 3. Draw three inclined orbital electron tracks around the brain
-      for (let o = 0; o < 3; o++) {
-        ctx.save();
-        ctx.translate(cx, cy);
-        ctx.rotate([-0.46, 0.72, 1.38][o] + cam.pointerX * 0.14);
-        const rx = baseRadius * (isOrb ? 1.16 : 1.24);
-        const ry = baseRadius * (0.34 + o * 0.12);
-        ctx.lineWidth = 0.9;
-        ctx.strokeStyle = o === 1 ? "rgba(255, 154, 98, 0.2)" : "rgba(199, 223, 78, 0.18)";
-        ctx.globalAlpha = isOrb ? 0.55 : 0.35;
-        ctx.beginPath();
-        ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
-        ctx.stroke();
-
-        const angle = t * (0.75 + o * 0.22) + o * 2.1;
-        for (let trail = 0; trail < 12; trail++) {
-          const theta = angle - trail * 0.032;
-          ctx.globalAlpha = trail === 0 ? 0.95 : (1 - trail / 12) * 0.42;
-          ctx.fillStyle = o === 1 ? "#FF9A62" : "#C7DF4E";
-          ctx.beginPath();
-          ctx.arc(rx * Math.cos(theta), ry * Math.sin(theta), trail === 0 ? 3.2 : 1.4, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.restore();
-      }
-      ctx.restore();
-
-      // 4. Studio Mode: Real interactive vault neurons + live synaptic links + travelling electrons!
+      // 3. Interactive vault items, luminous curved arcs, and clean pill labels
       if (!isOrb && placedNodes.length > 0) {
         const proj = placedNodes.map((pn) => {
-          const drift = Math.sin(t * 1.4 + pn.phase) * 0.015;
-          const p = project(
-            pn.x + drift,
-            pn.y + Math.cos(t * 1.2 + pn.phase) * 0.015,
-            pn.z,
-            sinY,
-            cosY,
-            sinX,
-            cosX,
-            baseRadius,
-            cx,
-            cy,
-          );
-          const r = Math.min(11, 4.8 + Math.sqrt(pn.node.degree + 1) * 1.35) * p.persp;
-          return { node: pn.node, sx: p.sx, sy: p.sy, sz: p.sz, r };
+          const p = project(pn.x, pn.y, pn.z, sinY, cosY, sinX, cosX, baseRadius, cx, cy);
+          return { ...pn, ...p };
         });
 
-        const focusId = selectedRef.current;
-        const focusNeighbors = focusId ? adjacency.get(focusId) ?? new Set<string>() : null;
+        const activeId = hoveredRef.current?.id ?? selectedRef.current;
+        const focusNeighbors = activeId ? adjacency.get(activeId) ?? new Set<string>() : null;
         const hiSet = highlightRef.current;
-        const hasSearchHi = hiSet.size > 0;
 
-        // Draw synaptic filaments
+        // Draw curved Bézier synapse arcs
         ctx.save();
         for (const l of resolvedLinks) {
           const pa = proj[l.a];
           const pb = proj[l.b];
-          const involvesFocus =
-            (focusId && (pa.node.id === focusId || pb.node.id === focusId)) ||
-            (hasSearchHi && (hiSet.has(pa.node.id) || hiSet.has(pb.node.id)));
-          const dimmed = (focusId || hasSearchHi) && !involvesFocus;
+          const touchesFocus =
+            activeId !== null && (pa.node.id === activeId || pb.node.id === activeId);
+          const touchesHi =
+            hiSet.size > 0 && (hiSet.has(pa.node.id) || hiSet.has(pb.node.id));
 
+          // Quadratic arc bowed gracefully outward from the brain center
+          const mx = (pa.sx + pb.sx) * 0.5;
+          const my = (pa.sy + pb.sy) * 0.5;
+          const dx = mx - cx;
+          const dy = my - cy;
+          const dist = Math.hypot(dx, dy) || 1;
+          const lift = touchesFocus ? 42 : 24;
+          const ctrlX = mx + (dx / dist) * lift;
+          const ctrlY = my + (dy / dist) * lift - (touchesFocus ? 18 : 6);
+
+          const isDirect = l.kind === "wikilink" || l.kind === "markdown" || l.kind === "entity";
           ctx.beginPath();
-          const mx = (pa.sx + pb.sx) * 0.5 + (cy - (pa.sy + pb.sy) * 0.5) * 0.08;
-          const my = (pa.sy + pb.sy) * 0.5 + ((pa.sx + pb.sx) * 0.5 - cx) * 0.06;
           ctx.moveTo(pa.sx, pa.sy);
-          ctx.quadraticCurveTo(mx, my, pb.sx, pb.sy);
+          ctx.quadraticCurveTo(ctrlX, ctrlY, pb.sx, pb.sy);
 
-          if (l.kind === "causal" || l.kind === "wikilink") {
-            ctx.strokeStyle = involvesFocus ? "rgba(199, 223, 78, 0.85)" : "rgba(199, 223, 78, 0.26)";
-          } else if (l.kind === "entity") {
-            ctx.strokeStyle = involvesFocus ? "rgba(123, 181, 194, 0.85)" : "rgba(123, 181, 194, 0.22)";
-          } else if (l.kind === "temporal") {
-            ctx.strokeStyle = involvesFocus ? "rgba(255, 154, 98, 0.78)" : "rgba(255, 154, 98, 0.16)";
+          if (touchesFocus || touchesHi) {
+            ctx.setLineDash(isDirect ? [] : [4, 4]);
+            ctx.lineWidth = touchesFocus ? 1.45 : 1.1;
+            ctx.strokeStyle = isDirect
+              ? "rgba(255, 255, 255, 0.88)"
+              : "rgba(225, 225, 225, 0.56)";
+            ctx.stroke();
           } else {
-            ctx.strokeStyle = involvesFocus ? "rgba(233, 238, 234, 0.72)" : "rgba(233, 238, 234, 0.15)";
+            ctx.setLineDash([]);
+            ctx.lineWidth = 0.65;
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+            ctx.stroke();
           }
-          ctx.globalAlpha = dimmed ? 0.12 : 1;
-          ctx.lineWidth = involvesFocus ? 1.8 : 0.95;
-          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        ctx.restore();
+
+        // Sort back-to-front for crisp depth ordering
+        const ordered = [...proj].sort((a, b) => a.sz - b.sz);
+        const hitList: ProjectedNeuron[] = [];
+
+        for (const item of ordered) {
+          const isSelected = selectedRef.current === item.node.id;
+          const isHovered = hoveredRef.current?.id === item.node.id;
+          const isHi = hiSet.has(item.node.id);
+          const isNeighbor = focusNeighbors?.has(item.node.id) ?? false;
+          const dimmed =
+            (hiSet.size > 0 && !isHi && !isSelected) ||
+            (focusNeighbors !== null && !isSelected && !isHovered && !isNeighbor);
+
+          const grp = nodeGlyphGroup(item.node.kind);
+          const r =
+            (isSelected || isHovered ? 5.2 : isNeighbor || isHi ? 4.1 : 3.2) *
+            Math.max(0.75, Math.min(1.25, item.persp * 0.92));
+
+          // Concentric glow halo on selected/hovered/lit node (matches Studio visit in screenshot)
+          if (isSelected || isHovered || isHi) {
+            ctx.save();
+            const g = ctx.createRadialGradient(item.sx, item.sy, 1, item.sx, item.sy, r * 4.4);
+            g.addColorStop(0, "rgba(255, 255, 255, 0.42)");
+            g.addColorStop(0.5, "rgba(255, 255, 255, 0.14)");
+            g.addColorStop(1, "rgba(255, 255, 255, 0)");
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(item.sx, item.sy, r * 4.4, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+            ctx.lineWidth = 1.25;
+            ctx.beginPath();
+            ctx.arc(item.sx, item.sy, r + 4.5, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          // Draw category glyph: ● Note, ○ Context, ◆ Work
+          ctx.save();
+          const alpha = dimmed ? 0.28 : isSelected || isHovered || isNeighbor || isHi ? 1 : 0.76;
+          if (grp === "note") {
+            ctx.fillStyle = `rgba(247, 247, 247, ${alpha})`;
+            ctx.beginPath();
+            ctx.arc(item.sx, item.sy, r, 0, Math.PI * 2);
+            ctx.fill();
+          } else if (grp === "context") {
+            ctx.fillStyle = "#000000";
+            ctx.strokeStyle = `rgba(247, 247, 247, ${alpha})`;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(item.sx, item.sy, r + 0.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          } else {
+            ctx.fillStyle = `rgba(247, 247, 247, ${alpha})`;
+            ctx.beginPath();
+            ctx.moveTo(item.sx, item.sy - r * 1.25);
+            ctx.lineTo(item.sx + r * 1.25, item.sy);
+            ctx.lineTo(item.sx, item.sy + r * 1.25);
+            ctx.lineTo(item.sx - r * 1.25, item.sy);
+            ctx.closePath();
+            ctx.fill();
+          }
+          ctx.restore();
+
+          hitList.push({ node: item.node, sx: item.sx, sy: item.sy, sz: item.sz, r: r + 10 });
         }
 
-        // Draw travelling synaptic electrons
-        ctx.globalCompositeOperation = "lighter";
-        for (const el of electrons) {
-          if (el.linkIdx < 0 || el.linkIdx >= resolvedLinks.length) continue;
-          const l = resolvedLinks[el.linkIdx];
-          const pa = proj[l.a];
-          const pb = proj[l.b];
-          if (!reduced) {
-            el.t = (el.t + el.speed * (1 + energy * 1.4)) % 1;
+        // Draw crisp rounded pill labels (selected inverted white pill, connected/hub dark pills)
+        const labelCandidates = ordered.filter((item) => {
+          const isSelected = selectedRef.current === item.node.id;
+          const isHovered = hoveredRef.current?.id === item.node.id;
+          const isHi = hiSet.has(item.node.id);
+          const isNeighbor = focusNeighbors?.has(item.node.id) ?? false;
+          if (isSelected || isHovered || isHi || isNeighbor) return true;
+          // When nothing is focused, label top connected hubs cleanly
+          if (!activeId && hiSet.size === 0) {
+            return item.node.degree >= 1;
           }
-          const u = el.t;
-          const mx = (pa.sx + pb.sx) * 0.5 + (cy - (pa.sy + pb.sy) * 0.5) * 0.08;
-          const my = (pa.sy + pb.sy) * 0.5 + ((pa.sx + pb.sx) * 0.5 - cx) * 0.06;
-          const ex = (1 - u) * (1 - u) * pa.sx + 2 * (1 - u) * u * mx + u * u * pb.sx;
-          const ey = (1 - u) * (1 - u) * pa.sy + 2 * (1 - u) * u * my + u * u * pb.sy;
-          ctx.fillStyle = el.color;
-          ctx.globalAlpha = 0.92;
+          return false;
+        });
+
+        // Priority: selected -> hovered -> search lit -> connected neighbors -> highest degree
+        labelCandidates.sort((a, b) => {
+          const score = (x: typeof a) =>
+            (selectedRef.current === x.node.id ? 1000 : 0) +
+            (hoveredRef.current?.id === x.node.id ? 500 : 0) +
+            (hiSet.has(x.node.id) ? 200 : 0) +
+            (focusNeighbors?.has(x.node.id) ? 100 : 0) +
+            x.node.degree * 5 +
+            x.sz * 10;
+          return score(b) - score(a);
+        });
+
+        const placedBoxes: { x: number; y: number; w: number; h: number }[] = [];
+        const maxLabels = activeId ? 9 : 7;
+        ctx.save();
+        ctx.font = '500 12px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif';
+
+        for (const item of labelCandidates) {
+          if (placedBoxes.length >= maxLabels) break;
+          const isSelected = selectedRef.current === item.node.id;
+          const text =
+            item.node.label.length > 28
+              ? `${item.node.label.slice(0, 27)}…`
+              : item.node.label;
+          const padX = 10;
+          const pillH = 24;
+          const textW = ctx.measureText(text).width;
+          const pillW = textW + padX * 2;
+
+          // Place pill neatly to the outer side of the hemisphere so it doesn't crowd the fissure
+          const placeRight = item.sx >= cx;
+          let bx = placeRight ? item.sx + 16 : item.sx - 16 - pillW;
+          let by = item.sy - pillH / 2;
+
+          // Keep cleanly within canvas frame (avoiding top/bottom HUD controls)
+          bx = Math.max(16, Math.min(width - pillW - 16, bx));
+          by = Math.max(54, Math.min(height - pillH - 64, by));
+
+          // Simple vertical nudge if overlapping another placed pill
+          let collides = false;
+          for (let attempt = 0; attempt < 4; attempt++) {
+            const hit = placedBoxes.find(
+              (b) =>
+                bx < b.x + b.w + 6 &&
+                bx + pillW + 6 > b.x &&
+                by < b.y + b.h + 5 &&
+                by + pillH + 5 > b.y,
+            );
+            if (!hit) {
+              collides = false;
+              break;
+            }
+            collides = true;
+            by += attempt % 2 === 0 ? pillH + 7 : -(pillH + 7) * 2;
+            by = Math.max(54, Math.min(height - pillH - 64, by));
+          }
+          if (collides && !isSelected) continue;
+          placedBoxes.push({ x: bx, y: by, w: pillW, h: pillH });
+
+          // Subtle leader connector from pill to node dot
           ctx.beginPath();
-          ctx.arc(ex, ey, 2.3, 0, Math.PI * 2);
-          ctx.fill();
+          const anchorX = placeRight ? bx : bx + pillW;
+          ctx.moveTo(item.sx, item.sy);
+          ctx.lineTo(anchorX, by + pillH / 2);
+          ctx.strokeStyle = isSelected ? "rgba(255,255,255,0.65)" : "rgba(255,255,255,0.25)";
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+
+          // Pill background + border + text
+          drawRoundedRect(ctx, bx, by, pillW, pillH, 7);
+          if (isSelected) {
+            ctx.fillStyle = "#f7f7f7";
+            ctx.fill();
+            ctx.fillStyle = "#000000";
+          } else {
+            ctx.fillStyle = "rgba(16, 16, 16, 0.92)";
+            ctx.fill();
+            ctx.strokeStyle = "#292929";
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.fillStyle = "#f7f7f7";
+          }
+          ctx.textBaseline = "middle";
+          ctx.fillText(text, bx + padX, by + pillH / 2 + 0.5);
         }
         ctx.restore();
 
-        // Sort back-to-front by z-depth for realistic 3D overlap
-        const sorted = proj.slice().sort((a, b) => a.sz - b.sz);
-        projectedRef.current = sorted;
-
-        // 4a. Draw neuron spheres back-to-front
-        for (const item of sorted) {
-          const isSelected = item.node.id === focusId;
-          const isHi = hiSet.has(item.node.id);
-          const isNeighbor = focusNeighbors?.has(item.node.id) ?? false;
-          const dimmed = (focusId && !isSelected && !isNeighbor) || (hasSearchHi && !isHi);
-          const color = KIND_COLOR[item.node.kind] ?? "#E9EEEA";
-
-          ctx.save();
-          ctx.globalAlpha = dimmed ? 0.22 : Math.min(1, 0.58 + (item.sz + 1) * 0.28);
-
-          // Glow halo for focused / highlighted / high-degree neurons
-          if (isSelected || isHi || item.node.degree >= 3) {
-            const glowR = item.r + (isSelected || isHi ? 11 : 5);
-            const grad = ctx.createRadialGradient(item.sx, item.sy, item.r * 0.3, item.sx, item.sy, glowR);
-            grad.addColorStop(0, isHi || isSelected ? "rgba(199, 223, 78, 0.55)" : `${color}44`);
-            grad.addColorStop(1, "rgba(0,0,0,0)");
-            ctx.fillStyle = grad;
-            ctx.beginPath();
-            ctx.arc(item.sx, item.sy, glowR, 0, Math.PI * 2);
-            ctx.fill();
-          }
-
-          ctx.beginPath();
-          ctx.arc(item.sx, item.sy, item.r, 0, Math.PI * 2);
-          ctx.fillStyle = color;
-          ctx.fill();
-          ctx.lineWidth = isSelected || isHi ? 2 : 1;
-          ctx.strokeStyle = isSelected || isHi ? "#C7DF4E" : "#0b1216";
-          ctx.stroke();
-          ctx.restore();
-        }
-
-        // 4b. Priority-ordered non-overlapping floating labels (AABB collision rejection)
-        const hoveredId = hoveredRef.current?.id ?? null;
-        const labelCandidates = sorted
-          .filter((item) => {
-            const isSelected = item.node.id === focusId;
-            const isHovered = item.node.id === hoveredId;
-            const isHi = hiSet.has(item.node.id);
-            const isNeighbor = focusNeighbors?.has(item.node.id) ?? false;
-            return isSelected || isHovered || isHi || isNeighbor || (item.sz > 0.04 && item.node.degree >= 1);
-          })
-          .sort((a, b) => {
-            const score = (it: typeof a) =>
-              (it.node.id === focusId ? 1000 : 0) +
-              (it.node.id === hoveredId ? 900 : 0) +
-              (hiSet.has(it.node.id) ? 500 : 0) +
-              (focusNeighbors?.has(it.node.id) ? 200 : 0) +
-              it.node.degree * 12 +
-              it.sz * 20;
-            return score(b) - score(a);
-          });
-
-        const placedBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
-        const maxLabels = hasSearchHi ? 10 : 8;
-        let drawnLabels = 0;
-
-        for (const item of labelCandidates) {
-          const isSelected = item.node.id === focusId;
-          const isHovered = item.node.id === hoveredId;
-          const isHi = hiSet.has(item.node.id);
-          const mustShow = isSelected || isHovered;
-          if (!mustShow && drawnLabels >= maxLabels) break;
-
-          const label =
-            item.node.label.length > 22
-              ? `${item.node.label.slice(0, 20).trimEnd()}…`
-              : item.node.label;
-          ctx.font = `${isSelected || isHovered || isHi ? "600 11.5px" : "500 10.5px"} Inter, system-ui, sans-serif`;
-          const tw = ctx.measureText(label).width;
-          const bx1 = item.sx - tw / 2 - 6;
-          const by1 = item.sy + item.r + 3;
-          const bx2 = item.sx + tw / 2 + 6;
-          const by2 = by1 + 16;
-
-          const collides = placedBoxes.some(
-            (b) => !(bx2 + 6 < b.x1 || bx1 - 6 > b.x2 || by2 + 4 < b.y1 || by1 - 4 > b.y2),
-          );
-          if (collides && !mustShow) continue;
-
-          placedBoxes.push({ x1: bx1, y1: by1, x2: bx2, y2: by2 });
-          drawnLabels += 1;
-
-          ctx.save();
-          ctx.globalAlpha = mustShow || isHi ? 1 : 0.92;
-          ctx.fillStyle = mustShow || isHi ? "rgba(11, 18, 22, 0.94)" : "rgba(11, 18, 22, 0.78)";
-          ctx.fillRect(bx1, by1, bx2 - bx1, by2 - by1);
-          if (mustShow || isHi) {
-            ctx.strokeStyle = "rgba(199, 223, 78, 0.35)";
-            ctx.lineWidth = 0.75;
-            ctx.strokeRect(bx1, by1, bx2 - bx1, by2 - by1);
-          }
-          ctx.fillStyle = mustShow || isHi ? "#C7DF4E" : "#edf2ef";
-          ctx.textAlign = "center";
-          ctx.fillText(label, item.sx, by1 + 12);
-          ctx.restore();
-        }
+        projectedRef.current = hitList;
+      } else {
+        projectedRef.current = [];
       }
     };
 
-    const onVisibility = () => {
-      cancelAnimationFrame(raf);
-      if (!document.hidden) draw(performance.now());
-    };
-
     resize();
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(resize) : null;
-    ro?.observe(canvas);
+    const ro = new ResizeObserver(resize);
+    ro.observe(canvas);
+    drawFrame(performance.now());
+
+    const onVisibility = () => {
+      if (!document.hidden && !reduced) {
+        cancelAnimationFrame(raf);
+        lastTs = 0;
+        raf = requestAnimationFrame(drawFrame);
+      }
+    };
     document.addEventListener("visibilitychange", onVisibility);
-    draw(0);
 
     return () => {
       cancelAnimationFrame(raf);
-      ro?.disconnect();
+      ro.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [variant, nodes, links, motionMode]);
 
   const hitTest = (clientX: number, clientY: number): NeuralNode | null => {
     const canvas = canvasRef.current;
-    if (!canvas || variant === "orb") return null;
+    if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
-    const mx = clientX - rect.left;
-    const my = clientY - rect.top;
-    const list = projectedRef.current;
-    for (let i = list.length - 1; i >= 0; i--) {
-      const p = list[i];
-      if (Math.hypot(mx - p.sx, my - p.sy) <= Math.max(14, p.r + 6)) {
-        return p.node;
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    let best: NeuralNode | null = null;
+    let bestDist = Infinity;
+    for (const p of projectedRef.current) {
+      const d = Math.hypot(p.sx - x, p.sy - y);
+      if (d <= p.r && d < bestDist) {
+        best = p.node;
+        bestDist = d;
       }
     }
-    return null;
+    return best;
   };
 
   return (
-    <div style={{ position: "relative", width: "100%", height: "100%" }}>
+    <div
+      style={{
+        position: "relative",
+        width: "100%",
+        height: "100%",
+        outline: draggingOver ? "2px dashed var(--ink)" : "none",
+        outlineOffset: -6,
+        borderRadius: 12,
+      }}
+      onDragOver={(e) => {
+        if (!onDropFiles) return;
+        e.preventDefault();
+        setDraggingOver(true);
+      }}
+      onDragLeave={() => setDraggingOver(false)}
+      onDrop={(e) => {
+        if (!onDropFiles) return;
+        e.preventDefault();
+        setDraggingOver(false);
+        if (e.dataTransfer.files?.length) {
+          onDropFiles(e.dataTransfer.files);
+        }
+      }}
+    >
       <canvas
         ref={canvasRef}
+        aria-label={
+          variant === "orb"
+            ? "Mercury 3D monochrome brain orb"
+            : "Mercury 3D monochrome point-cloud cortex"
+        }
         style={{
           width: "100%",
           height: "100%",
           display: "block",
-          cursor: variant === "orb" ? "pointer" : hovered ? "pointer" : "grab",
+          cursor:
+            variant === "studio"
+              ? hovered
+                ? "pointer"
+                : dragRef.current.down
+                  ? "grabbing"
+                  : "grab"
+              : "default",
         }}
         onPointerDown={(e) => {
-          if (variant === "orb") return;
-          dragRef.current = { down: true, lastX: e.clientX, lastY: e.clientY, moved: false };
+          if (variant !== "studio") return;
+          dragRef.current = {
+            down: true,
+            panning: e.shiftKey,
+            lastX: e.clientX,
+            lastY: e.clientY,
+            moved: false,
+          };
+          e.currentTarget.setPointerCapture(e.pointerId);
         }}
         onPointerMove={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
-          cameraRef.current.pointerX = ((e.clientX - rect.left) / Math.max(1, rect.width) - 0.5) * 2;
-          cameraRef.current.pointerY = ((e.clientY - rect.top) / Math.max(1, rect.height) - 0.5) * 2;
-          if (variant === "studio" && dragRef.current.down) {
+          cameraRef.current.pointerX =
+            ((e.clientX - rect.left) / Math.max(1, rect.width) - 0.5) * 2;
+          cameraRef.current.pointerY =
+            ((e.clientY - rect.top) / Math.max(1, rect.height) - 0.5) * 2;
+          if (dragRef.current.down) {
             const dx = e.clientX - dragRef.current.lastX;
             const dy = e.clientY - dragRef.current.lastY;
-            if (Math.abs(dx) > 2 || Math.abs(dy) > 2) dragRef.current.moved = true;
-            cameraRef.current.rotY += dx * 0.0075;
-            cameraRef.current.rotX = Math.max(-1.1, Math.min(1.1, cameraRef.current.rotX + dy * 0.006));
+            if (Math.abs(dx) + Math.abs(dy) > 2) dragRef.current.moved = true;
+            if (dragRef.current.panning || e.shiftKey) {
+              cameraRef.current.panX += dx;
+              cameraRef.current.panY += dy;
+            } else {
+              cameraRef.current.rotY += dx * 0.0065;
+              cameraRef.current.rotX = Math.max(
+                -1.15,
+                Math.min(1.15, cameraRef.current.rotX + dy * 0.0065),
+              );
+            }
             dragRef.current.lastX = e.clientX;
             dragRef.current.lastY = e.clientY;
             return;
           }
           if (variant === "studio") {
-            setHovered(hitTest(e.clientX, e.clientY));
+            const hit = hitTest(e.clientX, e.clientY);
+            if (hit?.id !== hovered?.id) setHovered(hit);
           }
         }}
         onPointerUp={(e) => {
-          if (variant === "orb") return;
+          if (variant !== "studio") return;
           const wasMoved = dragRef.current.moved;
           dragRef.current.down = false;
+          try {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
           if (!wasMoved) {
             const hit = hitTest(e.clientX, e.clientY);
-            if (hit) onSelectNode?.(hit);
+            if (hit && onSelectNode) onSelectNode(hit);
           }
         }}
         onPointerLeave={() => {
@@ -635,44 +869,30 @@ export function NeuralBrainCanvas({
         }}
         onWheel={(e) => {
           if (variant !== "studio") return;
-          cameraRef.current.zoom = Math.max(
-            0.65,
-            Math.min(1.9, cameraRef.current.zoom + (e.deltaY < 0 ? 0.08 : -0.08)),
+          e.preventDefault();
+          const next = Math.max(
+            0.55,
+            Math.min(2.2, cameraRef.current.zoom - e.deltaY * 0.001),
           );
+          cameraRef.current.zoom = next;
+          onZoomChange?.(next);
         }}
       />
-
-      {variant === "studio" && hovered ? (
+      {draggingOver ? (
         <div
           style={{
             position: "absolute",
-            top: 14,
-            left: 16,
-            zIndex: 6,
-            maxWidth: 300,
-            padding: "9px 12px",
-            borderRadius: 11,
-            background: "rgba(11, 18, 22, 0.92)",
-            border: "1px solid rgba(199, 223, 78, 0.38)",
-            boxShadow: "0 12px 32px rgba(0, 0, 0, 0.45)",
+            inset: 16,
+            display: "grid",
+            placeItems: "center",
+            background: "rgba(0, 0, 0, 0.72)",
+            borderRadius: 10,
+            color: "var(--ink)",
+            fontWeight: 500,
             pointerEvents: "none",
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 3 }}>
-            <span
-              style={{
-                width: 7,
-                height: 7,
-                borderRadius: 99,
-                background: KIND_COLOR[hovered.kind] ?? "#E9EEEA",
-              }}
-            />
-            <strong style={{ fontSize: 12.5, color: "#ffffff" }}>{hovered.label}</strong>
-          </div>
-          <div style={{ fontSize: 11, color: "#C7DF4E", fontFamily: "var(--font-mono)", marginBottom: 4 }}>
-            {hovered.factType ?? hovered.kind} · {hovered.degree} synapse{hovered.degree === 1 ? "" : "s"}
-          </div>
-          <div style={{ fontSize: 11.5, color: "#b6c7cc", lineHeight: 1.4 }}>{hovered.subtitle}</div>
+          Drop files onto Mercury Brain to save them as notes
         </div>
       ) : null}
     </div>

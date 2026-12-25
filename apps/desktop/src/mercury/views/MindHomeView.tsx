@@ -12,7 +12,9 @@ import {
   Send,
   Shield,
   Sparkles,
+  Square,
   Trash2,
+  Volume2,
   Wrench,
 } from "lucide-react";
 import { type ChangeEvent, useEffect, useRef, useState } from "react";
@@ -26,6 +28,15 @@ import {
 import { SourceChip } from "../components/SourceChip";
 import { useKept } from "../kept";
 import type { Place } from "../places";
+import {
+  isSpeechSupported,
+  listVoices,
+  savedVoiceUri,
+  saveVoiceUri,
+  speakText,
+  stopSpeaking,
+  type VoiceChoice,
+} from "../speech";
 
 interface MindHomeViewProps {
   overview: VaultOverview;
@@ -117,9 +128,27 @@ export function MindHomeView({
   const [linkUrl, setLinkUrl] = useState("");
   const [linkNote, setLinkNote] = useState("");
   const [capturing, setCapturing] = useState(false);
+  const [voices, setVoices] = useState<VoiceChoice[]>(() => listVoices());
+  const [voiceUri, setVoiceUri] = useState<string>(() => savedVoiceUri());
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const question = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!isSpeechSupported()) return;
+    const syncVoices = () => setVoices(listVoices());
+    syncVoices();
+    const synth = window.speechSynthesis;
+    if ("addEventListener" in synth) {
+      synth.addEventListener("voiceschanged", syncVoices);
+      return () => {
+        synth.removeEventListener("voiceschanged", syncVoices);
+        stopSpeaking();
+      };
+    }
+    return () => stopSpeaking();
+  }, []);
 
   useEffect(() => {
     void client
@@ -281,7 +310,27 @@ export function MindHomeView({
             <h2 className="panel-title">Ask your Mind</h2>
             <span className="chip pousse">Hybrid RRF</span>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            {isSpeechSupported() && voices.length > 0 ? (
+              <select
+                className="voice-select"
+                aria-label="Spoken answer voice"
+                value={voiceUri}
+                onChange={(ev) => {
+                  const next = ev.target.value;
+                  setVoiceUri(next);
+                  saveVoiceUri(next);
+                }}
+                data-testid="lb-voice-select"
+              >
+                <option value="">System voice</option>
+                {voices.slice(0, 24).map((v) => (
+                  <option key={v.uri} value={v.uri}>
+                    {v.name} ({v.lang})
+                  </option>
+                ))}
+              </select>
+            ) : null}
             {enterprise?.connected ? (
               <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12, cursor: "pointer", color: "var(--ink-secondary)" }}>
                 <input
@@ -296,6 +345,8 @@ export function MindHomeView({
               type="button"
               className="btn sm"
               onClick={() => {
+                stopSpeaking();
+                setSpeakingMsgId(null);
                 setActiveThreadId(null);
                 question.current?.focus();
               }}
@@ -550,6 +601,36 @@ export function MindHomeView({
                           [{c.index}] {c.title}
                         </SourceChip>
                       ))}
+                    </div>
+                  ) : null}
+
+                  {m.role !== "user" && isSpeechSupported() ? (
+                    <div className="bubble-voice-row">
+                      <button
+                        type="button"
+                        className={`btn sm ${speakingMsgId === m.id ? "pousse" : "ghost"}`}
+                        onClick={() => {
+                          if (speakingMsgId === m.id) {
+                            stopSpeaking();
+                            setSpeakingMsgId(null);
+                            return;
+                          }
+                          const ok = speakText(m.text, {
+                            voiceUri: voiceUri || undefined,
+                            onEnd: () => setSpeakingMsgId((cur) => (cur === m.id ? null : cur)),
+                            onError: (msg) => {
+                              setSpeakingMsgId((cur) => (cur === m.id ? null : cur));
+                              say(msg);
+                            },
+                          });
+                          if (ok) setSpeakingMsgId(m.id);
+                        }}
+                        aria-label={speakingMsgId === m.id ? "Stop speaking answer" : "Speak answer aloud"}
+                        data-testid="lb-speak-reply-btn"
+                      >
+                        {speakingMsgId === m.id ? <Square size={11} /> : <Volume2 size={12} />}
+                        {speakingMsgId === m.id ? "Stop" : "Speak"}
+                      </button>
                     </div>
                   ) : null}
                 </div>

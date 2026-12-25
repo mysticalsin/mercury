@@ -9,7 +9,10 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use workspace_core::{CreateMeetingInput, FormatError, MeetingEdit, NoteEdit, SmartFolder, TaskEdit, TidyMove, delete_smart_folder, load_smart_folders, save_smart_folder};
+use workspace_core::{
+    CreateMeetingInput, FormatError, MeetingEdit, NoteEdit, SmartFolder, TaskEdit, TidyMove, adapt_draft_locally,
+    analyze_writing_style, delete_smart_folder, load_smart_folders, parse_imported_transcript, save_smart_folder,
+};
 
 use crate::agent::hide_locked;
 use crate::reply::{Answer, Fault, Reply, file};
@@ -24,6 +27,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/search", get(search))
         .route("/api/search/model", get(model_status).post(model_download).delete(model_remove))
+        .route("/api/style/profile", get(style_profile).post(style_profile_selected))
+        .route("/api/style/adapt", post(style_adapt))
         .route("/api/notes", post(save_note))
         .route("/api/notes/{id}", get(note).delete(delete_note))
         .route("/api/notes/{id}/duplicate", post(duplicate_note))
@@ -46,6 +51,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/tasks/{id}", patch(change_task).delete(delete_task))
         .route("/api/tasks/{id}/duplicate", post(duplicate_task))
         .route("/api/meetings", get(meetings).post(create_meeting))
+        .route("/api/meetings/import-transcript", post(import_transcript_preview))
         .route("/api/meetings/{id}", patch(change_meeting).delete(delete_meeting))
         .route("/api/meetings/{id}/actions-to-tasks", post(actions_to_tasks))
         .route("/api/views", post(save_view))
@@ -420,4 +426,69 @@ async fn export_vault(State(app): App) -> Reply {
 
 async fn import_vault(State(app): App, body: axum::body::Bytes) -> Answer {
     app.work(move |v| Ok(Json(json!({ "ok": true, "report": v.import_zip(&body)? })))).await
+}
+
+// ---- Writing Style Profile (G-Style) & Transcript Import Preview (G-Listen) ----
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StyleSelection {
+    #[serde(default)]
+    note_ids: Vec<String>,
+}
+
+async fn style_profile(State(app): App) -> Answer {
+    app.work(|v| {
+        let notes = v.load_notes();
+        let profile = analyze_writing_style(&notes, None);
+        Ok(Json(json!({ "ok": true, "profile": profile })))
+    })
+    .await
+}
+
+async fn style_profile_selected(State(app): App, Json(sel): Json<StyleSelection>) -> Answer {
+    app.work(move |v| {
+        let notes = v.load_notes();
+        let ids = if sel.note_ids.is_empty() { None } else { Some(sel.note_ids.as_slice()) };
+        let profile = analyze_writing_style(&notes, ids);
+        Ok(Json(json!({ "ok": true, "profile": profile })))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StyleAdaptReq {
+    draft: String,
+    #[serde(default)]
+    note_ids: Vec<String>,
+}
+
+async fn style_adapt(State(app): App, Json(req): Json<StyleAdaptReq>) -> Answer {
+    if req.draft.trim().is_empty() {
+        return Err(Fault::new(StatusCode::UNPROCESSABLE_ENTITY, "Write or paste a draft to adapt."));
+    }
+    app.work(move |v| {
+        let notes = v.load_notes();
+        let ids = if req.note_ids.is_empty() { None } else { Some(req.note_ids.as_slice()) };
+        let profile = analyze_writing_style(&notes, ids);
+        let adapted = adapt_draft_locally(&req.draft, &profile);
+        Ok(Json(json!({ "ok": true, "profile": profile, "result": adapted })))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportTranscriptReq {
+    filename: String,
+    content: String,
+}
+
+async fn import_transcript_preview(Json(req): Json<ImportTranscriptReq>) -> Answer {
+    if req.content.len() > 5 * 1024 * 1024 {
+        return Err(Fault::new(StatusCode::PAYLOAD_TOO_LARGE, "Transcript files can be at most 5 MB."));
+    }
+    let preview = parse_imported_transcript(&req.filename, &req.content)?;
+    Ok(Json(json!({ "ok": true, "preview": preview })))
 }

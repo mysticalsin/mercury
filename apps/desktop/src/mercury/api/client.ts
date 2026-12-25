@@ -929,6 +929,39 @@ export const client = {
         body: JSON.stringify(prefs),
       },
     ),
+  // Writing Style Profile (G-Style)
+  styleProfile: (noteIds?: string[]) =>
+    noteIds && noteIds.length > 0
+      ? apiReq<{ ok: boolean; profile: WritingStyleProfile }>("/api/style/profile", {
+          method: "POST",
+          body: JSON.stringify({ noteIds }),
+        })
+      : apiReq<{ ok: boolean; profile: WritingStyleProfile }>("/api/style/profile"),
+  styleAdapt: (draft: string, noteIds?: string[]) =>
+    apiReq<{ ok: boolean; profile: WritingStyleProfile; result: AdaptedDraft }>("/api/style/adapt", {
+      method: "POST",
+      body: JSON.stringify({ draft, noteIds: noteIds ?? [] }),
+    }),
+  // Transcript Import Review (G-Listen)
+  importTranscriptPreview: (filename: string, content: string) =>
+    apiReq<{ ok: boolean; preview: ImportedTranscriptPreview }>("/api/meetings/import-transcript", {
+      method: "POST",
+      body: JSON.stringify({ filename, content }),
+    }),
+  // Temporary Scoped Note Sharing (G-Share)
+  shareGrants: () =>
+    apiReq<{ ok: boolean; grants: PublicShareGrant[]; maxNotes: number; maxMinutes: number }>(
+      "/api/share/grants",
+    ),
+  createShareGrant: (body: { clientName: string; noteIds: string[]; ttlMinutes: number }) =>
+    apiReq<CreateShareGrantResponse>("/api/share/grants", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  revokeShareGrant: (id: string) =>
+    apiReq<{ ok: boolean; grant: PublicShareGrant }>(`/api/share/grants/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
 };
 
 export interface OntologyLabelValue {
@@ -1183,4 +1216,68 @@ export interface TidyReport {
   moved: TidyMove[];
   skipped: TidySkip[];
   prunedDirs: string[];
+}
+
+export interface WritingStyleProfile {
+  sampleCount: number;
+  maxSamples: number;
+  sourceNoteIds: string[];
+  sourceNoteTitles: string[];
+  avgWordsPerSentence: number;
+  avgSentencesPerParagraph: number;
+  tone: string;
+  usesBullets: boolean;
+  usesHeadings: boolean;
+  usesContractions: boolean;
+  usesFirstPerson: boolean;
+  signatureWords: string[];
+  guidance: string[];
+}
+
+export interface AdaptedDraft {
+  original: string;
+  adapted: string;
+  changes: string[];
+  sampleCount: number;
+  tone: string;
+}
+
+export interface ImportedTranscriptPreview {
+  format: string;
+  suggestedTitle: string;
+  durationMinutes?: number | null;
+  normalizedTranscript: string;
+  summary: string;
+  attendees: string[];
+  decisions: string[];
+  actionItems: MeetingActionItem[];
+  risks: string[];
+  secretRedactions: number;
+}
+
+export interface ShareAuditEntry {
+  at: string;
+  noteIds: string[];
+}
+
+export interface PublicShareGrant {
+  id: string;
+  clientName: string;
+  noteIds: string[];
+  noteTitles: string[];
+  createdAt: string;
+  expiresAt: string;
+  remainingSeconds: number;
+  active: boolean;
+  revoked: boolean;
+  readCount: number;
+  lastReadAt?: string | null;
+  audit: ShareAuditEntry[];
+}
+
+export interface CreateShareGrantResponse {
+  ok: boolean;
+  grant: PublicShareGrant;
+  token: string;
+  readUrl: string;
 }
