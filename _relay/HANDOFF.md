@@ -10,7 +10,7 @@ Every ticket of `_relay/plans/brain-and-backend/README.md` that does not wait fo
 
 - Repository: GitHub `mysticalsin/mercury`, private. **Push only there, never to Azure** (`scripts/pre-push` refuses anything else).
 - `tony/join-all` = `9cdf3873`: all 22 repair packages, **completely checked**.
-- `tony/join-next` = newer: the repairs of three reviewers, passwords in one's own notes, the second round of the hosting guide, what rests after a restore, evidence. **Its interface tests for the changed pages passed; the complete check has not run yet.**
+- `tony/join-next` = newer: the repairs of three reviewers, passwords in one's own notes, the second round of the hosting guide, what rests after a restore, evidence. **Checked so far: the whole interface (`956 passed`), Clippy for the changed crates, and 141 Rust tests of what changed. The complete Rust run and the Mac shell are still to do.**
 - 55 of 65 tickets joined. S13 and R4 (proof) are nearly done. Eight wait for the owner: M8, M11, M12, S14, S15, R1, R2, R3.
 - `main` is merged by the owner only.
 
@@ -32,7 +32,6 @@ Every ticket of `_relay/plans/brain-and-backend/README.md` that does not wait fo
    - `cargo build --offline -p local-brain-server --bin local-brain` first (tests start it), then `cargo clippy --offline --workspace --all-targets -- -D warnings` and `cargo test --offline --workspace --no-fail-fast`
    - the same Clippy and test commands in `apps/desktop/src-tauri` (a workspace of its own)
    - in `apps/desktop`: `npx tsc --noEmit`, `npx vitest run`, `npx vite build`
-   New in it and never run in Rust: `server_restore_check`, `later_work`, `money::mail_send`, `admin`, `door notes::`.
 2. Green: `tony/join-all` and `tony/join-two` to that commit, push to `mysticalsin/mercury`.
 3. Look at every page once with `_relay/tools/look.mjs` (its new check finds a part that lies over the next one), also with the largest text on a phone.
 4. `in_step_random` for some hours in release mode; all Rust tests once with `TZ=Pacific/Kiritimati` and once with `TZ=Pacific/Pago_Pago`.

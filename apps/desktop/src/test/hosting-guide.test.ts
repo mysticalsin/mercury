@@ -66,7 +66,7 @@ it("quotes only names that are on a page of Mercury or are a heading of the guid
   const names = pages.flatMap(([file, text]) =>
     [...text.matchAll(/"([A-Z][^"\n]*[^"\n.:?])"/g)].map((found) => [file.split("/").at(-1), found[1]]));
   expect(names.length).toBeGreaterThan(8);
-  expect(names.filter(([, words]) => !said.includes(words!) && !headings.includes(words))).toEqual([]);
+  expect(names.filter(([, words]) => !said.includes(words!) && !headings.includes(words!))).toEqual([]);
 });
 
 it("sends the owner to Connected agents for the keys of AI tools", () => {
