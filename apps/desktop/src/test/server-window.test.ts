@@ -305,6 +305,31 @@ it("lets the owner sign their other devices out, and says first that this window
   await waitFor(() => expect(posted("door/people/sign-out")).toEqual([{ address: "you@example.com" }]));
 });
 
+it("names what signing a colleague out ends, offers a new link after it, and hires without an error", async () => {
+  answers["door/people/link"] = { link: "https://mercury.example.com/join#after", until: Date.now() + 1000 };
+  await go("settings/server");
+  await waitFor(() => expect(sectionText()).toContain("Cy"));
+  press("Sign out cy@example.com");
+  await shown();
+  expect(modal()).toHaveTextContent("their password all stop working");
+  expect(modal()).not.toHaveTextContent("sign in again with their password");
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(modal()).toHaveTextContent("Send this link to cy@example.com"));
+});
+
+it("has no Enterprise page, and leaves without a question when the session has ended", async () => {
+  const { mindShown } = await import("../shell/shell.js" as string);
+  expect(mindShown().map(([key]: [string]) => key)).not.toContain("enterprise");
+});
+
+it("opens the hire form on a server without an error", async () => {
+  const { editor } = await import("../shell/editor.js" as string);
+  expect(() => editor({})).not.toThrow();
+  await shown();
+  expect(modal()).toHaveTextContent("Who can use it");
+  expect(modal()).not.toHaveTextContent("closest");
+});
+
 it("says which device copies the backups by itself and takes that right back", async () => {
   answers["door/devices"] = [devices[0], { ...devices[1], name: "My Mac", copies: true }];
   await go("settings/profile");

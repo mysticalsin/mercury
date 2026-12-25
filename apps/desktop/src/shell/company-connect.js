@@ -56,6 +56,7 @@ function connect() {
       if(replaced)await companyForget(replaced)
       await list()
       draw()
+      window.dispatchEvent(new Event('mercury:companies'))
       toast('Connected to '+company.name)
       // Opened after the dialog is gone, so that what goes wrong then is seen.
       guard(openCompany)(company.id)
@@ -96,17 +97,21 @@ export function companySettings() {
     (problem?`<p role="alert" class="danger">${h(problem)}</p>`:''))
 }
 
-on('disconnect-company',id=>{
+on('disconnect-company',async id=>{
   const company=known?.find(c=>c.id===id)
   if(!company)return
+  // The folders kept in step end with the connection, so the question names them.
+  const kept=await api('company/'+encodeURIComponent(id)+'/step').then(step=>step.folders.map(f=>f.folder),()=>[])
   confirmAction('Disconnect '+company.name+'?',
     'This Mac is signed out, and its key and everything that window stored are removed. Your work stays on the company’s server. '+
-    'Backups already copied stay in their folder, and no more are copied.',
+    'Backups already copied stay in their folder, and no more are copied.'+
+    (kept.length?' No longer kept in step: '+kept.join(', ')+'.':''),
     'Disconnect',async()=>{
       const {told}=await api('company/'+encodeURIComponent(id)+'/disconnect',{})
       await companyForget(id)
       await list()
       draw()
+      window.dispatchEvent(new Event('mercury:companies'))
       toast(told?'Disconnected from '+company.name:
         'Removed from this Mac. '+company.name+' could not be told: sign this Mac out there, under Settings, Devices.',!told)
     },true)

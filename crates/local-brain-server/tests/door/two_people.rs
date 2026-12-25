@@ -202,3 +202,21 @@ async fn a_link_accepts_only_what_it_was_made_for() {
     assert_eq!(names(&session, "invitations"), ["Annex"], "{session}");
     assert!(!names(&session, "workspaces").contains(&"Annex".to_string()), "{session}");
 }
+
+#[tokio::test]
+async fn a_server_offers_nothing_of_a_mac() {
+    let case = Case::with(Start { real_rules: true, ..Start::default() }).await;
+    let (_, member, _) = case.two().await;
+    let shown = [
+        member.get("/api/alerts").await,
+        member.get("/api/overview").await["smart_folders"].clone(),
+        member.get("/api/smart-folders").await,
+        member.get("/api/notes/note_welcome").await,
+    ];
+    for seen in shown {
+        let seen = seen.to_string();
+        for word in ["Apple", "this Mac", "Connect Gmail", "Any editor"] {
+            assert!(!seen.contains(word), "{word}: {seen}");
+        }
+    }
+}

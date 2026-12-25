@@ -416,7 +416,15 @@ async fn delete_folder(State(app): App, Query(folder): Query<Folder>) -> Answer 
 }
 
 async fn smart_folders(State(app): App) -> Answer {
-    app.work(|v| Ok(Json(json!({ "smartFolders": load_smart_folders(v.root()) })))).await
+    app.work(|v| {
+        let mut folders = load_smart_folders(v.root());
+        // Nothing is synced from a computer of the server's own.
+        if guard::policy::on_server() {
+            folders.retain(|folder| folder.source_app.as_deref() != Some("mac-synced"));
+        }
+        Ok(Json(json!({ "smartFolders": folders })))
+    })
+    .await
 }
 
 async fn put_smart_folder(State(app): App, Json(folder): Json<SmartFolder>) -> Reply {

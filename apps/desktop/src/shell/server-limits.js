@@ -79,7 +79,7 @@ on('limits-change',()=>{
   // What the fields are filled from, so that a change made meanwhile is not undone.
   const {version}=report.limits
   dialog('Limits for this server',`<p class="dialog-hint">Leave a field at 0 for no limit.</p>
-    ${LIMITS.map(([key,label,hint])=>`<label class="field">${h(label)}<input name="${key}" type="number" min="0" step="1" value="${report.limits[key]}" required></label>${hint?`<p class="dialog-hint">${h(hint)}</p>`:''}`).join('')}
+    ${LIMITS.map(([key,label,hint])=>`<label class="field">${h(label)}<input name="${key}" type="number" min="0"${key==='personAtOnce'?' max="3"':''} step="1" value="${report.limits[key]}" required></label>${hint?`<p class="dialog-hint">${h(hint)}</p>`:''}`).join('')}
     <label class="field">Room for each person, in GB<input name="personRoom" type="number" min="0" step="any" value="${report.limits.personRoom?report.limits.personRoom/GB:''}"></label><p class="dialog-hint">Leave it empty for no limit.</p>
     ${footer('Save')}`,{submit:values=>save({version,personRoom:Math.round(Number(values.personRoom||0)*GB),
       ...Object.fromEntries(LIMITS.map(([key])=>[key,Number(values[key])]))},'Limits saved')})

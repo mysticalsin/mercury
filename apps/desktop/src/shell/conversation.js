@@ -1,4 +1,5 @@
 import {liveReply,replying} from './live.js'
+import {movedAway,movedNote} from './company-send.js'
 import {invoiceCard,invoiceReference,invoiceCanRetry} from './invoices.js'
 import {stopCard,ring,limitLines,usedUpNote} from './model-card.js'
 import {connectButton,modelOffer} from './model-offer.js'
@@ -329,6 +330,7 @@ function commands(thread) {
     ${voiceButton(thread.id)}`
 }
 export function composer(thread,kind='main'){
+  if(movedAway(s.ws.id))return movedNote()
   const d=draft(thread.id)
   const target=get(thread.target)
   const page=thread.type==='page'

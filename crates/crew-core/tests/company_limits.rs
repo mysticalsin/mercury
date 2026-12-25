@@ -430,3 +430,11 @@ fn a_picture_waits_quietly_while_work_under_way_holds_the_rest_of_the_month() {
     drop(held);
     assert_eq!(recorded, 0, "nothing was sent, and nothing says it was ({})", s.c.load(item.text("source")).int("describeTries"));
 }
+
+#[test]
+fn nobody_can_be_given_more_than_three_runs_at_once() {
+    let server = server();
+    let asked = company_limits::Change { person_at_once: Some(9), version: Some(0), ..Default::default() };
+    let refused = server.c.store.write(|db| company_limits::change(db, &server.c.store.config, OWNER, asked));
+    assert_eq!(status(refused), 422);
+}

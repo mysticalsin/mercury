@@ -24,11 +24,11 @@ export function followLook(){
   apply()
 }
 
-/** A name for this device in the list of devices, such as "Safari on iPhone". */
+/** A name for this device in the list of devices, such as "Safari on an iPhone". */
 export function deviceName(agent=navigator.userAgent){
   const browser=[['Edg','Edge'],['OPR','Opera'],['Firefox|FxiOS','Firefox'],['Chrome|CriOS','Chrome'],['Safari','Safari']]
     .find(([mark])=>new RegExp(mark).test(agent))?.[1]||'A browser'
-  const system=[['iPhone','iPhone'],['iPad','iPad'],['Android','Android'],['Mac OS X','Mac'],['Windows','Windows'],['Linux','Linux']]
+  const system=[['iPhone','an iPhone'],['iPad','an iPad'],['Android','Android'],['Mac OS X','a Mac'],['Windows','Windows'],['Linux','Linux']]
     .find(([mark])=>agent.includes(mark))?.[1]
   return system?browser+' on '+system:browser
 }

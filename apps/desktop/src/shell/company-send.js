@@ -151,8 +151,26 @@ afterDraw(guard(async()=>{
   if(!now&&!(first&&s.ws&&can('companies')))return
   first=false
   await load()
-  if(now)draw()
+  if(now||moved.length)draw()
 }))
+// Drawn again only when something changed: another draw would replace a button that is being pressed.
+const known=()=>JSON.stringify([sent,moved])
+window.addEventListener('mercury:companies',guard(async()=>{
+  const before=known()
+  await load()
+  if(known()!==before)draw()
+}))
+
+/** Where a workspace of this Mac was moved to, if it was. */
+export const movedAway=wid=>moved.find(m=>m.workspace===wid)
+/** Said above a moved workspace, and where its message box would be. */
+export function movedNote() {
+  const away=s.ws&&movedAway(s.ws.id)
+  if(!away)return ''
+  const company=names.find(c=>c.name===away.name_of_company)
+  return `<div class="chat-notice" role="status">Moved to ${h(away.name_of_company)}, read only here. ${
+    company?button('Open it there','open-company',company.id,'link'):''}</div>`
+}
 
 const KIND={note:'Note',meeting:'Meeting',brain:'Brain item',file:'File'}
 function sentRow(item) {

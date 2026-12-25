@@ -22,6 +22,8 @@
     /* What a mouse finds by resting on it is shown outright. */
     & #app :is(.needs-menu,.thinking .ib,.block-handle,.pfolder-row .ib,.accounts .ib) {opacity:1}
 
+    & #app .page-bar .page-name {min-width:100%}
+
     /* One column. The header holds what the status bar and the command key hold elsewhere. */
     & #app .top {height:52px;justify-content:flex-start;gap:2px;padding:0 4px}
     & #app .top .narrow-list {display:inline-flex}

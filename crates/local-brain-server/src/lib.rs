@@ -339,7 +339,12 @@ async fn api_health(State(st): State<AppState>) -> Json<Value> {
 }
 
 fn overview(vault: &WorkspaceVault) -> workspace_core::VaultOverview {
-    vault.overview(load_enterprise_status(vault.root()).connected)
+    let mut overview = vault.overview(load_enterprise_status(vault.root()).connected);
+    // Nothing is synced from a computer of the server's own.
+    if guard::policy::on_server() {
+        overview.smart_folders.retain(|folder| folder.source_app.as_deref() != Some("mac-synced"));
+    }
+    overview
 }
 
 async fn api_overview(State(st): State<AppState>) -> Answer {
