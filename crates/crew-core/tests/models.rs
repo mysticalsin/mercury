@@ -51,7 +51,7 @@ fn a_reply_streams_and_is_saved_with_its_reported_usage() {
         steps(&job)[2..],
         [
             ("0 matching approved sources", "Brain"),
-            ("Prepared conversation and authorized context", "Local model"),
+            ("Writing a reply", "Local model"),
             ("Received a reply", "Local model"),
             ("Completed", "")
         ]

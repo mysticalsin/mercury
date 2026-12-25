@@ -252,8 +252,10 @@ pub fn material(ctx: &Ctx, job: &mut Entry, files: &[Entry]) -> Result<Vec<Strin
         docs = readable.map(|f| format!("{}\n{}", f.text("name"), f.text("text"))).collect();
         step(job, &format!("Read {} of {} attachments as text", docs.len(), files.len()), "Attachments");
         // A picture without text can still be seen. `prepare` checks that something will look.
-        let unread = files.iter().any(|f| !f.has("text") && f.text("type") != "Images");
-        valid(!unread, "An attachment has no readable text. Add a description first.")?;
+        if let Some(file) = files.iter().find(|f| !f.has("text") && f.text("type") != "Images") {
+            let why = format!("{} has no readable text. Send your message again without it.", file.text("name"));
+            valid(false, &why)?;
+        }
     }
     if job.has("handoff") {
         docs.push(ctx.get(job.text("handoff"), "job")?.text("result").into());

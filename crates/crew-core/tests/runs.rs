@@ -195,7 +195,7 @@ fn summaries_and_next_steps_quote_the_attached_file() {
     );
     let empty = c.file("Scan", "");
     let failed = c.advance(&c.send_with("/summary", json!({"attachments": [empty.id]})));
-    assert_eq!(failed.text("result"), "An attachment has no readable text. Add a description first.");
+    assert_eq!(failed.text("result"), "Scan has no readable text. Send your message again without it.");
 }
 
 #[test]

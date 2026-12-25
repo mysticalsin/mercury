@@ -108,7 +108,14 @@ async fn request(
     if let Some((name, value)) = &access.sign_in {
         call = call.header(name, value);
     }
-    let mut reply = call.header("Accept", "application/json").send().await.map_err(|_| unreadable())?;
+    let mut reply = call.header("Accept", "application/json").send().await.map_err(|why| {
+        let said = if why.is_timeout() {
+            "The outside agent did not answer in 15 seconds. Try again."
+        } else {
+            "Could not reach the outside agent. Check that it is running, then try again."
+        };
+        Error::new(422, said)
+    })?;
     let status = reply.status().as_u16();
     valid(status == 200, &format!("Outside agent returned HTTP {status}."))?;
     let mut data = vec![];

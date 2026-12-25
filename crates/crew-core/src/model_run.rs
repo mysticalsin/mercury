@@ -183,7 +183,7 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
         let passages = if removed == 1 { "passage" } else { "passages" };
         step(job, &format!("Kept {removed} unsafe {passages} out of the model request"), "Safety");
     }
-    step(job, "Prepared conversation and authorized context", source(ctx.config, &label));
+    step(job, "Writing a reply", source(ctx.config, &label));
     ask(ctx, job, scope, system.join("\n"), Transcript { messages, ..Transcript::default() }, None)
 }
 

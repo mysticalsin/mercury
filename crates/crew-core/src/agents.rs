@@ -415,6 +415,7 @@ pub fn change(ctx: &Ctx, id: &str, version: i64, changes: Map<String, Value>) ->
         hub.settle(&ctx.actor, &was, &agent)?;
     }
     let after = protected(&agent);
+    keep_waiting(ctx, &was, &agent)?;
     if before != after {
         let act = actions::Act {
             kind: "setting",
@@ -450,6 +451,56 @@ fn forget_apps(ctx: &Ctx, person: &str, agent: &Entry) -> Result<()> {
 /// Work belongs to its own requester, so each item is changed as that member.
 pub fn stop_dependent(ctx: &Ctx, id: &str, reason: &str, room: bool, except_job: &str) -> Result<()> {
     stop_where(ctx, id, reason, room, except_job, |_| true)
+}
+
+/// A change of level or thinking does not end a run that waits for the person: the yes counts for
+/// what the card shows, and the run goes on no more freely than the stricter of both levels. Only
+/// where the agent may now just read is the card dropped, which the page says beforehand.
+fn keep_waiting(ctx: &Ctx, was: &Entry, agent: &Entry) -> Result<()> {
+    let said = |value: Option<&Value>| value.filter(|v| v.as_array().is_none_or(|list| !list.is_empty())).cloned();
+    let kept = ["permission", "effort", "name", "face"];
+    if was.scope != agent.scope || EDITABLE.iter().any(|k| !kept.contains(k) && said(was.data.get(*k)) != said(agent.data.get(*k)))
+    {
+        return Ok(());
+    }
+    let rank = |level: &str| match level {
+        "Just do it" => 2,
+        "Ask me first" => 1,
+        _ => 0,
+    };
+    let sql = "SELECT id,owner FROM entries WHERE workspace=?1 AND kind='job' AND json_extract(data,'$.status')='waiting' \
+               AND (json_extract(data,'$.agent')=?2 OR json_extract(data,'$.delegatedBy')=?2)";
+    let rows = ctx
+        .db
+        .prepare_cached(sql)?
+        .query_map(params![ctx.wid, agent.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (key, owner) in rows {
+        if ctx.member(&owner)?.is_none() {
+            continue;
+        }
+        let origin = ctx.as_member(&owner)?;
+        let Some(mut job) = origin.load(&key)? else { continue };
+        let lower = rank(agent.text("permission")) < rank(job.text("permission"));
+        if lower && rank(agent.text("permission")) == 0 && job.text("wait") == "approval" {
+            let why = "The agent may only read now, so this was not done.";
+            jobs::finish(&origin, &mut job, "cancelled", why)?;
+            continue;
+        }
+        if lower {
+            job.set("permission", agent.text("permission"));
+        }
+        let own = job.text("agent") == agent.id;
+        if own && job.int("configVersion") == was.version {
+            job.set("configVersion", agent.version);
+        }
+        let sends = job.text("delegatedBy") == agent.id || own && !job.has("delegatedBy");
+        if sends && job.int("senderVersion") == was.version {
+            job.set("senderVersion", agent.version);
+        }
+        origin.save(&mut job)?;
+    }
+    Ok(())
 }
 
 /// The same, for only the items `applies` picks.
