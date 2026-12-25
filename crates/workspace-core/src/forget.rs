@@ -24,28 +24,40 @@ fn words(text: &str) -> Vec<String> {
 
 /// What the person asked to forget, as words. Capitals, accents and punctuation do not count.
 #[derive(Clone, Debug)]
-pub struct Term(Vec<String>);
+pub struct Term(Vec<Vec<String>>);
 
 impl Term {
     /// Nothing for a term that is so short that it would take out half of everything.
     pub fn new(text: &str) -> Option<Self> {
         let words = words(text);
-        (words.iter().map(|w| w.chars().count()).sum::<usize>() >= 3).then_some(Self(words))
+        (words.iter().map(|w| w.chars().count()).sum::<usize>() >= 3).then_some(Self(vec![words]))
+    }
+
+    /// Another spelling of the same name, looked for and forgotten with it.
+    pub fn also(&mut self, name: &str) {
+        self.0.extend(Self::new(name).into_iter().flat_map(|term| term.0));
     }
 
     pub fn found_in(&self, text: &str) -> bool {
-        words(text).windows(self.0.len()).any(|run| run == self.0)
+        let all = words(text);
+        self.0.iter().any(|phrase| all.windows(phrase.len()).any(|run| run == phrase))
     }
 
     pub fn mark(&self) -> Mark {
-        let salt = uuid::Uuid::new_v4().simple().to_string();
-        let hash = hashed(&salt, &self.0.join(" "));
-        Mark { salt, words: self.0.len(), hash, kept: Vec::new() }
+        mark(&self.0[0])
+    }
+
+    /// A mark for every spelling.
+    pub fn marks(&self) -> Vec<Mark> {
+        self.0.iter().map(|phrase| mark(phrase)).collect()
     }
 
     /// The text without the lines that hold the term.
     pub fn strip(&self, text: &str) -> String {
-        strip(text, &[self.0.len()], |run| run == self.0)
+        let mut lengths: Vec<usize> = self.0.iter().map(Vec::len).collect();
+        lengths.sort_unstable();
+        lengths.dedup();
+        strip(text, &lengths, |run| self.0.iter().any(|phrase| phrase == run))
     }
 }
 
@@ -80,6 +92,12 @@ fn strip(text: &str, lengths: &[usize], holds: impl Fn(&[String]) -> bool) -> St
 fn hashed(salt: &str, phrase: &str) -> String {
     let sum = digest(&SHA256, format!("{salt}\n{phrase}").as_bytes());
     sum.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn mark(phrase: &[String]) -> Mark {
+    let salt = uuid::Uuid::new_v4().simple().to_string();
+    let hash = hashed(&salt, &phrase.join(" "));
+    Mark { salt, words: phrase.len(), hash, kept: Vec::new() }
 }
 
 /// All that stays of a forgotten term.

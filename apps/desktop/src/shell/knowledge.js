@@ -90,6 +90,15 @@ document.addEventListener('change',guard(async event=>{
   await action('brain.handler',{...rev(k),agent:event.target.value})
   await fire('knowledge',k.id)
 }))
+// Asked once for a file that says "I will": only the person knows whether those are their words.
+const firstPerson=/(^|[^\p{L}])(i will|i['’]ll|we will|we['’]ll|i promised?|je vais|nous allons|je m['’]engage)(?!\p{L})/iu
+const writer=(k,src)=>src?.type==='File'&&mine(k)&&!k.askedWriter&&firstPerson.test(k.text)?`<div class="line card"><span>Did you write this? If so, what it says you will do counts as your promise.</span>
+  <span class="flex">${button('Yes, I wrote it','knowledge-wrote',k.id+'|1','btn')}${button('No','knowledge-wrote',k.id+'|','quiet')}</span></div>`:''
+on('knowledge-wrote',async key=>{
+  const [id,yes]=key.split('|')
+  await action('brain.wrote',{...rev(get(id)),wrote:!!yes})
+  await fire('knowledge',id)
+})
 function reviewTag(k) {
   return k.reviewed?`<small>${h(k.state)} by ${h(who(k.reviewer))} · ${date(k.reviewed)} at ${clock(k.reviewed)}</small>`:''
 }
@@ -128,6 +137,7 @@ on('knowledge',(key,el)=>{
     ${origin(k)}
     <p class="knowledge-copy">${copy(k,passage,el?.dataset?.span)}</p>
     ${reason(k)}${reviewTag(k)}${src?byline(src):''}
+    ${writer(k,src)}
     ${metadata(k)}
     ${contact(k)}
     ${promiseStatus(k)}
@@ -136,7 +146,8 @@ on('knowledge',(key,el)=>{
     ${reviewButtons(k)}
     <div data-readers="${h(k.id)}"></div>
     ${mine(k)||mayManage(k)?`<div class="line">
-      ${mine(k)?button('Earlier versions','history',k.id,'quiet')+teamButton(k,'quiet'):''}${sendButton('brain',k.id,'quiet')}
+      ${mine(k)?button('Earlier versions','history',k.id,'quiet')+teamButton(k,'quiet'):''}
+      ${src&&mine(src)&&mayManage(src)&&!src.room&&!src.site&&!src.folder?button('Who can see this','source-access',src.id,'quiet'):''}${sendButton('brain',k.id,'quiet')}
       ${mayManage(k)?button(k.area==='People'?'Forget':'Delete','knowledge-delete',k.id,'quiet danger'):''}</div>`:''}`,
     {form:false,cls:'side-sheet knowledge-record',width:576})
   return showReaders(k.id)

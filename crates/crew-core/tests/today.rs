@@ -466,3 +466,57 @@ fn the_brief_before_a_meeting_counts_what_it_leaves_out() {
     assert_eq!(brief["notes"].as_array().unwrap().len(), 1, "{brief}");
     assert!(!brief.to_string().contains("raise"), "{brief}");
 }
+
+fn said_on(vault: &WorkspaceVault, date: &str, decision: &str) {
+    let input = serde_json::from_value::<CreateMeetingInput>(json!({"title": "Steering", "transcript": "Weekly.", "date": date})).unwrap();
+    let made = vault.create_meeting(input).unwrap();
+    let edit = MeetingEdit { decisions: Some(vec![decision.into()]), ..MeetingEdit::default() };
+    vault.update_meeting(&made.id, edit).unwrap();
+}
+
+#[test]
+fn a_day_without_a_year_is_the_next_one_after_it_was_said() {
+    let (c, vault) = with_notes();
+    said_on(&vault, "2031-12-24", "We move the go-live to January 11.");
+    let found = c.act("records.list", json!({})).unwrap();
+    assert_eq!(found["dates"][0]["value"], "2032-01-11", "{found}");
+    assert!(!found.to_string().contains("--01"), "{found}");
+    let decided = &found["decisions"][0];
+    assert_eq!(decided["statedOn"].as_i64().unwrap() % 86_400_000, 43_200_000, "noon of the meeting's day");
+}
+
+#[test]
+fn what_was_promised_to_me_can_be_marked_received_and_taken_back() {
+    let (c, vault) = with_notes();
+    write(&vault, "Call", &format!("Sofia will send the signed statement by {}.", day(-2)));
+    let read = || c.act("today.read", json!({})).unwrap();
+    let week = || c.act("today.week", json!({})).unwrap();
+    let key = read()["theirs"][0]["key"].clone();
+    assert!(!week()["late"].as_array().unwrap().is_empty());
+    c.act("today.received", json!({"key": key, "received": true})).unwrap();
+    let page = read();
+    assert!(page["theirs"].as_array().unwrap().is_empty() && !page["first"].to_string().contains("Sofia"), "{page}");
+    assert!(page["received"][0]["text"].as_str().unwrap().contains("Sofia"), "{page}");
+    assert!(week()["toYou"].as_array().unwrap().is_empty() && week()["late"].as_array().unwrap().is_empty(), "{}", week());
+    c.act("today.received", json!({"key": key, "received": false})).unwrap();
+    assert_eq!(read()["theirs"][0]["key"], key);
+}
+
+#[test]
+fn my_promise_in_an_uploaded_file_counts_once_i_say_i_wrote_it() {
+    let (c, _vault) = with_notes();
+    let text = format!("I will send the pricing sheet by {}.", day(3));
+    let file = c.store.edit(&c.wid, OWNER, |ctx| {
+        let details = crew_core::extract::inspect("offer.txt", text.as_bytes(), crew_core::extract::Purpose::Brain)?;
+        let audience = crew_core::library::Audience { scope: "private".into(), ..Default::default() };
+        crew_core::library::store_upload(ctx, &audience, "offer.txt", text.as_bytes(), &details, json!({}))
+    });
+    let item = c.act("brain.add", json!({"area": "Business", "sourceType": "File", "artifact": file.unwrap().id, "title": "Offer"})).unwrap();
+    let review = json!({"id": item["id"], "version": item["version"], "decision": "approved"});
+    let item = c.act("brain.review", review).unwrap();
+    let page = c.act("today.read", json!({})).unwrap();
+    assert!(page["unattended"].to_string().contains("pricing sheet"), "its date stays in sight: {page}");
+    c.act("brain.wrote", json!({"id": item["id"], "version": item["version"], "wrote": true})).unwrap();
+    let found = c.act("records.list", json!({})).unwrap();
+    assert_eq!(found["promises"][0]["speaker"], "You", "{found}");
+}

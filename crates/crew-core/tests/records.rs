@@ -82,7 +82,9 @@ fn without_a_model_english_and_french_give_names_dates_amounts_and_promises() {
     assert!(promises.iter().any(|p| p["speaker"] == "Claire Dubois"), "{promises:?}");
     assert!(promises.iter().any(|p| p["speaker"] == "You"), "{promises:?}");
     let days: Vec<&str> = found["dates"].as_array().unwrap().iter().map(|d| d["value"].as_str().unwrap()).collect();
-    assert_eq!(days, ["--05-01", "2026-03-14", "2026-04-03"]);
+    // "le 1er mai" has no year: the next first of May after it was said.
+    assert_eq!(days[..2], ["2026-03-14", "2026-04-03"]);
+    assert!(days.len() == 3 && days[2].ends_with("-05-01") && !days[2].starts_with('-'), "{days:?}");
     let claire = page(&c, "Claire Dubois");
     assert!(claire.iter().any(|l| l["type"] == "role" && l["value"] == "CFO"), "{claire:?}");
     assert!(claire.iter().any(|l| l["type"] == "task" && l["value"] == "open"), "{claire:?}");
@@ -436,4 +438,48 @@ fn a_large_note_is_read_in_the_background_and_written_down_a_step_at_a_time() {
     assert!(all > 11_000, "{all} {seen:?}");
     assert!(seen.iter().any(|some| *some > 0 && *some < all), "it went in one write: {seen:?}");
     assert!(names(&list(&c)).iter().any(|name| name == "company Acme"));
+}
+
+#[test]
+fn a_person_counts_and_shows_each_sentence_once_with_all_its_labels() {
+    let (c, vault) = with_notes();
+    write(&vault, "Acme", "Claire Martin is the CFO of Acme.\nClaire Martin will send the budget by 3 May 2031.");
+    let found = list(&c);
+    let claire = found["records"].as_array().unwrap().iter().find(|r| r["name"] == "Claire Martin").unwrap();
+    assert_eq!(claire["claims"], 2, "{found}");
+    let lines = page(&c, "Claire Martin");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines.iter().any(|l| l["types"].as_array().is_some_and(|t| t.len() == 2)), "{lines:?}");
+}
+
+#[test]
+fn ordinary_job_titles_name_a_person_and_their_company_and_a_sentence_names_nobody() {
+    let (c, vault) = with_notes();
+    write(&vault, "Contacts", "Marie Dupont, procurement director at Acme Retail, decided to renew.\n\
+        Paul Bernard is the procurement manager at Globex Ltd.\n\
+        Anna Weber, managing partner at Initech, called.");
+    add(&c, json!({"area": "People", "text": "Zoë Ångström-Lefèvre prefers e-mail."}));
+    add(&c, json!({"area": "People", "title": "Claire Dubois", "text": "Likes mornings."}));
+    let known = names(&list(&c));
+    for name in ["person Marie Dupont", "company Acme Retail", "person Paul Bernard", "person Anna Weber", "company Initech", "person Claire Dubois"] {
+        assert!(known.iter().any(|k| k == name), "{name} in {known:?}");
+    }
+    assert!(!known.iter().any(|k| k.contains("prefers")), "{known:?}");
+}
+
+#[test]
+fn a_promised_thing_with_a_day_is_a_promise() {
+    let (c, vault) = with_notes();
+    write(&vault, "Plan", "Priya promised the warehouse export by 11 December 2031.\nPriya was promised a discount.");
+    let promises = list(&c)["promises"].clone();
+    assert_eq!(texts(&promises), ["Priya promised the warehouse export by 11 December 2031."], "{promises}");
+}
+
+#[test]
+fn a_memory_that_is_renamed_renames_its_source() {
+    let (c, _) = with_notes();
+    let item = c.act("brain.add", json!({"area": "Business", "text": "Initech fee is EUR 120,000."})).unwrap();
+    c.act("brain.edit", json!({"id": item["id"], "version": item["version"], "area": "Business", "title": "Initech fee", "text": "Initech fee is EUR 135,000."})).unwrap();
+    let title = c.store.read(|db| Ok(db.query_row("SELECT json_extract(data,'$.title') FROM entries WHERE kind='source'", [], |r| r.get::<_, String>(0))?)).unwrap();
+    assert_eq!(title, "Initech fee");
 }

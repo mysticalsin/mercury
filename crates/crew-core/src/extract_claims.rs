@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use regex::{Captures, Regex};
 use workspace_core::defense::scan_prompt_threats;
 use workspace_core::search::fold;
@@ -51,9 +51,14 @@ fn pattern(text: &str) -> Regex {
 
 static ROLE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r"(?P<name>FULL)(?:,[ ]|[ ](?:is|est|was|devient|becomes)[ ])(?:(?i:the|our|their|a|an|le|la|notre|leur|un|une)[ ])?(?P<role>(?i:ceo|cfo|cto|coo|cmo|founder|co-founder|managing[ ]director|(?:finance|sales|marketing|technical|general)[ ](?:director|manager)|account[ ]manager|director|manager|president|buyer|owner|head[ ]of[ ]\p{L}+|directeur(?:[ ](?:général|financier|commercial|technique))?|directrice(?:[ ](?:générale|financière|commerciale|technique))?|gérante?|fondat(?:eur|rice)|présidente?|responsable(?:[ ](?:des[ ]|du[ ]|de[ ]la[ ]|de[ ])?\p{L}+)?|chef(?:fe)?[ ]de[ ]projet))(?:[ ](?:of|at|for|chez|de|du)[ ](?P<org>WORD(?:[ ]WORD){0,2}))?",
+        r"(?P<name>FULL)(?:,[ ]|[ ](?:is|est|was|devient|becomes)[ ])(?:(?i:the|our|their|a|an|le|la|notre|leur|un|une)[ ])?(?P<role>(?i:ceo|cfo|cto|coo|cmo|founder|co-founder|managing[ ](?:director|partner)|senior[ ]partner|vice[ ]president|vp|consultant|project[ ]lead|president|buyer|owner|head[ ]of[ ]\p{L}+|(?:\p{L}+[ ]){0,2}(?:director|manager|officer)|directeur(?:[ ](?:général|financier|commercial|technique))?|directrice(?:[ ](?:générale|financière|commerciale|technique))?|gérante?|fondat(?:eur|rice)|présidente?|responsable(?:[ ](?:des[ ]|du[ ]|de[ ]la[ ]|de[ ])?\p{L}+)?|chef(?:fe)?[ ]de[ ]projet))(?:[ ](?:of|at|for|chez|de|du)[ ](?P<org>WORD(?:[ ]WORD){0,2}))?",
     )
 });
+/// "not the finance manager" and "the former director" give nobody that job.
+fn denied(role: &str) -> bool {
+    role.split(' ').any(|word| ["not", "no", "former", "pas", "ancien", "ancienne"].contains(&word.to_lowercase().as_str()))
+}
+
 static SUFFIXED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?P<name>(?:\p{Lu}[\p{L}\d&'’\-]*[ ]){1,3}(?:Inc|Ltd|LLC|GmbH|SAS|SARL|SA|Corp|AG|BV|PLC))\b").expect("company")
 });
@@ -206,6 +211,20 @@ fn day(found: &Captures) -> Option<String> {
     })
 }
 
+/// A day written without a year, `--01-11`, is the first such day on or after the day it was said. Any
+/// other value stays as it is.
+pub(crate) fn whole_day(day: &str, said: i64) -> String {
+    let parts = day.strip_prefix("--").and_then(|rest| rest.split_once('-'));
+    let parts = parts.and_then(|(month, day)| Some((month.parse().ok()?, day.parse().ok()?)));
+    let (Some((month, number)), Some(said)) = (parts, chrono::DateTime::from_timestamp_millis(said)) else { return day.into() };
+    let said = said.date_naive();
+    // Eight years, so that 29 February is found.
+    (said.year()..=said.year() + 8)
+        .filter_map(|year| NaiveDate::from_ymd_opt(year, month, number))
+        .find(|found| *found >= said)
+        .map_or_else(|| day.into(), |found| found.to_string())
+}
+
 const NUMBER: &str = r"(?:\d{1,3}(?:[ ,.\x{a0}\x{202f}']\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d+)?)";
 
 static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
@@ -294,7 +313,7 @@ static I_PROMISE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:i will|i['’]ll|we will|we['’]ll|i promised?|we promised?|je vais|nous allons|je m['’]engage|nous nous engageons|je promets|nous promettons|(?:je|nous)(?: vous| te| leur| lui)? \p{L}*(?:enverr|livrer|rappeller|fer|confirmer|préparer|partager|transmettr)(?:ai|ons))\b").expect("promise")
 });
 static THEY_PROMISE: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(r"(?P<who>WORD(?:[ ]WORD){0,2})[ ](?:(?:will|has[ ]promised[ ]to|promised[ ]to|agreed[ ]to)[ ](?:send|deliver|call|share|prepare|review|pay|sign|confirm|provide|ship|draft|book|finish|write|update|organise|organize|follow|get|check|set)\b|s['’]engage[ ]à|a[ ]promis[ ]de|va[ ](?:envoyer|livrer|rappeler|confirmer|préparer)|enverra\b|livrera\b|rappellera\b|confirmera\b|préparera\b)")
+    pattern(r"(?P<who>WORD(?:[ ]WORD){0,2})[ ](?:(?:will|has[ ]promised[ ]to|promised[ ]to|agreed[ ]to)[ ](?:send|deliver|call|share|prepare|review|pay|sign|confirm|provide|ship|draft|book|finish|write|update|organise|organize|follow|get|check|set)\b|(?:has[ ])?(?:promised|committed[ ]to)[ ](?:(?:me|us)[ ])?(?:the|a|an)[ ][^.!?]*[ ]by[ ]|s['’]engage[ ]à|a[ ]promis[ ]de|va[ ](?:envoyer|livrer|rappeler|confirmer|préparer)|enverra\b|livrera\b|rappellera\b|confirmera\b|préparera\b)")
 });
 
 /// Who says they will do something in `line`: `me`, `us`, or a name.
@@ -367,7 +386,7 @@ pub fn claims(text: &str, known: &[Name], read: Read) -> Vec<Found> {
         let money = amounts(&line);
         said.extend(money.into_iter().map(|value| ("amount", value, String::new())));
         said.extend(days.into_iter().map(|value| ("date", value, String::new())));
-        let role = ROLE.captures(&line).map(|found| (trimmed(&found["name"]), found["role"].to_string()));
+        let role = ROLE.captures(&line).filter(|found| !denied(&found["role"])).map(|found| (trimmed(&found["name"]), found["role"].to_string()));
         if let Some(kind) = read.slot {
             said.push((kind, String::new(), String::new()));
         }
@@ -381,12 +400,14 @@ pub fn claims(text: &str, known: &[Name], read: Read) -> Vec<Found> {
             out.push(Found { kind, about: about.cloned(), text: line.clone(), value: value.into(), date: date.clone(),
                 speaker: speaker.into(), start, end });
         };
+        let mut held = false;
         if let Some((who, role)) = role
             && let Some(name) = known.iter().find(|name| fold(&name.name) == fold(&who))
         {
             add("role", Some(name), &role, "");
+            held = about.len() == 1 && fold(&about[0].name) == fold(&who);
         }
-        if said.is_empty() && !about.is_empty() {
+        if said.is_empty() && !held && !about.is_empty() {
             said.push(("mention", String::new(), String::new()));
         }
         for (kind, value, speaker) in &said {

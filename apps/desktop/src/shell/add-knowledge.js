@@ -38,7 +38,7 @@ function audienceOptions(){
   const agent=agents().map(a=>[a.id,'Only '+a.name])
   return `<div class="audience-brain">
     <label class="line">Who can use this?
-      <select name="access">${choices([['workspace','Visible to your workspace'],['private','Only you'],...agent,...room],'workspace')}</select>
+      <select name="access">${choices([['private','Only me'],['workspace','Visible to your workspace'],...agent,...room],'private')}</select>
     </label>
     <small></small>
   </div>`
@@ -273,24 +273,31 @@ on('folder-snapshot',()=>{
     ${existing?'<h3>Previously imported</h3>'+existing:''}`,{width:624,submit:async()=>{
       const selected=$$('.folder-list input:checked',form)
       if(!selected.length) throw new ValidationError('Choose files to import.')
+      const failed=[]
       try{
         for(const [i,entry] of selected.entries()){
           if(!form.isConnected||s.ws?.id!==wid) return
           const file=files[+entry.value]
           $('.folder-progress',form).textContent=`${i+1} of ${selected.length} · ${file.name}`
           const folder=file.webkitRelativePath?.split('/')[0]||'Imported files'
-          await upload(wid,file,{purpose:'brain',scope:'private',folder})
+          try{
+            await upload(wid,file,{purpose:'brain',scope:'private',folder})
+          }catch(error){
+            failed.push(file.name+': '+error.message)
+            continue
+          }
           entry.checked=false
           entry.disabled=true
         }
       }finally{
         if(s.ws?.id===wid) await refresh()
       }
+      if(failed.length) throw new ValidationError('The others were added. Not added: '+failed.join(' '))
       if(form.isConnected) navigate('brain/review')
     }})
   const input=$('input[type=file]',form)
   input.onchange=()=>{
-    files=[...input.files].filter(eligible)
+    files=[...input.files].filter(file=>file.size&&eligible(file))
     $('.folder-list',form).innerHTML=files.map((f,i)=>`<label class="check"><input type="checkbox" value="${i}">${h(f.webkitRelativePath||f.name)}</label>`).join('')
     $('.folder-progress',form).textContent=`${files.length} available · ${input.files.length-files.length} skipped`
   }

@@ -121,7 +121,12 @@ fn prepare(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
             more = true;
         }
     }
-    valid(!new.is_empty() && job.text("model") != LOCAL, NOTHING)?;
+    // Nothing new is not a failure: nobody has to help with it.
+    if new.is_empty() {
+        crate::jobs::finish(ctx, job, "completed", NOTHING)?;
+        return Ok(Next::Rest);
+    }
+    valid(job.text("model") != LOCAL, NOTHING)?;
     // Short sources first, so that the room they leave goes to the long ones.
     new.sort_by_key(|(doc, from)| doc.text.len().saturating_sub(*from));
     let mut left = ROOM;
@@ -244,9 +249,12 @@ fn reply(ctx: &Ctx, job: &mut Entry, reply: &str) -> Result<()> {
     }
     ctx.touch()?;
     let rest = if job.has("readMore") { " There is more to read. Press Read with Mercury again for the rest." } else { "" };
+    let many = |n, one: &str, more: &str| if n == 1 { format!("{n} {one}") } else { format!("{n} {more}") };
     let answer = format!(
-        "Kept {kept} lines with their quotes. {waiting} conclusions wait in Brain › Records for your yes. \
-         {dropped} were dropped because the source does not bear them out.{rest}"
+        "Kept {}. {} in Brain › Records for your yes. {} dropped because the source does not bear them out.{rest}",
+        many(kept, "line with its quote", "lines with their quotes"),
+        many(waiting, "conclusion waits", "conclusions wait"),
+        many(dropped, "was", "were"),
     );
     finish(ctx, job, "completed", &answer)
 }

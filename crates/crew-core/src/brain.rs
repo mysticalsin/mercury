@@ -56,8 +56,15 @@ pub struct Add {
     pub url: String,
 }
 
+/// The first line, cut at a word.
 fn heading(text: &str) -> String {
-    clip(text.lines().next().unwrap_or(""), 90)
+    let line = text.lines().next().unwrap_or("");
+    let cut = clip(line, 90);
+    if cut == line {
+        return cut;
+    }
+    let words = cut.rfind(' ').filter(|at| *at > cut.len() / 2).map_or(cut.as_str(), |at| &cut[..at]);
+    format!("{}…", words.trim_end_matches([' ', ',', ';', ':']))
 }
 
 /// Text that came from an agent, a file or the web waits for a person, and so does a member's
@@ -373,6 +380,7 @@ fn edit(ctx: &Ctx, p: Update) -> Result<Entry> {
     let mut item = reviewed(ctx, &p.id, p.version.0)?;
     valid(AREAS.contains(&&*p.area) && !p.text.is_empty(), "Choose an area and enter the knowledge.")?;
     let title = if p.title.is_empty() { heading(&p.text) } else { p.title.to_string() };
+    follow_title(ctx, &item, &title)?;
     item.update(json!({"area": p.area, "slot": p.slot, "title": title, "text": p.text, "description": p.description}));
     if item.has("inferred") {
         back_to_review(&mut item);
@@ -381,6 +389,40 @@ fn edit(ctx: &Ctx, p: Update) -> Result<Entry> {
     ctx.save_with_history(&mut item)?;
     forgetting::by_hand(ctx, &item.id)?;
     Ok(item)
+}
+
+/// A memory is its own source: while that still goes by its first line, it takes the item's new name.
+/// The original words stay as they were.
+fn follow_title(ctx: &Ctx, item: &Entry, title: &str) -> Result<()> {
+    let Some(mut source) = ctx.load(item.text("source"))? else { return Ok(()) };
+    let only = ctx.all("knowledge")?.iter().filter(|other| other.text("source") == source.id).count() == 1;
+    let named = [item.text("title"), &heading(source.text("original"))].contains(&source.text("title"));
+    if source.text("type") == "Memory" && only && named && source.text("title") != title {
+        source.set("title", title);
+        ctx.save_with_history(&mut source)?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Wrote {
+    id: Id,
+    version: Version,
+    wrote: bool,
+}
+
+/// "Did you write this?" of an uploaded file, answered once for all that was read from it. With a yes,
+/// "I will" in it is the person's own promise.
+fn wrote(ctx: &Ctx, p: Wrote) -> Result<Entry> {
+    let item = ctx.at(&p.id, "knowledge", p.version.0)?;
+    let source = ctx.get(item.text("source"), "source")?;
+    require(item.owner == ctx.actor && source.text("type") == "File", 403, "Only the person who added a file can say who wrote it.")?;
+    for mut other in ctx.all("knowledge")?.into_iter().filter(|k| k.text("source") == source.id && k.owner == ctx.actor) {
+        other.set("wrote", p.wrote).set("askedWriter", true);
+        ctx.save_with_history(&mut other)?;
+    }
+    ctx.get(&p.id, "knowledge")
 }
 
 #[derive(Debug, Deserialize)]
@@ -640,6 +682,7 @@ pub static MODULE: Module = Module {
         Action { name: "brain.import", run: |c, v| bulk(c, parse(v)?) },
         Action { name: "brain.review", run: |c, v| Ok(review(c, parse(v)?)?.view()) },
         Action { name: "brain.edit", run: |c, v| Ok(edit(c, parse(v)?)?.view()) },
+        Action { name: "brain.wrote", run: |c, v| Ok(wrote(c, parse(v)?)?.view()) },
         Action { name: "brain.delete", run: |c, v| delete(c, parse(v)?).map(|()| Value::Null) },
         Action { name: "source.toggle", run: |c, v| Ok(enable(c, parse(v)?)?.view()) },
         Action { name: "source.delete", run: |c, v| remove(c, parse(v)?).map(|()| Value::Null) },

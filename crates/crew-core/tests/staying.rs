@@ -493,3 +493,27 @@ fn forgetting_leaves_what_the_person_wrote_in_a_room_they_have_left() {
     assert!(keys.is_empty(), "{found}");
     assert_eq!(c.load(item["id"].as_str().unwrap()).text("text"), "Acme Ltd charges 500 euros.");
 }
+
+#[test]
+fn forgetting_a_person_also_takes_the_spellings_that_were_joined_to_them() {
+    let (c, vault) = with_notes();
+    let note = write(&vault, "Umbrella", "Sophie Laurent is the director of Umbrella Ltd.\nMrs. Laurent wants the invoice split in two.\nThe coffee is good.");
+    let found = list(&c);
+    let id = |name: &str| found["records"].as_array().unwrap().iter().find(|r| r["name"] == name).unwrap_or_else(|| panic!("{found}"))["id"].clone();
+    c.act("records.join", json!({"from": id("Laurent"), "to": id("Sophie Laurent")})).unwrap();
+    let places = c.act("forget.find", json!({"about": "Sophie Laurent"})).unwrap();
+    assert_eq!(places["also"], json!(["laurent"]), "{places}");
+    let keys: Vec<&str> = places["places"].as_array().unwrap().iter().map(|p| p["key"].as_str().unwrap()).collect();
+    c.act("forget.remove", json!({"about": "Sophie Laurent", "keys": keys})).unwrap();
+    assert_eq!(vault.note(&note).unwrap().body.trim(), "The coffee is good.");
+    assert!(!list(&c)["records"].to_string().contains("Laurent"));
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM record_joins"), 0);
+}
+
+#[test]
+fn a_day_before_anything_was_known_keeps_the_name_and_shows_no_lines() {
+    let (c, vault) = with_notes();
+    write(&vault, "Call", "Claire Martin is the CFO of Acme.");
+    let then = page(&c, "Claire Martin", "2020-01-01");
+    assert_eq!((then["name"].as_str(), len(&then["claims"])), (Some("Claire Martin"), 0), "{then}");
+}

@@ -67,7 +67,9 @@ const task=t=>row(`<span>${h(t.title)}</span>${t.owner?`<small> · ${h(t.owner)}
 const tasked=list=>list.map(t=>task({...t,text:t.title})).join('')
 const theirs=line=>plain(line,`<label><small>Ask again</small>
     <input type="date" data-today-ask="${h(named(line))}" data-focus="ask:${h(line.key)}" value="${h(line.askOn)}" aria-label="${h('Ask again: '+line.text)}"></label>
-  ${act('Write to them','today-draft',line)}`)
+  ${act('Write to them','today-draft',line)}${line.store==='todo'?'':act('Received','today-received',line,'btn')}`)
+// What was said to have arrived, so that a slip can be taken back.
+const arrived=list=>list?.length?section('Received',list.map(line=>row(`<span>${h(line.text)}</span>`,act('Not received','today-not-received',line))).join(''),''):''
 
 function today(page){
   const needs=waiting()
@@ -82,7 +84,8 @@ function today(page){
     ${page.moreTasks?`<p>${button(`${page.moreTasks} more in Tasks`,'go','mind/tasks','link')}</p>`:''}
     ${page.given?.length?section('Given to others',tasked(page.given),''):''}
     ${page.byYou?.length?section('Promised by you',page.byYou.map(line=>plain(line)).join(''),''):''}
-    ${section('Promised to you',page.theirs.map(theirs).join(''),'No promise to you is written down.')}
+    ${section('Promised to you',page.theirs.map(theirs).join(''),'No promise to you was recognized in your notes and meetings.')}
+    ${arrived(page.received)}
     ${page.unattended.length?section('Dates nobody is on',page.unattended.map(line=>plain(line,act('Add a task','today-add',line,'btn'))).join(''),''):''}
     ${section('What changed',page.changed.map(line=>plain(line)).join(''),'Nothing changed in the last day.')}
     ${habits(page.learning)}`
@@ -161,6 +164,12 @@ on('today-add',async key=>{
   toast('Task added')
   again()
 })
+const receive=async(key,received)=>{
+  const line=lines.get(key)
+  if(line)await action('today.received',{key:line.key,received})
+}
+on('today-received',key=>receive(key,true))
+on('today-not-received',key=>receive(key,false))
 on('today-draft',key=>{
   const line=lines.get(key)
   if(!line?.draft)return
