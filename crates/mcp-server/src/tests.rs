@@ -562,6 +562,46 @@ fn a_key_with_chosen_notes_sees_nothing_else_of_the_notes() {
     }
 }
 
+/// A note without an id of its own is called by its file name, and another file may have that too.
+#[test]
+fn another_file_with_the_name_of_a_chosen_note_is_not_the_chosen_note() {
+    let (_dir, vault) = vault();
+    std::fs::create_dir_all(vault.root().join("Notes")).unwrap();
+    std::fs::write(vault.root().join("Notes/Plan.md"), "The boat is red.").unwrap();
+    let rights = clients::Rights { only: vec!["plan".into()], ..clients::Rights::notes(Access::Read) };
+    let (_, token) = clients::issue_with(&vault, "other", "Guest", rights, None).unwrap();
+    let read = || {
+        let key = clients::check(&vault, &token).unwrap();
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "read_note", "arguments": { "idOrTitle": "plan" } } });
+        handle(&vault, Some(&key), &call).body.unwrap()["result"].to_string()
+    };
+    vault.load_notes();
+    assert!(read().contains("boat is red"), "{}", read());
+    let mut shown = clients::list(&vault).unwrap();
+    clients::name_chosen(&vault, &mut shown);
+    assert_eq!(shown[0].only, ["plan"], "the page that has the keys knows the note by its id");
+
+    std::fs::create_dir_all(vault.root().join("HR")).unwrap();
+    std::fs::write(vault.root().join("HR/Plan.md"), "Salaries: 90000.").unwrap();
+    vault.load_notes();
+    assert!(!read().contains("Salaries"), "{}", read());
+}
+
+#[test]
+fn a_chosen_note_is_found_although_many_others_fit_better_and_a_folder_is_closed() {
+    let (_dir, vault) = vault();
+    for n in 0..60 {
+        note(&vault, &format!("Budget {n}"), "budget budget budget budget");
+    }
+    let chosen = note(&vault, "Harbour plan", "One line about the budget among many other words of the harbour.");
+    vault.set_folder_closed("Private", true).unwrap();
+    let mut key = client(Access::Read);
+    key.only = vec![chosen.id.clone()];
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "search_notes", "arguments": { "query": "budget" } } });
+    let found = handle(&vault, Some(&key), &call).body.unwrap()["result"].to_string();
+    assert!(found.contains("Harbour plan"), "{found}");
+}
+
 /// The page a refusal names must be one the settings menu has.
 #[test]
 fn a_refused_tool_is_sent_to_the_page_that_has_the_keys() {

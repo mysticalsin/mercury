@@ -168,6 +168,7 @@ pub fn issue_with(vault: &WorkspaceVault, kind: &str, name: &str, rights: Rights
     let token = format!("mcy_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let id = format!("client_{}", &Uuid::new_v4().simple().to_string()[..12]);
     let Rights { access, notes, brain, rooms, only, ends } = rights;
+    let only = kept(vault, only);
     let client = Client { id, kind: kind.into(), name: name.into(), access, notes, brain, rooms, only, ends, reads: BTreeMap::new(), created: now(), last_used: None, token_hash: sha256_hex(token.as_bytes()) };
     let stored = client.clone();
     change(vault, |all| {
@@ -199,6 +200,29 @@ pub fn may_issue(vault: &WorkspaceVault, name: &str, rights: &Rights) -> Result<
     named(name)?;
     rights.checked()?;
     room(&read(vault)?, None)
+}
+
+/// The chosen notes as they are kept, see [`WorkspaceVault::choice`]. What no note has stays as it is.
+fn kept(vault: &WorkspaceVault, only: Vec<String>) -> Vec<String> {
+    if only.is_empty() {
+        return only;
+    }
+    let notes = vault.load_notes();
+    only.into_iter().map(|id| notes.iter().find(|n| n.id == id).map_or(id, WorkspaceVault::choice)).collect()
+}
+
+/// The chosen notes of each key as note ids, for the page where they are picked. One whose file is
+/// gone stays as it is kept, so that a key is never shown as one that covers every note.
+pub fn name_chosen(vault: &WorkspaceVault, keys: &mut [Client]) {
+    if keys.iter().all(|key| key.only.is_empty()) {
+        return;
+    }
+    let notes = vault.load_notes();
+    for choice in keys.iter_mut().flat_map(|key| &mut key.only) {
+        if let Some(note) = notes.iter().find(|n| WorkspaceVault::choice(n) == *choice) {
+            choice.clone_from(&note.id);
+        }
+    }
 }
 
 /// Why [`set_rights`] would refuse these rights.
@@ -252,8 +276,9 @@ pub fn set_access(vault: &WorkspaceVault, id: &str, access: Access) -> Result<Cl
 /// Changes what a key covers and may do. It counts from the key's next request.
 pub fn set_rights(vault: &WorkspaceVault, id: &str, rights: Rights) -> Result<Client, String> {
     rights.checked()?;
+    let Rights { access, notes, brain, rooms, only, ends } = rights;
+    let only = kept(vault, only);
     altered(vault, id, |client| {
-        let Rights { access, notes, brain, rooms, only, ends } = rights;
         (client.access, client.notes, client.brain, client.rooms, client.only, client.ends) = (access, notes, brain, rooms, only, ends);
     })
 }
@@ -286,11 +311,15 @@ pub fn find(vault: &WorkspaceVault, token: &str) -> Option<Client> {
     read(vault).ok()?.into_iter().find(|c| c.token_hash == hash)
 }
 
+/// Whether an end still lies ahead. One that cannot be read counts as passed.
+pub(crate) fn ahead(ends: &str) -> bool {
+    DateTime::parse_from_rfc3339(ends).is_ok_and(|at| at.to_utc() > Utc::now())
+}
+
 /// Lets a client in with the rights it has right now, and notes that it was here.
 pub fn check(vault: &WorkspaceVault, token: &str) -> Option<Client> {
     let mut client = find(vault, token)?;
-    // An end that cannot be read counts as passed.
-    if client.ends.as_deref().is_some_and(|ends| DateTime::parse_from_rfc3339(ends).map_or(true, |at| at.to_utc() <= Utc::now())) {
+    if client.ends.as_deref().is_some_and(|ends| !ahead(ends)) {
         return None;
     }
     let recent = client.last_used.as_deref().and_then(|t| DateTime::parse_from_rfc3339(t).ok()).is_some_and(|t| Utc::now() - t.to_utc() < Duration::minutes(1));

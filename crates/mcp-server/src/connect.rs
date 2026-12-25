@@ -264,7 +264,7 @@ pub fn install_client_config(client_id: &str, binary_path: &str, vault_path: &st
     let (mut settings, old) = Settings::read(&path)?;
     let earlier = settings.entry(ENTRY).and_then(|e| clients::find(&vault, &e.token?));
     // Setting it up again keeps the rights a person chose.
-    let rights = earlier.as_ref().map_or_else(|| Rights::notes(Default::default()), |c| Rights { access: c.access, notes: c.notes, brain: c.brain.clone(), rooms: c.rooms.clone(), only: c.only.clone(), ends: None });
+    let rights = earlier.as_ref().map_or_else(|| Rights::notes(Default::default()), |c| Rights { access: c.access, notes: c.notes, brain: c.brain.clone(), rooms: c.rooms.clone(), only: c.only.clone(), ends: c.ends.clone().filter(|ends| clients::ahead(ends)) });
     let (client, token) = clients::issue_with(&vault, app.id, app.name, rights, earlier.as_ref().map(|c| c.id.as_str()))?;
     settings.set(&Entry { command: binary_path.into(), args: start(vault_path), token: Some(token) });
     let backup = settings.write(&path, old.as_deref()).inspect_err(|_| drop(clients::revoke(&vault, &client.id)))?;
@@ -430,6 +430,10 @@ mod tests {
         let all = clients::list(&s.vault).unwrap();
         assert_eq!((all.len(), all[0].access), (1, Access::Full), "the chosen rights stay");
         assert_eq!(s.copies(path.parent().unwrap()), 2, "each copy has its own name");
+        let ends = (chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339();
+        clients::set_rights(&s.vault, &all[0].id, clients::Rights { ends: Some(ends.clone()), ..clients::Rights::notes(Access::Full) }).unwrap();
+        s.install("cursor", &path).unwrap();
+        assert_eq!(clients::list(&s.vault).unwrap()[0].ends, Some(ends), "an end that lies ahead stays");
         remove_client_config("cursor", &s.root, Some(&path)).unwrap();
         assert_eq!(json_at(&path), json!({ "mcpServers": {} }));
 
