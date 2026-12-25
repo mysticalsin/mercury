@@ -306,7 +306,7 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
           {copied === "request" ? <Check size={12} /> : <Copy size={12} />} Copy a request for the other assistant
         </button>
         <p style={{ margin: "6px 0 0", fontSize: 11.5, color: "var(--ink-muted)" }}>
-          It asks a tool that covers the Company Brain and has Can add to summarise your conversation. Claude Desktop cannot
+          It asks a tool that covers the Company Brain and has Can add to summarize your conversation. Claude Desktop cannot
           do this, and nor can a tool set up with one click. The summary waits in Needs you until you have read it.
         </p>
       </div>

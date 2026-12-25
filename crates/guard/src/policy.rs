@@ -1,4 +1,4 @@
-//! What an organisation sets on this Mac, and the one rule for what may leave it.
+//! What an organization sets on this Mac, and the one rule for what may leave it.
 //!
 //! The settings come from a configuration profile. Only the file that root writes for it is read,
 //! and it is read again every time, so a change applies at once.
@@ -21,7 +21,7 @@ pub fn switch() -> &'static str {
 
 pub const FILE: &str = "/Library/Managed Preferences/dev.rain.mercury.plist";
 
-const DAMAGED: &str = "Your organisation's Mercury settings cannot be read, so Mercury uses the strictest \
+const DAMAGED: &str = "Your organization's Mercury settings cannot be read, so Mercury uses the strictest \
                        settings. Ask your administrator.";
 
 static SERVER: OnceLock<()> = OnceLock::new();
@@ -97,7 +97,7 @@ pub fn stands_in(url: &url::Url) -> bool {
     }
 }
 
-/// Refuses `what` on a server, for a place that no organisation's rule speaks about.
+/// Refuses `what` on a server, for a place that no organization's rule speaks about.
 pub fn never_on_a_server(what: &str) -> Result<(), Refused> {
     if !on_server() {
         return Ok(());
@@ -213,7 +213,7 @@ pub fn confirmed(address: &str, question: &str) -> Result<(), Refused> {
     }
 }
 
-/// Whether nothing may leave this computer: the organisation says so, or the person's own setting
+/// Whether nothing may leave this computer: the organization says so, or the person's own setting
 /// for this vault does.
 pub fn on_device_only(vault: Option<&Path>) -> bool {
     Policy::current(vault).on_device_only
@@ -222,7 +222,7 @@ pub fn on_device_only(vault: Option<&Path>) -> bool {
 
 /// The one rule for a request to `address`. Every path out of this computer asks here or reads
 /// [`on_device_only`]. `by_hand` is for what a person starts by hand: with their own setting on,
-/// they are asked once for exactly this address. The organisation's setting has no exception.
+/// they are asked once for exactly this address. The organization's setting has no exception.
 pub fn outbound(vault: Option<&Path>, address: &str, by_hand: bool) -> Result<(), Refused> {
     let question = format!("On-device only is on. This would contact {address}. Allow it this once?");
     rule(vault, address, by_hand.then_some(question.as_str()))
@@ -262,7 +262,7 @@ fn rule(vault: Option<&Path>, address: &str, question: Option<&str>) -> Result<(
     }
     if policy.on_device_only {
         let why = format!(
-            "Set by your organisation: on-device only. Nothing was sent to {host}. Only your administrator \
+            "Set by your organization: on-device only. Nothing was sent to {host}. Only your administrator \
              can change this."
         );
         return Err(refused(why, None));
@@ -308,7 +308,7 @@ impl Policy {
         policy
     }
 
-    /// What the organisation's profile says.
+    /// What the organization's profile says.
     fn set_for(vault: Option<&Path>) -> Self {
         #[cfg(debug_assertions)]
         if let Some(vault) = vault {
@@ -402,7 +402,7 @@ impl Policy {
             Err(refused(DAMAGED, None))
         } else {
             Err(refused(
-                format!("Set by your organisation: {what} is not allowed on this Mac."),
+                format!("Set by your organization: {what} is not allowed on this Mac."),
                 None,
             ))
         }
@@ -710,6 +710,6 @@ mod tests {
             },
         );
         let (forced, _) = by_hand(Some(page.into()), async { outbound(root, page, true) }).await;
-        assert!(forced.unwrap_err().message.contains("organisation"));
+        assert!(forced.unwrap_err().message.contains("organization"));
     }
 }

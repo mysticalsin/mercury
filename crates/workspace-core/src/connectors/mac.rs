@@ -351,24 +351,24 @@ fn contacts(name: &str, path: &Path) -> Result<BTreeMap<String, Text>> {
         let mails = many("ZABCDEMAILADDRESS", "ZOWNER", "ZADDRESS")?;
         let phones = many("ZABCDPHONENUMBER", "ZOWNER", "ZFULLNUMBER")?;
         let notes = many("ZABCDNOTE", "ZCONTACT", "ZTEXT")?;
-        let organisation = records.first("r", &["ZORGANIZATION"], "''");
+        let organization = records.first("r", &["ZORGANIZATION"], "''");
         let job = records.first("r", &["ZJOBTITLE"], "''");
         let mut find = db.prepare(&format!(
-            "SELECT r.Z_PK, COALESCE(r.ZFIRSTNAME, ''), COALESCE(r.ZLASTNAME, ''), {organisation}, {job}, r.ZUNIQUEID FROM ZABCDRECORD r WHERE r.ZUNIQUEID IS NOT NULL"
+            "SELECT r.Z_PK, COALESCE(r.ZFIRSTNAME, ''), COALESCE(r.ZLASTNAME, ''), {organization}, {job}, r.ZUNIQUEID FROM ZABCDRECORD r WHERE r.ZUNIQUEID IS NOT NULL"
         ))?;
         let mut rows = find.query([])?;
         while let Some(row) = rows.next()? {
             let key: i64 = row.get(0)?;
-            let (first, last, organisation, job, id): (String, String, String, String, String) = (row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?);
+            let (first, last, organization, job, id): (String, String, String, String, String) = (row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?);
             let person = one_line(&format!("{first} {last}"));
-            let title = if person.is_empty() { one_line(&organisation) } else { person.clone() };
+            let title = if person.is_empty() { one_line(&organization) } else { person.clone() };
             // Groups and the accounts themselves have neither.
             if title.is_empty() {
                 continue;
             }
             let mut body = String::new();
-            if !person.is_empty() && !organisation.is_empty() {
-                body += &format!("Works at: {}\n", one_line(&organisation));
+            if !person.is_empty() && !organization.is_empty() {
+                body += &format!("Works at: {}\n", one_line(&organization));
             }
             if !job.is_empty() {
                 body += &format!("Role: {}\n", one_line(&job));
@@ -421,7 +421,7 @@ fn bookmarks(folder: &Value, place: &str, out: &mut BTreeMap<String, Text>, dept
                 continue;
             }
             let name = match name {
-                "BookmarksBar" => "Favourites",
+                "BookmarksBar" => "Favorites",
                 "BookmarksMenu" => "Bookmarks menu",
                 other => other,
             };

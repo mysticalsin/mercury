@@ -27,7 +27,7 @@ export function notchSettings(){
   const settings=block('',illustration(p)+
     setting('Width','',range('notchWidth','Width',80,130,5))+setting('Height','',range('notchHeight','Height',100,125,5))+
     `<div class="flex end">${open('Reset','reset-notch')}</div>`,'','','notch-size')+
-    block('Behaviour',setting('Live in the notch','Show work in progress. Questions and approval requests still appear when this is off.',toggle('live','Live in the notch'))+
+    block('Behavior',setting('Live in the notch','Show work in progress. Questions and approval requests still appear when this is off.',toggle('live','Live in the notch'))+
       setting('Show answers as cards','Include recent local results in the activity list.',toggle('cards','Show answers as cards'))+
       setting('At rest','Choose what to show when nothing is running.'+(outside?'':' Here the notch stays at the top of this window.'),choicesPref('rest','At rest',['Logo','Mercury']))+
       setting('On displays without a notch',`Keep the capsule visible at rest. Off, it appears only when there is activity${hotkey?' or you press '+hotkey+(outside?'':' in this window'):''}.`,toggle('showIdle','On displays without a notch'))+

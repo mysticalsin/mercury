@@ -481,7 +481,7 @@ async fn a_file_written_while_the_settings_were_saved_is_still_counted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_server_the_organisation_left_out_is_not_told_that_copies_stopped() {
+async fn a_server_the_organization_left_out_is_not_told_that_copies_stopped() {
     let (_case, owner, wire, _, _) = company().await;
     let mac = Mac::connect(&owner, &wire).await;
     mac.switch_on("").await.unwrap();

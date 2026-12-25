@@ -161,7 +161,7 @@ mod tests {
         std::fs::create_dir_all(&apps).unwrap();
         let source = bundle(&downloads, "Mercury.app", "dev.rain.mercury", "0.2.0");
         let target = apps.join("Mercury.app");
-        let neighbour = bundle(&apps, "Other.app", "com.example.other", "9.0");
+        let neighbor = bundle(&apps, "Other.app", "com.example.other", "9.0");
 
         assert_eq!(there(&source, &target), There::Free);
         install(&source, &target).unwrap();
@@ -178,7 +178,7 @@ mod tests {
             assert!(install(&source, &target).is_err());
             assert_eq!(told(&target, "CFBundleShortVersionString").as_deref(), Some(newer));
         }
-        assert!(neighbour.join("Contents/Info.plist").exists());
+        assert!(neighbor.join("Contents/Info.plist").exists());
         assert_eq!(std::fs::read_dir(&apps).unwrap().count(), 2, "nothing half made is left");
     }
 }

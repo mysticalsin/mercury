@@ -77,7 +77,7 @@ pub struct NoteItem {
     /// The encrypted title, tags and file names of a locked note. Stays on disk too.
     #[serde(default, skip_serializing)]
     pub sealed_meta: Option<String>,
-    /// Lets a locked note's title be recognised in other texts without keeping it.
+    /// Lets a locked note's title be recognized in other texts without keeping it.
     #[serde(default, skip_serializing)]
     pub title_marks: Vec<String>,
     #[serde(default)]

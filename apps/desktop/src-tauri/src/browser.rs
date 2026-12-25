@@ -52,7 +52,7 @@ fn open_folder<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     app.try_state::<Running>().and_then(|server| server.open_folder())
 }
 
-/// Read at every page: the person or the organisation may have switched it on since the window opened.
+/// Read at every page: the person or the organization may have switched it on since the window opened.
 /// A window follows links, so it cannot be allowed for one address only.
 /// Off while no folder is known.
 pub fn switched_off<R: Runtime>(app: &AppHandle<R>) -> bool {
@@ -63,7 +63,7 @@ pub fn switched_off<R: Runtime>(app: &AppHandle<R>) -> bool {
 pub fn refusal<R: Runtime>(app: &AppHandle<R>) -> String {
     let folder = open_folder(app);
     let way = if guard::policy::Policy::current(folder.as_deref()).on_device_only {
-        "Your organisation set this. Open the page in your own browser.".to_string()
+        "Your organization set this. Open the page in your own browser.".to_string()
     } else {
         format!("Open the page in your own browser, or {}.", guard::policy::switch())
     };

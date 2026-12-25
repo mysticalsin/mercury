@@ -88,7 +88,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 const NO_DEVICE: &str = "Talking needs Mercury for Mac.";
 
-/// Talking is dictation, so an organisation that switched that off has switched this off too.
+/// Talking is dictation, so an organization that switched that off has switched this off too.
 fn allowed(store: &Store) -> Result<(), String> {
     Policy::current(store.config.root().as_deref()).dictation().map_err(|refused| refused.message)
 }
@@ -316,7 +316,7 @@ fn drive(
         }
         if changed {
             looked = now();
-            // The organisation's rule applies at once, to a conversation that is going on too.
+            // The organization's rule applies at once, to a conversation that is going on too.
             over |= allowed(&store).is_err();
             for run in session.following() {
                 match room.chat.status(&run) {

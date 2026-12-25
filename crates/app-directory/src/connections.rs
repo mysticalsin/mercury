@@ -646,7 +646,7 @@ impl Apps {
                     Waiting::Here(listener) => listener.code(&state, server).await,
                     Waiting::Returned(handed) => match handed.await {
                         Ok(query) => oauth::outcome(&query, server),
-                        Err(_) => refuse("This sign-in was cancelled."),
+                        Err(_) => refuse("This sign-in was canceled."),
                     },
                 }
             };
@@ -674,7 +674,7 @@ impl Apps {
             port,
             stop: work.abort_handle(),
             done: work
-                .map(|w| w.unwrap_or_else(|_| refuse("This sign-in was cancelled.")))
+                .map(|w| w.unwrap_or_else(|_| refuse("This sign-in was canceled.")))
                 .boxed()
                 .shared(),
             state: one_time,

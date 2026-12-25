@@ -371,7 +371,7 @@ const THINGS: &str = "
         ('P1', 1, 0, 0, 'Refit', 1, NULL, NULL, 0, 'A1', NULL, NULL, 'Before summer'), ('H1', 2, 0, 0, 'Hull', 1, NULL, NULL, 0, NULL, 'P1', NULL, NULL),
         ('T1', 0, 0, 0, 'Paint', 1, 132800384, 132800640, 2, NULL, NULL, 'H1', NULL), ('T2', 0, 3, 0, 'Order paint', 1, NULL, NULL, 1, NULL, 'P1', NULL, NULL),
         ('T3', 0, 0, 0, 'Call the yard', 0, NULL, NULL, 0, NULL, NULL, NULL, NULL), ('T4', 0, 0, 0, 'Birthday', 1, NULL, NULL, 0, 'A1', NULL, NULL, 'cake'),
-        ('T5', 0, 0, 1, 'Thrown away', 0, NULL, NULL, 0, NULL, NULL, NULL, NULL), ('T6', 0, 2, 0, 'Cancelled', 0, NULL, NULL, 0, NULL, NULL, NULL, NULL);
+        ('T5', 0, 0, 1, 'Thrown away', 0, NULL, NULL, 0, NULL, NULL, NULL, NULL), ('T6', 0, 2, 0, 'Canceled', 0, NULL, NULL, 0, NULL, NULL, NULL, NULL);
     INSERT INTO TMChecklistItem (uuid, title, status, \"index\", task) VALUES ('C1', 'Primer', 3, 0, 'T1'), ('C2', 'Top coat', 0, 1, 'T1');";
 
 #[test]

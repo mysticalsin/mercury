@@ -6,7 +6,7 @@ import {scopeLabel} from './records.js'
 import {enabledSite} from './websites.js'
 
 const time=n=>date(n,{month:'short',day:'numeric'})+' · '+clock(n)
-const status={reading:'Reading website…',queued:'Queued',paused:'Paused',cancelled:'Cancelled',
+const status={reading:'Reading website…',queued:'Queued',paused:'Paused',cancelled:'Canceled',
   completed:'Check finished',partial:'Check finished with limits',failed:'Couldn’t read the website'}
 const sourceRows=plan=>{
   const sources=all('source').filter(s=>s.site===plan.id)

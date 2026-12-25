@@ -59,7 +59,7 @@ fn worded(refused: &Refused, both: bool) -> Response {
     (StatusCode::FORBIDDEN, Json(body)).into_response()
 }
 
-/// Speech needs no vault and knows nothing of the organisation, so both are asked here.
+/// Speech needs no vault and knows nothing of the organization, so both are asked here.
 #[cfg(feature = "desk")]
 pub(crate) async fn speech_rules(State(app): State<AppState>, request: Request, next: Next) -> Response {
     let path = request.uri().path();

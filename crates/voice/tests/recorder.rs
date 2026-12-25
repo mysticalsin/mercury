@@ -94,8 +94,8 @@ fn nothing_is_opened_without_consent_a_permission_or_a_device() {
 
     let (voice, device) = voice(dir.path());
     assert!(voice.recorder.start(Options::default()).unwrap_err().to_string().contains("Say that everyone"));
-    voice.recorder.allowed_is(Arc::new(|| Err("Your organisation has switched recording off.".into())));
-    assert!(voice.recorder.start(yes()).unwrap_err().to_string().contains("organisation"));
+    voice.recorder.allowed_is(Arc::new(|| Err("Your organization has switched recording off.".into())));
+    assert!(voice.recorder.start(yes()).unwrap_err().to_string().contains("organization"));
     assert_eq!((device.open(), voice.meetings.list().len()), (0, 0));
 }
 

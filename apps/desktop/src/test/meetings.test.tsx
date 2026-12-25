@@ -510,7 +510,7 @@ describe("files", () => {
     expect(screen.getByRole("progressbar", { name: "Transcribing call.mp3" })).toBeInTheDocument();
     click("Cancel next.mp3");
     click("Cancel call.mp3");
-    await waitFor(() => expect(screen.getAllByText("Cancelled")).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByText("Canceled")).toHaveLength(2));
     expect(keptText("meeting.transcript")).toBe("");
     answer();
   });

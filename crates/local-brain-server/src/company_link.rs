@@ -152,12 +152,12 @@ pub fn take(id: &str) -> Option<Opening> {
     ready().remove(id)
 }
 
-/// The organisation may name the one server there is.
+/// The organization may name the one server there is.
 fn permitted(root: &Path, address: &str) -> Result<()> {
     let policy = guard::policy::Policy::current(Some(root));
     let other = policy.enterprise_server.as_deref().is_some_and(|named| !same_origin(named, address));
     if policy.damaged || other {
-        return Err(no("Your organisation does not allow this company server."));
+        return Err(no("Your organization does not allow this company server."));
     }
     Ok(())
 }
@@ -363,7 +363,7 @@ impl Companies {
     pub async fn disconnect(&self, root: &Path, id: &str) -> Result<bool> {
         let company = self.find(id)?;
         actions::noted(root, &Act { kind: "disconnect", destination: &company.address, outcome: "Disconnected this Mac", ..Act::default() });
-        // The person's yes to Disconnect covers telling that server. An organisation's rule has no exception.
+        // The person's yes to Disconnect covers telling that server. An organization's rule has no exception.
         let told = match self.key(&company) {
             Ok(key) if !guard::policy::Policy::current(Some(root)).on_device_only => sign_out(&company.address, &key).await.is_ok(),
             _ => false,
@@ -662,7 +662,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nothing_is_contacted_without_the_yes_or_against_the_organisation() {
+    async fn nothing_is_contacted_without_the_yes_or_against_the_organization() {
         let (_home, companies, root) = folders();
         // A new folder is on-device only.
         let why = companies.connect(root.path(), "https://company.invalid", "K7QM2HXP", "").await.unwrap_err();
@@ -670,11 +670,11 @@ mod tests {
         let named = guard::policy::Policy { enterprise_server: Some("https://ours.invalid".into()), ..Default::default() };
         guard::policy::set_for_test(root.path(), named);
         let why = companies.connect(root.path(), "https://company.invalid", "K7QM2HXP", "").await.unwrap_err();
-        assert!(why.message.contains("organisation"), "{}", why.message);
+        assert!(why.message.contains("organization"), "{}", why.message);
     }
 
     #[tokio::test]
-    async fn a_server_the_organisation_left_out_is_not_asked_who_owns_it() {
+    async fn a_server_the_organization_left_out_is_not_asked_who_owns_it() {
         let server = fake(json!(CONNECT), true).await;
         let (_home, companies, root) = folders();
         let (company, _) = companies.connect(root.path(), &server.address, "K7QM2HXP", "").await.unwrap();

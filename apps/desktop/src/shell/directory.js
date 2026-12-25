@@ -46,7 +46,7 @@ window.addEventListener('workspace-changing',()=>{
 })
 
 const statusText={connected:'Connected',needs_sign_in:'Needs sign in',unreachable:'Can’t reach'}
-const status=c=>c.forbidden?'Set by your organisation':c.blocked?'Blocked by On-device only':statusText[c.status]||c.status
+const status=c=>c.forbidden?'Set by your organization':c.blocked?'Blocked by On-device only':statusText[c.status]||c.status
 const offText=()=>'On-device only is on, so online apps, your own servers on other computers and connected programs are off. To use them, turn it off under Settings, Models and keys.'
 
 /** Not working for a reason the person can put right from here. */
@@ -94,8 +94,8 @@ export function appDirectory(){
   return block('Apps',
     (connected.onDeviceOnly?setting('On-device only',offText(),open('Open','go','settings/plans',true),'','Shield'):'')+
     (rows||setting('No app yet','Connect one below. No agent can use it until you allow that agent.'))+
-    setting('Add your own MCP server',connected.noCustomServers?'Set by your organisation.':'Connect a server by its address.',connected.noCustomServers?button('Add server','own-server','','btn','disabled'):open('Add server','own-server'),'','Plus')+
-    (offered('localTools')?setting('Run an MCP program',connected.noPrograms?'Set by your organisation.':'A server that runs as a program on this computer.',connected.noPrograms?button('Add program','own-program','','btn','disabled'):open('Add program','own-program'),'','Terminal'):''),
+    setting('Add your own MCP server',connected.noCustomServers?'Set by your organization.':'Connect a server by its address.',connected.noCustomServers?button('Add server','own-server','','btn','disabled'):open('Add server','own-server'),'','Plus')+
+    (offered('localTools')?setting('Run an MCP program',connected.noPrograms?'Set by your organization.':'A server that runs as a program on this computer.',connected.noPrograms?button('Add program','own-program','','btn','disabled'):open('Add program','own-program'),'','Terminal'):''),
     'each asks before it changes anything')+
     block('App directory',`<div class="setting-row">${searchField('Search apps',`data-focus="app-query" value="${h(query)}"`)}</div>${appRows()}`,
       directory.apps.length+' apps')

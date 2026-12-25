@@ -100,7 +100,7 @@ pub(super) struct Plain {
 }
 
 impl Plain {
-    /// Without its path, which is only recognised from then on.
+    /// Without its path, which is only recognized from then on.
     fn kept(mut self) -> Self {
         let salt = &Uuid::new_v4().simple().to_string()[..16];
         self.at = format!("{salt}:{}", digest(salt, &self.path));

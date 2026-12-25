@@ -365,7 +365,7 @@ mod tests {
     #[test]
     fn questions_and_objections_are_told_from_the_rest() {
         for yes in [
-            "What does the licence cost per year?",
+            "What does the license cost per year?",
             "How would that work for us",
             "That seems too expensive for our team.",
             "Mais le délai est court.",

@@ -96,7 +96,7 @@ fn home(s: &super::Inner) -> Option<PathBuf> {
     lock(&HOMES).get(s.store.path()).cloned()
 }
 
-/// Folders an organisation closed to Mercury are not looked into.
+/// Folders an organization closed to Mercury are not looked into.
 fn open_folders(s: &super::Inner) -> Vec<(usize, PathBuf)> {
     let Some(home) = home(s) else { return vec![] };
     let policy = ::guard::policy::Policy::current(s.store.config.vault.as_deref());
@@ -285,7 +285,7 @@ const WORDS: [(&str, &str, &str); 12] = [
     ("Bug fixer", r"(?i)\b(fix|bug|broken|crash\w*|error|fails?|failing|not working)\b",
         "Finds why something fails and proposes the smallest fix, with a way to check that it worked."),
     ("Test writer", r"(?i)\b(tests?|coverage)\b",
-        "Writes tests for what a person would notice and says which behaviour each one protects."),
+        "Writes tests for what a person would notice and says which behavior each one protects."),
     ("Code reviewer", r"(?i)\b(review|second opinion|look over|audit)\b",
         "Reviews a change for mistakes, risks and needless complexity, the most serious first."),
     ("Release writer", r"(?i)\b(release notes|changelog|commit message|pull request|pr description)\b",

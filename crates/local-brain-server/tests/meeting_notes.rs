@@ -144,7 +144,7 @@ async fn a_recording_cut_off_by_the_end_of_mercury_is_finished_at_the_next_start
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn no_recording_is_written_out_at_the_start_when_the_organisation_has_turned_speech_off() {
+async fn no_recording_is_written_out_at_the_start_when_the_organization_has_turned_speech_off() {
     let dir = tempfile::tempdir().unwrap();
     {
         let server = serve(dir.path().into()).await;

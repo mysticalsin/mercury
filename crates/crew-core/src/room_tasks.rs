@@ -131,7 +131,7 @@ fn update(ctx: &Ctx, p: Update) -> Result<Entry> {
         Operation::Cancel => {
             allow(manages)?;
             item.set("state", "cancelled");
-            "Cancelled"
+            "Canceled"
         }
         Operation::Reassign => {
             allow(manages)?;
@@ -204,7 +204,7 @@ pub(crate) fn came_back(ctx: &Ctx, id: &str, why: &str) -> Result<()> {
 pub(crate) fn close(ctx: &Ctx, id: &str, why: &str) -> Result<()> {
     if let Some(mut task) = ctx.load(id)?.filter(active) {
         task.set("state", "cancelled");
-        record(&mut task, "Cancelled", "", why, now());
+        record(&mut task, "Canceled", "", why, now());
         ctx.save(&mut task)?;
     }
     Ok(())
@@ -222,7 +222,7 @@ pub fn retire(ctx: &Ctx, room: &Entry, leaving: &HashSet<String>) -> Result<()> 
             continue;
         }
         task.set("state", "cancelled");
-        record(&mut task, "Cancelled", "", "A participant left this room.", now());
+        record(&mut task, "Canceled", "", "A participant left this room.", now());
         ctx.save(&mut task)?;
     }
     Ok(())

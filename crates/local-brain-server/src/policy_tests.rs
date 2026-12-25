@@ -1,4 +1,4 @@
-//! What the organisation's settings and On-device only refuse, asked over HTTP as the interface
+//! What the organization's settings and On-device only refuse, asked over HTTP as the interface
 //! does. Nothing here reaches another computer: every case stops before a request is made.
 
 use guard::policy::{Policy, set_for_test};
@@ -34,9 +34,9 @@ fn refused((status, body): (u16, Value)) -> Value {
     body
 }
 
-fn by_the_organisation(answer: (u16, Value)) {
+fn by_the_organization(answer: (u16, Value)) {
     let body = refused(answer);
-    assert!(body["detail"].as_str().unwrap().contains("organisation"), "{body}");
+    assert!(body["detail"].as_str().unwrap().contains("organization"), "{body}");
     assert!(body["ask"].is_null(), "{body}");
 }
 
@@ -52,9 +52,9 @@ async fn only_listed_providers_and_models_can_be_chosen() {
         },
     );
     let other = json!({ "provider": "anthropic", "model": "listed" });
-    by_the_organisation(post(&mercury, "/api/connect/llm", other, None).await);
+    by_the_organization(post(&mercury, "/api/connect/llm", other, None).await);
     let unlisted = json!({ "provider": "ollama", "model": "unlisted" });
-    by_the_organisation(post(&mercury, "/api/connect/llm", unlisted, None).await);
+    by_the_organization(post(&mercury, "/api/connect/llm", unlisted, None).await);
     let (status, body) = post(
         &mercury,
         "/api/connect/llm",
@@ -76,7 +76,7 @@ async fn own_tool_servers_can_be_switched_off() {
         },
     );
     let server = json!({ "name": "Here", "url": "http://127.0.0.1:1/mcp" });
-    by_the_organisation(post(&mercury, "/api/custom-mcp", server, None).await);
+    by_the_organization(post(&mercury, "/api/custom-mcp", server, None).await);
 }
 
 #[tokio::test]
@@ -92,7 +92,7 @@ async fn only_listed_account_apps_can_be_used() {
     let root = mercury.vault().root().to_path_buf();
     assert!(crate::oauth::may_use(&root, crate::oauth::OAuthProvider::Github).is_ok());
     let why = crate::oauth::may_use(&root, crate::oauth::OAuthProvider::Slack).unwrap_err();
-    assert!(why.contains("organisation"), "{why}");
+    assert!(why.contains("organization"), "{why}");
 }
 
 #[tokio::test]
@@ -106,9 +106,9 @@ async fn a_managed_on_device_only_cannot_be_switched_off() {
         },
     );
     let cloud = json!({ "modelMode": "cloud_enabled" });
-    by_the_organisation(post(&mercury, "/api/privacy", cloud, None).await);
+    by_the_organization(post(&mercury, "/api/privacy", cloud, None).await);
     let finished = json!({ "selectedPosture": "cloud_enabled" });
-    by_the_organisation(post(&mercury, "/api/onboarding/complete", finished, None).await);
+    by_the_organization(post(&mercury, "/api/onboarding/complete", finished, None).await);
     let (_, shown) = mercury.ask(Method::GET, "/api/privacy", Value::Null).await;
     assert_eq!(
         (shown["modelMode"].as_str(), shown["managed"].as_bool()),
@@ -157,8 +157,8 @@ async fn downloads_ask_once_and_name_the_address() {
             ..Policy::default()
         },
     );
-    by_the_organisation(post(&mercury, &path, Value::Null, Some(&listed[0].url)).await);
-    by_the_organisation(post(&mercury, &spelled, Value::Null, Some(&listed[0].url)).await);
+    by_the_organization(post(&mercury, &path, Value::Null, Some(&listed[0].url)).await);
+    by_the_organization(post(&mercury, &spelled, Value::Null, Some(&listed[0].url)).await);
 }
 
 #[tokio::test]
@@ -209,7 +209,7 @@ async fn dictation_and_recording_can_be_switched_off() {
         },
     );
     for path in ["/api/voice/dictation", "/api/voice/transcribe", "/api/voice/meetings"] {
-        by_the_organisation(post(&mercury, path, Value::Null, None).await);
+        by_the_organization(post(&mercury, path, Value::Null, None).await);
     }
 }
 
@@ -244,7 +244,7 @@ async fn the_company_server_is_the_one_named_or_the_one_the_person_confirms() {
             ..Policy::default()
         },
     );
-    by_the_organisation(
+    by_the_organization(
         post(
             &mercury,
             "/api/enterprise/connect",
@@ -267,7 +267,7 @@ async fn the_company_server_is_the_one_named_or_the_one_the_person_confirms() {
             ..Policy::default()
         },
     );
-    by_the_organisation(post(&mercury, "/api/enterprise/connect", connect(server), Some(server)).await);
+    by_the_organization(post(&mercury, "/api/enterprise/connect", connect(server), Some(server)).await);
 }
 
 #[tokio::test]

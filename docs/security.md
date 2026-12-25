@@ -13,7 +13,7 @@ For IT and security teams. Outside addresses are in [outbound.md](outbound.md).
 
 On-device only is on for a new installation. While it is on, agents and schedules send nothing to
 another computer, and Mercury asks before each web page, download or company server that a person asks for. An
-organisation can hold it on and limit providers, models, apps, folders and features ([admin.md](admin.md)). What it
+organization can hold it on and limit providers, models, apps, folders and features ([admin.md](admin.md)). What it
 covers exactly is in [outbound.md](outbound.md).
 
 Switching it off is remembered in two places: the notes folder, and Mercury's own state folder on this Mac, for that
@@ -40,7 +40,7 @@ Mercury looks into `~/.claude/projects` and `~/.codex/sessions` only when a pers
 sizes and dates. Files are opened only after a yes, which is written into the record of actions. Only the person's own
 messages are used. Code, paths, addresses and what looks like a secret are dropped as they are read; this is a filter,
 not a guarantee. What is read stays in memory, is grouped by words or by a model that runs on this Mac, and is never
-sent to another computer. Only the job descriptions the person keeps are stored. An organisation's list of allowed
+sent to another computer. Only the job descriptions the person keeps are stored. An organization's list of allowed
 folders applies.
 
 ## The Brain
@@ -123,7 +123,7 @@ with the same risk and input.
 
 Off for every account until you switch it on. While it is on, Mercury sends only read requests to that account: the
 headers and first lines of recent mail, mentions and direct messages, unanswered invitations, assigned issues and
-requested reviews. The requests follow your organisation's rules and On-device only, and each look
+requested reviews. The requests follow your organization's rules and On-device only, and each look
 is a row in the record of actions. Mercury keeps the sender, a title, about 200 characters and a link, never the whole
 message. All of it is screened like any other text from outside, and the list your lead agent reads says only what kind
 of thing waits. A model sorts only on this computer, unless you allowed a cloud model for that account. The entries
@@ -260,7 +260,7 @@ key covers, and whatever that app sends to its own service is outside Mercury's 
 Speech is turned into text by Apple's Speech framework with on-device recognition required. A language without an
 on-device model is refused; there is no server fallback and nothing is downloaded. Replies are read by the voices
 installed on the Mac. Sound is never written to disk or sent. The words are kept only as the chat message. Words
-that were not sent stay in memory for at most ten minutes. Nothing said can approve a card. An organisation that
+that were not sent stay in memory for at most ten minutes. Nothing said can approve a card. An organization that
 switches off dictation switches off talking as well, also during a conversation.
 
 ## Logs and diagnostics

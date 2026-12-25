@@ -190,7 +190,7 @@ async fn signing_in_keeps_the_token_sealed() {
 }
 
 #[tokio::test]
-async fn the_address_the_organisation_names_counts_before_any_sign_in() {
+async fn the_address_the_organization_names_counts_before_any_sign_in() {
     let mercury = Mercury::open().await;
     let root = mercury.vault().root().to_path_buf();
     let named = "https://brain.example/bridge";

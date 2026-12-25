@@ -111,7 +111,7 @@ on('tool-refresh',(_,el)=>edit(el,async values=>{
 }))
 on('tool-disconnect',id=>{
   const versions=rev(get(id))
-  confirmAction('Disconnect this server?','Pending requests will be cancelled. Previous receipts stay in your private chats.',
+  confirmAction('Disconnect this server?','Pending requests will be canceled. Previous receipts stay in your private chats.',
     'Disconnect',()=>action('tool.disconnect',versions),true)
 })
 

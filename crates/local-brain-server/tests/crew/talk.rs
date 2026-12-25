@@ -163,7 +163,7 @@ async fn spoken_words_become_a_chat_message_and_the_reply_is_read_in_the_chosen_
 }
 
 #[tokio::test]
-async fn the_organisation_can_switch_talking_off() {
+async fn the_organization_can_switch_talking_off() {
     let (case, vault) = (Case::new(), tempfile::tempdir().unwrap());
     let me = case.serve_with(Config { vault: Some(vault.path().into()), ..config(OWNER) }, 0, None).await;
     let made = me.post("/api/workspaces", json!({"name": "Studio"})).await;
@@ -179,7 +179,7 @@ async fn the_organisation_can_switch_talking_off() {
     until(|| speech.0.ears.lock().unwrap().is_none()).await;
 
     let why = refused(me.try_post("/api/talk/start", start).await, 403).await;
-    assert!(why.contains("organisation"), "{why}");
+    assert!(why.contains("organization"), "{why}");
     assert!(speech.0.ears.lock().unwrap().is_none());
     let shown = me.get(&format!("/api/talk?workspace={wid}")).await;
     assert_eq!(shown["why"], why, "{shown}");

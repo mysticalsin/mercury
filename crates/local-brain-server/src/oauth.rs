@@ -678,7 +678,7 @@ pub fn list_oauth_providers(
         .collect()
 }
 
-/// Whether the organisation allows this account app.
+/// Whether the organization allows this account app.
 pub(crate) fn may_use(vault_root: &Path, provider: OAuthProvider) -> Result<(), String> {
     let policy = guard::policy::Policy::current(Some(&company_of(vault_root)));
     policy.app(&[provider.display_name(), provider.id()]).map_err(|why| why.message)

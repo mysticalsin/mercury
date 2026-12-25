@@ -8,7 +8,7 @@ export const unfinished=t=>t.state==='open'||t.state==='blocked'
 const person=address=>address===s.ws.actor?'You':who(address)
 const people=room=>[room.owner,...room.members]
 const stamp=t=>date(t)+' · '+clock(t)
-const state=t=>({open:'Open',blocked:'Blocked',completed:'Completed',cancelled:'Cancelled'})[t.state]
+const state=t=>({open:'Open',blocked:'Blocked',completed:'Completed',cancelled:'Canceled'})[t.state]
 const target=t=>[t.id,t.version].join('|')
 
 export function roomBar(room){

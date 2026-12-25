@@ -96,10 +96,10 @@ function appearance(){
   const colors=Object.entries(accents).map(([name,color])=>button(`<i style="background:${name==='Default'?defaultAccent[p.look]:color}"></i>`,'setting','personal|accent|'+name,'accent-swatch'+selected(p.accent===name),`aria-label="${name} accent" aria-pressed="${p.accent===name}"`)).join('')
   const icons=Object.entries(appIcons).map(([name,color])=>button(mark(35),'setting','personal|icon|'+name,'icon-swatch'+selected(p.icon===name),`aria-label="${name} app icon" aria-pressed="${p.icon===name}" style="--icon-bg:${color};--icon-fg:${name==='Graphite'?'white':'#111'}"`)).join('')
   return block('Look',`<div class="look-row">${themes}</div>`,'','','looks')+
-    block('Colour and text',
+    block('Color and text',
       setting('Accent','Switches that are on, focus, and what’s live.',`<div class="swatches">${colors}</div>`)+
       setting('App icon',onServer()?'The mark beside the name of your workspace.':'In the local app while it runs.',`<div class="swatches">${icons}</div>`,'app-icon-row')+
-      setting('Agent colours','Each agent in its own colour, or tinted to the Look.',choicesPref('tinted','Agent colours',[[false,'Their own'],[true,'Tinted']]))+
+      setting('Agent colors','Each agent in its own color, or tinted to the Look.',choicesPref('tinted','Agent colors',[[false,'Their own'],[true,'Tinted']]))+
       setting('Text size','Text and spacing across the app.',choicesPref('scale','Text size',[[90,'Smaller'],[100,'Default'],[110,'Larger'],[125,'Largest']]))+
       (can('glass')?setting('Translucent window','Lets the desktop show faintly behind the top bar, rail, lists and foot bar. Always solid in the Light look and with Reduce Transparency.',toggle('glass','Translucent window')):'')+
       '<div class="type-sample">This is how text looks at this size. 0123456789</div>','','','colours')
@@ -218,13 +218,13 @@ function mercury(){
       (offered('notch')?setting('Work and decisions','See activity in the notch.',open('Notch','go','settings/notch',true)):''))
 }
 function about(){
-  return block('About',setting('Version',__MERCURY_BUILD__?'Build '+__MERCURY_BUILD__:'',muted(__MERCURY_VERSION__))+setting('Licences','The open source parts inside Mercury, and their licence texts.',open('Show','licences')))
+  return block('About',setting('Version',__MERCURY_BUILD__?'Build '+__MERCURY_BUILD__:'',muted(__MERCURY_VERSION__))+setting('Licenses','The open source parts inside Mercury, and their license texts.',open('Show','licences')))
 }
 on('licences',async()=>{
   const reply=await fetch('/licences.txt')
   // A server without the file answers with a refusal, not with a list.
-  if(!reply.ok)throw new ApiError('This copy of Mercury has no licence list.',reply.status)
-  dialog('Licences',`<pre class="licences" tabindex="0">${h(await reply.text())}</pre>
+  if(!reply.ok)throw new ApiError('This copy of Mercury has no license list.',reply.status)
+  dialog('Licenses',`<pre class="licences" tabindex="0">${h(await reply.text())}</pre>
     <footer class="form-end">${button('Close','dismiss','','quiet')}</footer>`,{form:false,width:680,showClose:false})
 })
 const pages={profile,appearance,notifications:notificationSettings,privacy,run:runDefaults,devices,mercury,hover:hoverSettings,notch:notchSettings,dock:dockSettings,workspace:()=>workspaceSettings()+outsideSettings(),plans,connected,connections,about,server:()=>serverRestored()+serverPeople()+serverBackup(),deciding,secrets}

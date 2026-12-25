@@ -46,7 +46,7 @@ function calendar(report){
   </div>
   <div class="line activity-legend">
     <small>${format(first)} – ${format(today)}</small>
-    <small class="flex" aria-label="Colour scale from no messages to ten or more">Less ${[0,1,2,3,4].map(n=>`<i class="day-dot" data-level="${n}"></i>`).join('')} More</small>
+    <small class="flex" aria-label="Color scale from no messages to ten or more">Less ${[0,1,2,3,4].map(n=>`<i class="day-dot" data-level="${n}"></i>`).join('')} More</small>
   </div>
   <small id="calendar-help" class="sr">Up and down move one day. Left and right move a week. Home and End jump to the first and last day. Press Enter to open a day.</small>
   <div class="activity-note">

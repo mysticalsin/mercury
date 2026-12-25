@@ -1,4 +1,4 @@
-//! The organisation's settings and On-device only on the workspace's routes.
+//! The organization's settings and On-device only on the workspace's routes.
 
 use std::sync::Arc;
 
@@ -23,9 +23,9 @@ async fn server(case: &Case, vault: &TempDir, change: impl FnOnce(&mut Config)) 
     (me, made["id"].as_str().unwrap().to_string())
 }
 
-async fn by_the_organisation(reply: reqwest::Response) {
+async fn by_the_organization(reply: reqwest::Response) {
     let why = refused(reply, 403).await;
-    assert!(why.contains("organisation"), "{why}");
+    assert!(why.contains("organization"), "{why}");
 }
 
 #[tokio::test]
@@ -55,11 +55,11 @@ async fn a_page_is_read_by_hand_only_after_a_yes_to_its_address() {
             ..Policy::default()
         },
     );
-    by_the_organisation(me.try_post(&path, body).await).await;
+    by_the_organization(me.try_post(&path, body).await).await;
 }
 
 #[tokio::test]
-async fn an_outside_agent_is_a_server_the_organisation_can_forbid() {
+async fn an_outside_agent_is_a_server_the_organization_can_forbid() {
     let (case, vault) = (Case::new(), tempfile::tempdir().unwrap());
     let (me, wid) = server(&case, &vault, |config| {
         config.agent_origins = vec!["http://127.0.0.1:9".into()]
@@ -73,11 +73,11 @@ async fn an_outside_agent_is_a_server_the_organisation_can_forbid() {
         },
     );
     let card = json!({"url": "http://127.0.0.1:9/card"});
-    by_the_organisation(me.try_post(&format!("/api/w/{wid}/outside"), card).await).await;
+    by_the_organization(me.try_post(&format!("/api/w/{wid}/outside"), card).await).await;
 }
 
 #[tokio::test]
-async fn apps_programs_and_own_servers_follow_the_organisation() {
+async fn apps_programs_and_own_servers_follow_the_organization() {
     let (case, vault) = (Case::new(), tempfile::tempdir().unwrap());
     let hub = Hub::open(Settings::new(case.folder(), || false)).unwrap();
     let (me, _) = server(&case, &vault, |config| {
@@ -92,11 +92,11 @@ async fn apps_programs_and_own_servers_follow_the_organisation() {
     };
     set_for_test(&case.folder(), strict);
     let app = json!({"app": "GitHub", "method": "token", "values": {}});
-    by_the_organisation(me.try_post("/api/connections", app).await).await;
+    by_the_organization(me.try_post("/api/connections", app).await).await;
     let own = json!({"name": "Here", "url": "http://127.0.0.1:1/mcp"});
-    by_the_organisation(me.try_post("/api/connections/server", own).await).await;
+    by_the_organization(me.try_post("/api/connections/server", own).await).await;
     let program = json!({"name": "Tool", "program": "/usr/bin/true"});
-    by_the_organisation(me.try_post("/api/connections/program", program).await).await;
+    by_the_organization(me.try_post("/api/connections/program", program).await).await;
     let shown = me.get("/api/connections").await;
     assert_eq!(
         (shown["noCustomServers"].as_bool(), shown["noPrograms"].as_bool()),
@@ -105,7 +105,7 @@ async fn apps_programs_and_own_servers_follow_the_organisation() {
 }
 
 #[tokio::test]
-async fn hover_cannot_be_switched_on_when_the_organisation_says_no() {
+async fn hover_cannot_be_switched_on_when_the_organization_says_no() {
     let (case, vault) = (Case::new(), tempfile::tempdir().unwrap());
     let (me, _) = server(&case, &vault, |_| {}).await;
     // Hover looks the policy up by the open vault, else the one named at the start.
@@ -116,12 +116,12 @@ async fn hover_cannot_be_switched_on_when_the_organisation_says_no() {
             ..Policy::default()
         },
     );
-    by_the_organisation(me.try_post("/api/hover/start", json!({})).await).await;
+    by_the_organization(me.try_post("/api/hover/start", json!({})).await).await;
     assert_eq!(me.get("/api/hover").await["forbidden"], true);
 }
 
 #[tokio::test]
-async fn only_folders_the_organisation_allows_can_be_connected() {
+async fn only_folders_the_organization_allows_can_be_connected() {
     let (case, vault) = (Case::new(), tempfile::tempdir().unwrap());
     let (me, _) = server(&case, &vault, |_| {}).await;
     // Not a hidden name, which is refused for its own reason.
@@ -134,7 +134,7 @@ async fn only_folders_the_organisation_allows_can_be_connected() {
             ..Policy::default()
         },
     );
-    by_the_organisation(me.try_post("/api/computer", choice.clone()).await).await;
+    by_the_organization(me.try_post("/api/computer", choice.clone()).await).await;
     set_for_test(
         vault.path(),
         Policy {

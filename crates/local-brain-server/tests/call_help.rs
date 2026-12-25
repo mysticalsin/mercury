@@ -101,7 +101,7 @@ async fn call(dir: &Path, with_model: bool) -> Call {
     let id = voice.meetings.start(Options { consent: true, ..Options::default() }).unwrap().id;
     let call = Call { base, model: Ollama::default(), voice, script, id };
     for (title, body) in [
-        ("Atlas licence pricing", "The Atlas licence costs 12 euro per seat each month."),
+        ("Atlas licence pricing", "The Atlas license costs 12 euro per seat each month."),
         ("Offsite", "The offsite is in Lyon in May."),
     ] {
         let (status, saved) = call.send("POST", "notes", json!({ "title": title, "body": body })).await;
@@ -162,7 +162,7 @@ async fn a_question_is_answered_from_the_notes_and_names_the_right_one() {
     let dir = tempfile::tempdir().unwrap();
     let call = call(dir.path(), true).await;
     call.says_model("It is 12 euro per seat each month [1].");
-    let lines = call.ask("What does the Atlas licence cost per seat?").await;
+    let lines = call.ask("What does the Atlas license cost per seat?").await;
     assert_eq!((&lines[0]["kind"], &lines[0]["sources"][0]["title"]), (&json!("sources"), &json!("Atlas licence pricing")), "{lines:?}");
     assert_eq!(lines[1]["kind"], "text");
     assert_eq!(lines.last().unwrap()["text"], "It is 12 euro per seat each month [1].");
@@ -205,14 +205,14 @@ async fn a_verdict_is_given_only_with_words_that_stand_in_a_note() {
     let none = check("Zebras migrate across glaciers.").await;
     assert_eq!((&none["verdict"], call.asked().is_empty()), (&json!("unknown"), true), "{none}");
 
-    call.says_model(r#"{"verdict": "differs", "source": 1, "quote": "the licence costs 30 euro per seat"}"#);
-    let invented = check("The Atlas licence costs 30 euro per seat.").await;
+    call.says_model(r#"{"verdict": "differs", "source": 1, "quote": "the license costs 30 euro per seat"}"#);
+    let invented = check("The Atlas license costs 30 euro per seat.").await;
     assert_eq!(invented["verdict"], "unknown", "{invented}");
 
     call.says_model(r#"{"verdict": "differs", "source": 1, "quote": "costs 12 euro per seat"}"#);
-    call.says(Speaker::Others, "The Atlas licence costs 30 euro per seat.");
+    call.says(Speaker::Others, "The Atlas license costs 30 euro per seat.");
     let found = check("").await;
-    assert_eq!(found["statement"], "The Atlas licence costs 30 euro per seat.");
+    assert_eq!(found["statement"], "The Atlas license costs 30 euro per seat.");
     assert_eq!((&found["verdict"], &found["source"]["title"]), (&json!("differs"), &json!("Atlas licence pricing")), "{found}");
     assert_eq!(found["quote"], "costs 12 euro per seat");
 }
@@ -223,7 +223,7 @@ async fn with_on_device_only_a_model_outside_is_not_asked_and_the_person_is_told
     let call = call(dir.path(), false).await;
     let choice = json!({ "provider": "anthropic", "model": "m", "api_key": "sk-ant-invented-1" });
     assert_eq!(call.send("POST", "connect/llm", choice).await.0, 200);
-    let lines = call.ask("What does the Atlas licence cost?").await;
+    let lines = call.ask("What does the Atlas license cost?").await;
     let note = lines.last().unwrap()["note"].as_str().unwrap();
     assert!(note.starts_with("On-device only is on."), "{lines:?}");
     assert_eq!(lines[0]["sources"][0]["title"], "Atlas licence pricing");
@@ -232,7 +232,7 @@ async fn with_on_device_only_a_model_outside_is_not_asked_and_the_person_is_told
     call.model.passes_on.store(true, std::sync::atomic::Ordering::Relaxed);
     let choice = json!({ "provider": "ollama", "endpoint": call.model.start().await, "model": "small:1b" });
     assert_eq!(call.send("POST", "connect/llm", choice).await.0, 200);
-    let lines = call.ask("What does the Atlas licence cost?").await;
+    let lines = call.ask("What does the Atlas license cost?").await;
     assert!(lines.last().unwrap()["note"].as_str().unwrap().starts_with("On-device only is on."), "{lines:?}");
     assert_eq!(call.asked(), "");
 }
@@ -242,13 +242,13 @@ async fn a_question_of_the_others_gets_one_suggestion_and_a_late_one_none() {
     let dir = tempfile::tempdir().unwrap();
     let call = call(dir.path(), true).await;
     call.says_model("Say it is 12 euro per seat each month.");
-    call.says(Speaker::You, "What does the Atlas licence cost per seat?");
+    call.says(Speaker::You, "What does the Atlas license cost per seat?");
     let (_, mine) = call.send("GET", "call/hint?after=0", Value::Null).await;
     assert_eq!(mine["hint"], Value::Null, "one's own question gets none: {mine}");
 
-    let (status, saved) = call.send("POST", "notes", json!({ "title": "Atlas licence history", "body": "The Atlas licence cost 9 euro per seat before." })).await;
+    let (status, saved) = call.send("POST", "notes", json!({ "title": "Atlas licence history", "body": "The Atlas license cost 9 euro per seat before." })).await;
     assert!(status < 300, "{saved}");
-    call.says(Speaker::Others, "What does the Atlas licence cost per seat?");
+    call.says(Speaker::Others, "What does the Atlas license cost per seat?");
     let (_, found) = call.send("GET", "call/hint?after=1", Value::Null).await;
     assert_eq!(found["hint"]["text"], "Say it is 12 euro per seat each month.", "{found}");
     // The model is given one passage, so the note named is the one the sentence comes from.

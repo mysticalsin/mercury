@@ -76,7 +76,7 @@ on('agent-share',async id=>{
   dialog('Share a copy',`<p class="dialog-hint">The copy holds its instructions, its skills, the tools and apps it works with, its schedules (paused when it arrives) and your name. Chats, files, memory and connections stay here.</p>
     ${list.length?`<div class="stack"><strong>Looks private</strong>
       ${list.map(item=>`<small>${h(item.kind)}: ${h(short(item))} · in ${h(item.where)}</small>`).join('')}</div>`:
-      '<p>No names of members, addresses, numbers, links or keys were recognised. Read it anyway.</p>'}
+      '<p>No names of members, addresses, numbers, links or keys were recognized. Read it anyway.</p>'}
     ${blocked?`<p role="alert" class="danger">It holds what looks like a key, a password or a sign-in line. Take it out of the agent, then share again.</p>`:''}
     <pre>${h(content)}</pre>
     ${blocked?`<div class="flex end">${button('Close','dismiss','','quiet')}${button('Edit agent','agent-edit',a.id,'btn')}</div>`:footer('Download copy')}`,

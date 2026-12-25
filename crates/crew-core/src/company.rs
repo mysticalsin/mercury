@@ -74,7 +74,7 @@ fn held(ctx: &Ctx) -> Result<Entry> {
     }
 }
 
-/// How a removed or corrected fact is recognised when a page says it again.
+/// How a removed or corrected fact is recognized when a page says it again.
 fn trace(field: &str, text: &str) -> String {
     let words: Vec<_> = text.split_whitespace().collect();
     format!("{field}:{}", words.join(" ").to_lowercase())

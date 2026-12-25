@@ -195,7 +195,7 @@ async fn insights(State(app): App) -> Answer {
     app.work(|v| Ok(Json(json!(crate::overview(v).insights)))).await
 }
 
-/// The settings in force. `managed` says that the organisation holds "on-device only" on.
+/// The settings in force. `managed` says that the organization holds "on-device only" on.
 fn privacy_in_force(root: &std::path::Path) -> Value {
     let mut settings = load_privacy_settings(root);
     let managed = Policy::current(Some(root)).on_device_only;
@@ -208,10 +208,10 @@ fn privacy_in_force(root: &std::path::Path) -> Value {
     shown
 }
 
-/// Refused before anything is saved, so that nothing changes when the organisation's rule ends.
+/// Refused before anything is saved, so that nothing changes when the organization's rule ends.
 fn may_choose(root: &std::path::Path, model_mode: &str) -> Result<(), Fault> {
     if model_mode == "cloud_enabled" && Policy::current(Some(root)).on_device_only {
-        let why = "Set by your organisation: on-device only. It cannot be switched off on this Mac.";
+        let why = "Set by your organization: on-device only. It cannot be switched off on this Mac.";
         return Err(Fault::new(StatusCode::FORBIDDEN, why));
     }
     Ok(())
@@ -304,7 +304,7 @@ fn privacy_recorded(root: &std::path::Path, record: &std::path::Path) {
     actions::noted(record, &Act { kind: "setting", destination: "Where models run", outcome, ..Act::default() });
 }
 
-// ---- What the organisation set ----
+// ---- What the organization set ----
 
 async fn policy(State(app): App) -> Answer {
     let held = app.clone();
@@ -655,7 +655,7 @@ async fn returned(app: AppState, provider: OAuthProvider, q: Callback) -> Result
     let name = provider.display_name();
     if let Some(code) = q.error.filter(|s| !s.trim().is_empty()) {
         let why = q.error_description.unwrap_or_else(|| format!("{name} did not allow the sign-in ({code})."));
-        return Err((format!("{name} sign-in cancelled"), why));
+        return Err((format!("{name} sign-in canceled"), why));
     }
     let vault = app.current_vault();
     let account = complete_oauth_callback(vault.root(), &app.pending_oauth, provider, &q.code, &q.state).await;

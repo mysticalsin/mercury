@@ -49,7 +49,7 @@ export function EnterpriseGatewayView({
   say,
 }: EnterpriseGatewayViewProps) {
   const [entUrl, setEntUrl] = useState(enterprise?.serverUrl || "");
-  // The one server the organisation allows, when it names one.
+  // The one server the organization allows, when it names one.
   const [managedUrl, setManagedUrl] = useState<string | null>(null);
   const [policyRead, setPolicyRead] = useState(false);
   const [entToken, setEntToken] = useState("");
@@ -389,7 +389,7 @@ export function EnterpriseGatewayView({
                   value={entUrl}
                   onChange={(e) => setEntUrl(e.target.value)}
                 />
-                {managedUrl !== null ? <span className="field-label">Set by your organisation</span> : null}
+                {managedUrl !== null ? <span className="field-label">Set by your organization</span> : null}
               </label>
               <label className="field">
                 <span className="field-label">Access token</span>

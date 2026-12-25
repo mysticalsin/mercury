@@ -204,7 +204,7 @@ fn on_this_computer(address: &str) -> bool {
     url::Url::parse(address).ok().is_some_and(|url| url.host_str().is_some_and(here))
 }
 
-/// Whether this Mac may contact the address with nobody there to be asked. The organisation's rule
+/// Whether this Mac may contact the address with nobody there to be asked. The organization's rule
 /// has no exception. The person's own gave way when they said yes as they switched the copy on.
 fn allowed(root: &Path, entry: &Entry) -> Result<()> {
     permitted(root, &entry.address)?;
@@ -215,7 +215,7 @@ fn allowed(root: &Path, entry: &Entry) -> Result<()> {
         return Ok(());
     }
     if Policy::current(Some(root)).on_device_only {
-        return Err(no("Set by your organisation: on-device only. Nothing was fetched."));
+        return Err(no("Set by your organization: on-device only. Nothing was fetched."));
     }
     if synced && !entry.cloud_yes {
         return Err(no(format!(
@@ -652,7 +652,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn on_device_only_holds_until_the_yes_and_the_organisation_has_no_exception() {
+    fn on_device_only_holds_until_the_yes_and_the_organization_has_no_exception() {
         let root = tempfile::tempdir().unwrap();
         let mut entry = Entry { address: "https://company.invalid".into(), ..Entry::default() };
         // A new folder is on-device only.
@@ -669,6 +669,6 @@ mod tests {
         let strict = Policy { on_device_only: true, ..Default::default() };
         guard::policy::set_for_test(root.path(), strict);
         let why = allowed(root.path(), &entry).unwrap_err();
-        assert!(why.message.contains("organisation"), "{}", why.message);
+        assert!(why.message.contains("organization"), "{}", why.message);
     }
 }

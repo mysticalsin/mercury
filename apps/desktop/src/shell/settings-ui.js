@@ -47,7 +47,7 @@ export async function change(group,values,expected,name){
   if(wid!==s.ws?.id)return
   if(group==='personal' || group==='workspace' || 'notifyAgents' in saved){
     const fields=Object.keys(saved)
-    const labels={notchKey:'Notch shortcut',recordKey:'Recording shortcut',recordShortcut:'Recording shortcut',callHints:'Suggestions during a call',look:'Look',icon:'App icon',tinted:'Agent colours',scale:'Text size',parallel:'Local jobs',notify:'Notifications',notifyAgents:'Agent notifications',pause:'Notification pause',dock:'Agent dock',zone:'Time zone',links:'Link preference'}
+    const labels={notchKey:'Notch shortcut',recordKey:'Recording shortcut',recordShortcut:'Recording shortcut',callHints:'Suggestions during a call',look:'Look',icon:'App icon',tinted:'Agent colors',scale:'Text size',parallel:'Local jobs',notify:'Notifications',notifyAgents:'Agent notifications',pause:'Notification pause',dock:'Agent dock',zone:'Time zone',links:'Link preference'}
     const label=name ? name : fields.length===1 ? labels[fields[0]] || fields[0].replace(/[A-Z]/g,c=>' '+c.toLowerCase()) : fields.includes('name')?'Profile':'Settings'
     last={group,previous,saved,wid}
     const item=document.createElement('div')

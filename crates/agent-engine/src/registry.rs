@@ -192,7 +192,7 @@ pub enum ProgramState {
     SignedOut,
     NotInstalled,
     NeedsUpdate,
-    /// On-device only is on or the organisation does not allow it. It was not started.
+    /// On-device only is on or the organization does not allow it. It was not started.
     Off,
     Failed,
 }
@@ -243,7 +243,7 @@ pub struct Registry {
 struct Gated {
     inner: Arc<dyn Provider>,
     on_device_only: OnDeviceOnly,
-    /// What the organisation's lists know this provider by, where it is, and where they are looked up.
+    /// What the organization's lists know this provider by, where it is, and where they are looked up.
     kind: Kind,
     endpoint: String,
     root: PathBuf,
@@ -256,7 +256,7 @@ impl Gated {
         EngineError::OnDeviceOnly { provider: self.inner.name().into() }
     }
 
-    /// Read again at every use: the organisation may have changed its lists.
+    /// Read again at every use: the organization may have changed its lists.
     fn permit(&self, model: Option<&str>) -> Result<(), EngineError> {
         let policy = Policy::current(Some(&self.root));
         let allowed = permitted(&policy, self.kind, &self.endpoint)
@@ -557,7 +557,7 @@ impl Registry {
         if name.eq_ignore_ascii_case("Local tools") {
             return Err(invalid("That name is taken by the built-in tools."));
         }
-        // Switching a provider on needs the organisation's yes. Switching one off never does.
+        // Switching a provider on needs the organization's yes. Switching one off never does.
         let on = input.enabled.or(before.as_ref().map(|entry| entry.enabled)).unwrap_or(true);
         if on {
             Policy::current(Some(&self.root)).provider(&kind_name(kind)).map_err(|why| why.message)?;

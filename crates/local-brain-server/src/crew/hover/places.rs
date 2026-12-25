@@ -409,7 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bank_is_recognised_by_a_whole_part_of_its_bundle_id() {
+    fn a_bank_is_recognized_by_a_whole_part_of_its_bundle_id() {
         for bundle in [
             "com.example.gitauth", "com.example.onequick", "com.example.revolution", "com.example.futureapp",
             "com.example.bankruptcy", "com.example.bancodedatos", "com.example.tdbanknotes",

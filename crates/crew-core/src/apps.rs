@@ -423,7 +423,7 @@ impl Hub {
         lock(&self.stops).entry(id.into()).or_default().clone()
     }
 
-    /// What the organisation says about this kind of connection.
+    /// What the organization says about this kind of connection.
     fn permitted(&self, connection: &Connection) -> Result<()> {
         let policy = Policy::current(Some(&self.root));
         let allowed = match &connection.place {
@@ -434,7 +434,7 @@ impl Hub {
         allowed.map_err(forbidden)
     }
 
-    /// Whether the organisation and On-device only still allow this connection.
+    /// Whether the organization and On-device only still allow this connection.
     fn allowed_here(&self, connection: &Connection) -> bool {
         if self.permitted(connection).is_err() {
             return false;
@@ -881,7 +881,7 @@ impl Hub {
         self.apps.removed(id)
     }
 
-    /// Why this connection may not be used now, by the organisation or On-device only.
+    /// Why this connection may not be used now, by the organization or On-device only.
     pub(crate) fn refused(&self, connection: &Connection) -> Option<String> {
         self.open_to(connection).err().map(|error| error.message)
     }

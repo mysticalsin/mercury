@@ -554,7 +554,7 @@ pub fn plan(path: &Path, known: &Known, file: &str) -> Result<()> {
 pub fn cancel(path: &Path) -> Result<()> {
     match fs::remove_file(beside(path, ".restore")) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            Err(Error::new(500, format!("The restore could not be cancelled: {error}")))
+            Err(Error::new(500, format!("The restore could not be canceled: {error}")))
         }
         _ => Ok(()),
     }

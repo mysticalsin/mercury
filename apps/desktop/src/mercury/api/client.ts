@@ -501,11 +501,11 @@ export interface PrivacySettings {
   storageMode: "this_mac" | "enterprise_connected" | string;
   modelMode: "on_device_only" | "cloud_enabled" | string;
   mcpSafeAppendOnly: boolean;
-  /** The organisation holds "on-device only" on. */
+  /** The organization holds "on-device only" on. */
   managed?: boolean;
 }
 
-/** What the organisation set on this Mac. */
+/** What the organization set on this Mac. */
 export interface ManagedPolicy {
   onDeviceOnly: boolean;
   enterpriseServer: string | null;

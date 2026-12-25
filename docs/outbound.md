@@ -10,7 +10,7 @@ shares them.
 
 ## What On-device only covers
 
-The setting is under Mercury's mind, Connections, Models. It is **on** for a new installation. An organisation can
+The setting is under Mercury's mind, Connections, Models. It is **on** for a new installation. An organization can
 hold it on with `onDeviceOnly` ([admin.md](admin.md)), and then nothing below is asked: it is refused.
 
 It counts as off only when the notes folder and this Mac both remember that the person allowed cloud models. After
@@ -32,7 +32,7 @@ Until there is an answer the setting is on.
 
 ## Talking
 
-Nothing. Speech is recognised with Apple's on-device recognition only, and spoken with voices on the Mac. What is
+Nothing. Speech is recognized with Apple's on-device recognition only, and spoken with voices on the Mac. What is
 said becomes a chat message, which goes wherever that chat's model is, like a typed one.
 
 ## Models
@@ -82,8 +82,8 @@ read. What comes back is saved as notes on this Mac.
 
 Only after a person signs in under Mercury's mind, Enterprise, with a token. Sent: the token, the notes and meetings
 the person chooses to send, searches of the department's memory, and requests for its skills and lists. No address is
-built into Mercury: the person types their company's address, or the organisation sets it with `enterpriseServer`.
-It must use `https`, or be a server on this Mac. Before a token goes to a server that the organisation did not name,
+built into Mercury: the person types their company's address, or the organization sets it with `enterpriseServer`.
+It must use `https`, or be a server on this Mac. Before a token goes to a server that the organization did not name,
 Mercury shows the address and asks. The sign-in page is `/settings` at the same address.
 
 ## Outside agents (Settings, Connected agents)

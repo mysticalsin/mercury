@@ -149,14 +149,14 @@ pub fn sign_in_page(raw: &str) -> std::result::Result<String, String> {
     Ok(format!("{}/settings", url.origin().ascii_serialization()))
 }
 
-/// The organisation may name the one server there is.
+/// The organization may name the one server there is.
 fn permitted(root: &Path, server: &str) -> Result<()> {
     let policy = guard::policy::Policy::current(Some(root));
     policy.company_server(server).map_err(|why| Fault::new(StatusCode::FORBIDDEN, why.message))
 }
 
 /// With the person's own on-device only on, asks before `items` of theirs go to the server, and says
-/// how many and where. Refused outright when the organisation holds it.
+/// how many and where. Refused outright when the organization holds it.
 fn may_send(root: &Path, server: &str, items: usize) -> Result<()> {
     let server = validate_enterprise_url(server)?;
     permitted(root, &server)?;
@@ -202,7 +202,7 @@ fn save(root: &Path, config: &Stored) -> Result<()> {
 
 fn token_of(root: &Path, config: &Stored) -> std::result::Result<String, String> {
     // An earlier version saved the token without its address. Only a server entered on this computer,
-    // or the one the organisation names, gets that one.
+    // or the one the organization names, gets that one.
     let policy = guard::policy::Policy::current(Some(root));
     let named = policy.enterprise_server.is_some() && policy.company_server(&config.server_url).is_ok();
     let trusted = parsed(&config.server_url).is_ok_and(|(_, here)| !here)
@@ -223,7 +223,7 @@ fn signed_in(root: &Path) -> Result<(Stored, String)> {
 pub fn load_enterprise_status(root: &Path) -> EnterpriseStatus {
     let config = match load(root) {
         Ok(Some(config)) if !config.token.is_empty() => config,
-        // Nobody is signed in. The organisation may name the address, or one was used before.
+        // Nobody is signed in. The organization may name the address, or one was used before.
         Ok(config) => {
             let named = guard::policy::Policy::current(Some(root)).enterprise_server;
             return EnterpriseStatus { server_url: named.or(config.map(|c| c.server_url)), ..Default::default() };
@@ -350,10 +350,10 @@ pub async fn connect_enterprise(root: &Path, req: EnterpriseConnectRequest) -> R
     }
     // A damaged file is reported before anything is sent or replaced.
     load(root)?;
-    // A server the organisation did not name gets a token only after the person says yes to it.
+    // A server the organization did not name gets a token only after the person says yes to it.
     let named = guard::policy::Policy::current(Some(root)).enterprise_server.is_some();
     if !named && !guard::approved::on_this_computer(&server_url) {
-        // The organisation's on-device only has no exception, so nothing is asked then.
+        // The organization's on-device only has no exception, so nothing is asked then.
         if guard::policy::Policy::current(Some(root)).on_device_only {
             guard::policy::outbound(Some(root), &server_url, true).map_err(|why| Fault::new(StatusCode::FORBIDDEN, why.message))?;
         }

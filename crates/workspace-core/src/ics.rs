@@ -34,7 +34,7 @@ impl Event {
             line("Starts", &self.start),
             line("Ends", &self.end),
             line("Where", &self.place),
-            line("Organised by", &self.organizer),
+            line("Organized by", &self.organizer),
             line("People", &self.people.join(", ")),
         ]
         .concat();

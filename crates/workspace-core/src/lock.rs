@@ -107,7 +107,7 @@ fn folder_of_file(rel: &str) -> &str {
     rel.rsplit_once('/').map_or("", |p| p.0)
 }
 
-/// Lets a title be recognised in a text without keeping it: `salt:length:digest`.
+/// Lets a title be recognized in a text without keeping it: `salt:length:digest`.
 fn mark(title: &str) -> Option<String> {
     let title = title.trim().to_ascii_lowercase();
     let salt = &Uuid::new_v4().simple().to_string()[..16];

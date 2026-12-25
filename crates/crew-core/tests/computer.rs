@@ -152,7 +152,7 @@ fn a_file_a_script_and_git_each_show_what_where_and_why_before_anything_happens(
 }
 
 #[test]
-fn the_organisation_can_stop_commands_and_limit_folders_even_after_a_yes() {
+fn the_organization_can_stop_commands_and_limit_folders_even_after_a_yes() {
     let vault = tempfile::tempdir().unwrap();
     let config = Config { user: OWNER.into(), vault: Some(vault.path().into()), ..Config::default() };
     let d = Desk::with("Ask me first", config);
@@ -171,12 +171,12 @@ fn the_organisation_can_stop_commands_and_limit_folders_even_after_a_yes() {
     let job = d.ask(d.command(&["./build.sh"]));
     assert!(waits(&job), "{}", job.text("result"));
     d.approve(&job, "approve");
-    assert!(d.ran() == 0 && d.told().contains("organisation"), "{}", d.told());
+    assert!(d.ran() == 0 && d.told().contains("organization"), "{}", d.told());
 
     let notes = d.folder().join("notes.txt");
     let job = d.ask(("change_file", json!({"path": notes, "text": "Hello", "why": "To keep a note"})));
     d.approve(&job, "approve");
-    assert!(!notes.exists() && d.told().contains("organisation"), "{}", d.told());
+    assert!(!notes.exists() && d.told().contains("organization"), "{}", d.told());
 
     set(Policy { allowed_folders: Some(vec![d.folder()]), ..Policy::default() });
     let job = d.ask(d.command(&["./build.sh"]));

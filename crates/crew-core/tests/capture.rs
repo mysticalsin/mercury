@@ -68,7 +68,7 @@ fn a_calendar_file_gives_one_note_for_each_event() {
     let saved = capture::file(&vault, "week.ics", ics, "").unwrap();
     assert_eq!(saved.message, "2 notes saved, and searchable.");
     let body = vault.note(&saved.notes[0].id).unwrap().body;
-    for part in ["Starts: 2026-01-05 14:30 UTC", "Where: Pier 4, hut", "Organised by: Nina Sand <nina@example.invalid>", "People: Reef, Omar <omar@example.invalid>", "Bring the\nchart"] {
+    for part in ["Starts: 2026-01-05 14:30 UTC", "Where: Pier 4, hut", "Organized by: Nina Sand <nina@example.invalid>", "People: Reef, Omar <omar@example.invalid>", "Bring the\nchart"] {
         assert!(body.contains(part), "{part} in {body}");
     }
     assert!(!body.contains("klaxon"), "{body}");

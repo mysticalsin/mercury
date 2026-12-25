@@ -260,7 +260,7 @@ const CATALOG: &[Meta] = &[
     Meta { id: "apple_podcasts", name: "Apple Podcasts", category: "apple", description: "Copies the shows you follow and the episodes you played.", database: true },
     Meta { id: "apple_mail", name: "Apple Mail", category: "apple", description: "Copies your mail, one note for each message, with people and dates. Junk, trash, drafts and unsent mail are left out, by the mailbox names used in English, French, Spanish, Portuguese, German, Italian and Dutch.", database: true },
     Meta { id: "apple_calendar", name: "Apple Calendar", category: "apple", description: "Copies your events, one note for each calendar and month.", database: true },
-    Meta { id: "contacts", name: "Contacts", category: "apple", description: "Copies your contacts, one note for each person or organisation.", database: true },
+    Meta { id: "contacts", name: "Contacts", category: "apple", description: "Copies your contacts, one note for each person or organization.", database: true },
     Meta { id: "safari", name: "Safari", category: "apple", description: "Copies your reading list, one note for each page, and your bookmarks.", database: true },
     Meta { id: "feeds", name: "Feeds", category: "knowledge", description: "Copies new entries of the RSS and Atom feeds you name, one address on each line.", database: false },
     Meta { id: "apple_health", name: "Apple Health export", category: "apple", description: "Copies a summary for each month of the export file you choose.", database: false },

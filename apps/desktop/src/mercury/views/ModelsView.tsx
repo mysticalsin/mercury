@@ -95,7 +95,7 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
               While this is on, no agent, schedule or command sends anything to another computer. Reading a web page,
               downloading a model or contacting your company server asks you first, each time. Online apps and agent
               browser windows are off.
-              {privacy.managed ? " Set by your organisation." : ""}
+              {privacy.managed ? " Set by your organization." : ""}
             </span>
           </span>
           <input

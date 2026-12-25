@@ -127,7 +127,7 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
     Ok(offered)
 }
 
-/// The organisation's rules for what an agent's hands may touch, read again right before the act.
+/// The organization's rules for what an agent's hands may touch, read again right before the act.
 /// The agent's own folder is Mercury's and always open to it.
 fn permitted(ctx: &Ctx, command: bool, place: &Path) -> Result<()> {
     let policy = Policy::current(ctx.config.root().as_deref());

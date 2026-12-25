@@ -160,7 +160,7 @@ fn usable(store: &Store, folder: &Path, yes: bool) -> Result<PathBuf> {
         require(
             !Policy::current(root.as_deref()).on_device_only,
             403,
-            "Set by your organisation: on-device only. This folder is synced to a cloud, so nothing was written. \
+            "Set by your organization: on-device only. This folder is synced to a cloud, so nothing was written. \
              Choose a disk of your own.",
         )?;
         if !yes {

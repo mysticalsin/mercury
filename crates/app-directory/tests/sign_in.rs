@@ -200,15 +200,15 @@ async fn unsafe_metadata_stops_the_sign_in() {
 }
 
 #[tokio::test]
-async fn metadata_of_a_neighbour_on_the_same_host_is_refused() {
+async fn metadata_of_a_neighbor_on_the_same_host_is_refused() {
     let vendor = Vendor::start(Era::Modern).await;
     let dir = tempfile::tempdir().unwrap();
     let apps = vendor.apps(dir.path());
     let nothing = values(&[]);
     let connect = || apps.connect("me", "Acme Desk", "mcp", &nothing);
-    // A token issued for the neighbour would end up at this server.
-    for neighbour in ["/neighbour/mcp", "/mc", "/mcp/deeper"] {
-        vendor.mock().resource = Some(format!("{}{neighbour}", vendor.base));
+    // A token issued for the neighbor would end up at this server.
+    for neighbor in ["/neighbor/mcp", "/mc", "/mcp/deeper"] {
+        vendor.mock().resource = Some(format!("{}{neighbor}", vendor.base));
         let error = connect().await.unwrap_err();
         assert!(error.to_string().contains("another address"), "{error}");
     }

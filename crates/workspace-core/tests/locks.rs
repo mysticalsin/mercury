@@ -583,7 +583,7 @@ fn an_attachment_that_is_a_link_is_not_read_or_exported() {
 }
 
 #[test]
-fn a_locked_title_is_recognised_however_it_is_written() {
+fn a_locked_title_is_recognized_however_it_is_written() {
     let (_dir, vault) = vault();
     for title in ["Project Orion Buyout", "Éviction Müller"] {
         let id = note(&vault, title);

@@ -266,7 +266,7 @@ fn safari_gives_its_reading_list_and_bookmarks() {
     fs::write(&path, plist(bookmarks)).unwrap();
     sync_connector(&s.vault, "safari", path.to_str()).unwrap();
     let copies = s.copies("safari");
-    assert_eq!(copies.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["Bookmarks, Favourites", "Knots"]);
+    assert_eq!(copies.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["Bookmarks, Favorites", "Knots"]);
     assert_eq!(copies[0].body.trim(), "- Tides: <https://example.org/tides>");
     assert!(copies[1].body.contains("How to tie a bowline"));
     disconnect_connector(&s.vault, "safari", true).unwrap();

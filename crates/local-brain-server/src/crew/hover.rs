@@ -196,7 +196,7 @@ impl Hover {
         self.live.lock().expect("live").clone()
     }
 
-    /// Whether the organisation allows Hover, asked again before it is switched on and used.
+    /// Whether the organization allows Hover, asked again before it is switched on and used.
     fn permitted(&self) -> Result<()> {
         let policy = guard::policy::Policy::current(self.store.config.root().as_deref());
         policy.hover().map_err(|why| Error::new(403, why.message))

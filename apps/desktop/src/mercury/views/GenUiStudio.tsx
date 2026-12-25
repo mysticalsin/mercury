@@ -36,7 +36,7 @@ const STATUS: Record<TaskItem["status"], string> = {
   todo: "To do",
   "in-progress": "In progress",
   done: "Done",
-  cancelled: "Cancelled",
+  cancelled: "Canceled",
 };
 
 /** A trigger in words. A schedule with no plain reading is shown as it was written. */

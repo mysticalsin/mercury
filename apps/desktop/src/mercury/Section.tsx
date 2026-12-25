@@ -163,7 +163,7 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
   };
   const toggleLock = () =>
     privacy?.managed
-      ? say("Set by your organisation")
+      ? say("Set by your organization")
       : privacy?.modelMode === "on_device_only"
       ? void changePrivacy({ modelMode: "cloud_enabled" }, "Cloud models are allowed")
       : void changePrivacy({ modelMode: "on_device_only" }, "On-device only is on");

@@ -142,7 +142,7 @@ pub fn effect(name: &str, input: &Value) -> Effect {
         return delete();
     }
     if ENDING.contains(&first) {
-        return Effect { deletes: true, ..named("Cancel", "Cancelled") };
+        return Effect { deletes: true, ..named("Cancel", "Canceled") };
     }
     let buys = has(&["order", "orders"]) && has(&["place", "submit", "create", "new"])
         || has(&["invoice"]) && has(&["capture"]);
@@ -210,7 +210,7 @@ fn requested(method: &str, path: &str, input: &Value) -> Effect {
         let earlier = &segments[..segments.len().saturating_sub(1)];
         let of = earlier.iter().rev().find(|s| *s != &"api" && !s.chars().any(|c| c.is_ascii_digit()));
         let of = of.map_or(String::new(), |s| format!(" {}", words(s).join(" ").trim_end_matches('s')));
-        let (verb, done) = if ending == "void" { ("Void", "Voided") } else { ("Cancel", "Cancelled") };
+        let (verb, done) = if ending == "void" { ("Void", "Voided") } else { ("Cancel", "Canceled") };
         return Effect { deletes: true, ..whole(&format!("{verb}{of}"), &format!("{done}{of}")) };
     }
     if method == "POST" {

@@ -156,7 +156,7 @@ async fn somebody_in_no_workspace_asks_no_model() {
     let (_folder, case) = office_with(Start { real_rules: true, ..Start::default() }).await;
     let (owner, member, wid) = case.two().await;
     owner.post("/api/connect/llm", json!({"provider": "custom", "model": "m1"})).await;
-    let prompt = json!({"prompt": "Summarise the week."});
+    let prompt = json!({"prompt": "Summarize the week."});
     assert!(member.post("/api/genui", prompt.clone()).await.to_string().contains("Done."));
     let used = owner.get("/api/limits").await["tokensMonth"].clone();
     owner.act(&wid, "people.remove", json!({"address": MEMBER, "takeover": OWNER})).await;

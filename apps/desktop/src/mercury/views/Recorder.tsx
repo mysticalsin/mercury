@@ -290,7 +290,7 @@ export function Recorder({ dictating, onSetupSpeech, say }: Props) {
             ) : (
               <span role={job.error ? "alert" : "status"} className={job.error ? "recorder-problem" : undefined}>
                 {job.error || (job.status !== "done"
-                  ? "Cancelled"
+                  ? "Canceled"
                   : job.folder === openedFolder()
                     ? "Added to the transcript below"
                     : "Added to the transcript in the other vault folder")}

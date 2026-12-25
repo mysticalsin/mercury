@@ -297,7 +297,7 @@ fn shared_knowledge_changes_only_through_an_admin_or_its_owner() {
         OTHER,
         "brain.add",
         json!({"area": "People", "slot": "Partners", "scope": "workspace", "title": "Reader",
-            "text": "Workshop organiser"}),
+            "text": "Workshop organizer"}),
     ));
     assert_eq!(contact.text("state"), "pending");
     let agent = c.hire("Desk", json!({"scope": "workspace"})).id;
@@ -316,7 +316,7 @@ fn shared_knowledge_changes_only_through_an_admin_or_its_owner() {
     ] {
         denied(403, c.try_act(op, OTHER, edit(record, more)));
     }
-    let more = json!({"area": "People", "slot": "Team", "title": "Reader", "text": "Workshop organiser and facilitator"});
+    let more = json!({"area": "People", "slot": "Team", "title": "Reader", "text": "Workshop organizer and facilitator"});
     let corrected = c.made("brain.edit", edit(&approved, more));
     c.act_as(ADMIN, "brain.delete", rev(&corrected));
     assert!(c.items_as(OTHER, "source").is_empty() && c.items("knowledge").is_empty());

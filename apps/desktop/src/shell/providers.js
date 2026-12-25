@@ -69,7 +69,7 @@ function onDevice(){
       'Nothing is sent to another computer by itself. Programs and keys that send there are not used. Reading a web page or downloading a model asks you first.':
       'Off. Models, agents and online apps may send to other computers.',
     may?button('<i></i>','on-device','','switch',`role="switch" data-focus="switch-on-device" aria-label="On-device only" aria-checked="${on}"`):
-      muted(privacy?.managed?'Set by your organisation':on?'On':'Off')))
+      muted(privacy?.managed?'Set by your organization':on?'On':'Off')))
 }
 on('on-device',async()=>{
   await api('privacy',{modelMode:setup.onDeviceOnly?'cloud_enabled':'on_device_only'})

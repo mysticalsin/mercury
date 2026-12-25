@@ -244,7 +244,7 @@ pub const SKILLS: &[Builtin] = builtins! {
     ["Brain", "Attachments", "Artifacts"],
     "Steps:\n\
      1. State the goal of the meeting.\n\
-     2. Summarise who attends and what is known about each topic.\n\
+     2. Summarize who attends and what is known about each topic.\n\
      3. List decisions needed and questions to ask.\n\
      \n\
      Check before answering:\n\
