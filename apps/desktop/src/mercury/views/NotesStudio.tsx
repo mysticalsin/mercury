@@ -474,7 +474,8 @@ export function NotesStudio({
       }
       const renamed = "renamed" in res ? (res.renamed as Renamed | null | undefined) : null;
       setConflict(null);
-      // A note that is not locked is saved without passwords and keys. The person is told.
+      // A note that is not locked is saved without keys, such as the address of a database with its
+      // password. The person is told. A password behind its label stays, and an alert names the note.
       const marked = (text: string) => text.split("[REDACTED:").length;
       const removed = !sealed && marked(res.note.body) > marked(body);
       say(

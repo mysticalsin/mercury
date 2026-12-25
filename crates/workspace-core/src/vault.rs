@@ -22,7 +22,8 @@ use crate::meetings::{self, CreateMeetingInput, MeetingEdit, MeetingRecord};
 use crate::meetings::minutes::{Draft, Reviewed};
 use crate::transcript::{self, Spoken};
 use crate::search::{Doc, Index, IndexStats, SearchHit, SearchResults};
-use crate::{SavedView, places, scrub_secrets, seed, state};
+use crate::defense::{scrub_keys, with_passwords_of};
+use crate::{SavedView, places, seed, state};
 
 pub(crate) use folders::folder_name;
 use parsing::{parse_orb, parse_run, parse_skill, parse_task};
@@ -1103,7 +1104,7 @@ impl WorkspaceVault {
             task.extra.insert("action".into(), action.into());
         }
         if let Some(title) = edit.title {
-            let title = scrub_secrets(&title.split_whitespace().collect::<Vec<_>>().join(" ")).redacted_text;
+            let title = scrub_keys(&title.split_whitespace().collect::<Vec<_>>().join(" ")).redacted_text;
             // The heading Mercury writes for an empty task follows its title.
             if task.body.trim() == format!("# {}", task.title) {
                 task.body.clear();
@@ -1138,7 +1139,7 @@ impl WorkspaceVault {
         task.orb = set(task.orb, edit.orb);
         task.tags = edit.tags.unwrap_or(task.tags);
         if let Some(body) = edit.body {
-            task.body = scrub_secrets(&body).redacted_text;
+            task.body = scrub_keys(&with_passwords_of(&task.body, &body)).redacted_text;
         }
         task.updated = now();
         if task.path.is_empty() {

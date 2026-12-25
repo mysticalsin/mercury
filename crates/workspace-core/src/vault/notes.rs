@@ -171,7 +171,7 @@ impl WorkspaceVault {
             return invalid("Give the note a title.");
         }
         if let Some(body) = edit.body {
-            note.body = scrub_secrets(&body).redacted_text;
+            note.body = scrub_keys(&with_passwords_of(&note.body, &body)).redacted_text;
         }
         let mut moved = false;
         // A save that names the folder the note is in moves nothing, however long its name is.

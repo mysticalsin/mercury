@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
-use crate::defense::scrub_secrets;
+use crate::defense::scrub_keys;
 use crate::files::{ReadError, Reader, away};
 use crate::format::*;
 use crate::vault::{NoteEdit, WorkspaceVault, parse_note, taken};
@@ -195,9 +195,9 @@ impl WorkspaceVault {
         while taken(&dir.join(format!("{stamp}.md"))) {
             stamp += 1;
         }
-        // What looks like a secret is blanked in the person's own earlier forms. Text that another
-        // computer's replaced may be nowhere else, so it is kept whole.
-        let body = if from.is_empty() { scrub_secrets(&before.body).redacted_text } else { before.body.clone() };
+        // A key is blanked in the person's own earlier forms. Text that another computer's replaced
+        // may be nowhere else, so it is kept whole.
+        let body = if from.is_empty() { scrub_keys(&before.body).redacted_text } else { before.body.clone() };
         let text = format!(
             "---\ntitle: {}\nsaved: {}\n{from}---\n\n{}\n",
             serde_json::Value::String(title.clone()),

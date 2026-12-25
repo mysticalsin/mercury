@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use workspace_core::{
-    FormatError, LockedEdit, NoteEdit, SmartFolder, WorkspaceVault, load_smart_folders, save_smart_folder,
+    FormatError, LockedEdit, NoteEdit, SmartFolder, TaskEdit, WorkspaceVault, load_smart_folders, save_smart_folder,
 };
 
 const PASS: &str = "a long passphrase";
@@ -39,6 +39,35 @@ fn holding(vault: &WorkspaceVault, word: &str) -> Vec<String> {
     walk(vault.root(), word, &mut found);
     walk(vault.state_dir(), word, &mut found);
     found
+}
+
+// ---- A person's own words ----
+
+#[test]
+fn a_password_in_a_persons_own_note_stays_through_every_save_and_an_alert_names_the_note() {
+    let (dir, vault) = vault();
+    // As another editor left it.
+    let place = dir.path().join("Notes/Home");
+    fs::create_dir_all(&place).unwrap();
+    let file = place.join("Router.md");
+    fs::write(&file, "---\nid: router01\n---\nWifi password: Quince2024\nGate: 4\n").unwrap();
+    let words = || fs::read_to_string(&file).unwrap();
+
+    edit(&vault, "router01", "Wifi password: Quince2024\nGate: 5\n");
+    assert!(words().contains("Wifi password: Quince2024\nGate: 5"), "{}", words());
+    // An agent reads the password blanked, and writes the whole note back.
+    edit(&vault, "router01", "Wifi password: [REDACTED:PASSWORD]\nGate: 6\n");
+    assert!(words().contains("Wifi password: Quince2024\nGate: 6"), "{}", words());
+    // Somebody who takes the line out still finds it among the earlier forms.
+    edit(&vault, "router01", "Gate: 6\n");
+    assert!(!words().contains("Quince2024") && !holding(&vault, "Quince2024").is_empty());
+
+    edit(&vault, "router01", "Wifi password: Quince2024\n");
+    // What the page Alerts goes by.
+    let found = vault.note("router01").unwrap().findings;
+    assert_eq!((found.secrets, found.classes), (1, vec!["password".to_string()]));
+    let task = vault.save_task(TaskEdit { title: Some("Call".into()), body: Some("The PIN page password: Damson2024".into()), ..Default::default() }).unwrap();
+    assert!(task.body.contains("Damson2024"), "{}", task.body);
 }
 
 // ---- Trash ----

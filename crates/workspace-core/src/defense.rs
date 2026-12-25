@@ -180,8 +180,37 @@ fn labelled_password(text: &str, from: usize) -> Option<(usize, usize)> {
     })
 }
 
-/// Scrubs sensitive credentials and private keys from text before persistence or export.
+const BLANK: &str = "[REDACTED:PASSWORD]";
+
+/// Scrubs credentials, private keys and passwords from text that leaves this computer, or that
+/// somebody else wrote.
 pub fn scrub_secrets(input: &str) -> DefenseResult {
+    scrub(input, true)
+}
+
+/// What is taken out of a person's own note or task when it is saved: keys, which nobody types. A
+/// password they wrote after its label stays: the words are theirs and may stand nowhere else. An
+/// alert names the note, and [`scrub_secrets`] blanks the password in all that leaves.
+pub fn scrub_keys(input: &str) -> DefenseResult {
+    scrub(input, false)
+}
+
+/// `after` with the passwords of `before` in the lines that only have their blanks. An agent and an
+/// AI tool read a note with its passwords blanked, and what they write back must not cost the person
+/// theirs.
+pub fn with_passwords_of(before: &str, after: &str) -> String {
+    if !after.contains(BLANK) {
+        return after.into();
+    }
+    let mut kept: Vec<(String, &str)> = before.split('\n').map(|line| (scrub_secrets(line).redacted_text, line)).filter(|(shown, _)| shown.contains(BLANK)).collect();
+    let lines = after.split('\n').map(|line| match kept.iter().position(|(shown, _)| shown.trim_end() == line.trim_end()) {
+        Some(at) => kept.remove(at).1,
+        None => line,
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+fn scrub(input: &str, passwords: bool) -> DefenseResult {
     let mut out = input.to_string();
     let mut classes = Vec::new();
     let mut redacted_count = 0usize;
@@ -201,8 +230,8 @@ pub fn scrub_secrets(input: &str) -> DefenseResult {
 
     // 2. A password written after its label: "password: ..." or "mot de passe = ..."
     let mut from = 0;
-    while let Some((start, end)) = labelled_password(&out, from) {
-        out.replace_range(start..end, "[REDACTED:PASSWORD]");
+    while let Some((start, end)) = labelled_password(&out, from).filter(|_| passwords) {
+        out.replace_range(start..end, BLANK);
         from = start;
         redacted_count += 1;
         if !classes.iter().any(|c| c == "password") {
@@ -398,6 +427,20 @@ mod tests {
         for text in ["Les mots de passe sont changés tous les six mois.", "PWD=/Users/ana/build2", "const password = process.env.DB_PASS2;", "password: $SECRET_V2", "password = sha256(input)", "password: see the vault", "The password policy asks for 12 characters.", "password: [REDACTED:PASSWORD]"] {
             assert!(scrub_secrets(text).clean, "{text}");
         }
+    }
+
+    #[test]
+    fn a_blank_that_comes_back_does_not_replace_the_password_it_stands_for() {
+        let own = "# Home\nWifi password: Quince2024\nmot de passe : Abc12345\nGate: 4";
+        assert_eq!(scrub_keys(own).redacted_text, own, "their own words stay");
+        let read = scrub_secrets(own).redacted_text;
+        assert!(!read.contains("Quince2024") && !read.contains("Abc12345"), "{read}");
+        assert_eq!(with_passwords_of(own, &read), own);
+        // Lines may move, change around it or go. What was never there is not made up.
+        let changed = read.replace("Gate: 4", "Gate: 5").replace("# Home\n", "");
+        assert_eq!(with_passwords_of(own, &changed), "Wifi password: Quince2024\nmot de passe : Abc12345\nGate: 5");
+        assert_eq!(with_passwords_of("Gate: 4", &read), read);
+        assert_eq!(with_passwords_of(own, "Wifi password: Melon2025"), "Wifi password: Melon2025");
     }
 
     #[test]

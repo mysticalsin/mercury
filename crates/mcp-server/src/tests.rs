@@ -57,6 +57,22 @@ fn the_current_revision_needs_no_handshake() {
 }
 
 #[test]
+fn a_tool_gets_passwords_blanked_and_writing_the_note_back_keeps_them() {
+    let (_dir, vault) = vault();
+    let own = note(&vault, "Router", "Wifi password: Quince2024\nGate: 4");
+    let read = tool(&vault, Access::Full, "read_note", json!({ "idOrTitle": own.id })).unwrap();
+    let page = ask(&vault, Access::Full, "resources/read", json!({ "uri": format!("{NOTE_URI}{}", own.id) }));
+    let found = tool(&vault, Access::Read, "search_notes", json!({ "query": "Gate" })).unwrap();
+    for seen in [&read, &page, &found] {
+        assert!(!seen.to_string().contains("Quince2024"), "{seen}");
+    }
+    assert!(read.to_string().contains("[REDACTED:PASSWORD]"), "{read}");
+    let back = json!({ "id": own.id, "version": own.version, "title": "Router", "body": "Wifi password: [REDACTED:PASSWORD]\nGate: 5" });
+    tool(&vault, Access::Full, "write_note", back).unwrap();
+    assert!(vault.note(&own.id).unwrap().body.contains("Wifi password: Quince2024\nGate: 5"));
+}
+
+#[test]
 fn a_file_of_the_brain_is_not_a_note_to_any_tool() {
     let (_dir, vault) = vault();
     let file = "---\nmercury-brain: 1\nid: \"kept1\"\ntitle: \"Kept\"\n---\n\nOnly the file says saffron.\n";
