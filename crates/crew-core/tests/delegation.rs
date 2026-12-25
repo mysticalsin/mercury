@@ -600,3 +600,40 @@ fn a_newer_team_is_taken_when_its_schedule_was_already_added_by_hand() {
     assert_eq!(c.get(&room).int("teamVersion"), 2);
     assert_eq!(c.items("schedule").len(), 1);
 }
+
+#[test]
+fn a_persons_yes_finishes_their_step_and_the_next_one_starts() {
+    let s = Studio::new();
+    let job = s.send("/way money");
+    let job = s.settle(&job);
+    let text = format!(
+        "1. {OWNER}: Say yes to the visit date | done when: you have said yes\n2. Nora: Tell the team | done when: told | after: 1"
+    );
+    s.c.respond(&job, "edit", json!({"name": "Plan", "text": text})).unwrap();
+    s.script(vec![Reply::Text("Told."), Reply::Text("PASS told.")]);
+    s.c.respond(&s.c.get(&job), "approve", json!({})).unwrap();
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let card = loop {
+        s.c.tick();
+        let found = s.c.items("boardCard").into_iter().find(|c| c.has("person") && c.has("task"));
+        if let Some(card) = found {
+            break card;
+        }
+        assert!(std::time::Instant::now() < limit);
+    };
+    let yes = s.c.act("card.hand-in", rev(&card, json!({"note": "Yes, 7 January."}))).unwrap();
+    assert_eq!(yes["state"], "done", "{yes}");
+    while s.runs(&s.nora).is_empty() {
+        s.c.tick();
+        assert!(std::time::Instant::now() < limit, "the next step never started");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_message_to_an_archived_agent_says_that_it_is_archived() {
+    let s = Studio::new();
+    s.c.change(&s.sam, json!({"archived": 1}));
+    let refused = s.c.try_send("@Sam are you there", json!({})).unwrap_err();
+    assert!(refused.to_string().contains("Sam is archived. Restore it in Marketplace"), "{refused}");
+}

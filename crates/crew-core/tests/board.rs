@@ -272,3 +272,54 @@ fn cards_that_only_wait_never_keep_a_newer_one_from_moving() {
     let card = s.start(&s.nora, "");
     assert_eq!(s.settle(&card).text("state"), "done");
 }
+
+#[test]
+fn a_checkers_yes_is_read_however_it_is_written() {
+    for said in ["Pass. It names the date.", "**PASS** - it names the date.", "# pass"] {
+        let s = Studio::new();
+        s.script(vec![Reply::Text("The launch is on 3 May."), Reply::Text(said)]);
+        let card = s.settle(&s.start(&s.nora, ""));
+        assert_eq!((card.text("state"), card.int("returns")), ("done", 0), "{said}: {:?}", card.data);
+    }
+}
+
+#[test]
+fn an_answer_that_is_neither_is_asked_again_once_and_then_a_person_decides() {
+    let s = Studio::new();
+    s.script(vec![Reply::Text("The launch is on 3 May."), Reply::Text("Looks fine."), Reply::Text("PASS it does.")]);
+    let card = s.settle(&s.start(&s.nora, ""));
+    assert_eq!((card.text("state"), card.int("returns"), s.checks().len()), ("done", 0, 2), "{:?}", card.data);
+
+    let s = Studio::new();
+    s.script(vec![Reply::Text("The launch is on 3 May."), Reply::Text("Looks fine."), Reply::Text("Passable? no.")]);
+    let card = s.settle(&s.start(&s.nora, ""));
+    assert_eq!((card.has("decide"), card.int("returns"), s.checks().len()), (true, 0, 2), "{:?}", card.data);
+}
+
+#[test]
+fn a_task_a_person_completed_is_done_and_no_model_judges_it() {
+    let s = Studio::new();
+    let room = s.c.load(&s.room.id);
+    s.c.act("room.assign", rev(&room, json!({"assignee": OTHER, "title": "Look at the figures"}))).unwrap();
+    s.script(vec![Reply::Text("FAIL never good enough.")]);
+    let task = s.c.items("roomTask").pop().unwrap();
+    s.c.act_as(OTHER, "room.task", rev(&task, json!({"operation": "complete", "note": "All read"}))).unwrap();
+    let card = s.settle(&s.c.items("boardCard").pop().unwrap());
+    assert_eq!((card.text("state"), card.int("returns")), ("done", 0), "{:?}", card.data);
+    assert!(s.checks().is_empty());
+    assert_eq!(s.c.items("roomTask").pop().unwrap().text("state"), "completed");
+}
+
+#[test]
+fn a_task_whose_work_came_back_is_open_with_the_reason() {
+    let s = Studio::new();
+    let room = s.c.load(&s.room.id);
+    s.c.act("room.assign", rev(&room, json!({"assignee": OTHER, "title": "Look at the figures"}))).unwrap();
+    let card = s.c.items("boardCard").pop().unwrap();
+    s.script(vec![Reply::Text("**FAIL**: not all of them.")]);
+    let handed = s.c.entry(s.c.act_as(OTHER, "card.hand-in", rev(&card, json!({"note": "Read some."}))));
+    assert_eq!(s.settle(&handed).text("state"), "back");
+    let task = s.c.items("roomTask").pop().unwrap();
+    let last = task.items("events").last().unwrap().clone();
+    assert_eq!((task.text("state"), last["note"].as_str()), ("open", Some("Came back from the check: not all of them.")));
+}

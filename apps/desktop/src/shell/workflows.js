@@ -41,7 +41,11 @@ on('way-ask',key=>{
   d.text='/way '+way+' '
   signalDraft(t.id)
   navigate('agents/'+room)
-  requestAnimationFrame(()=>$('.conversation textarea')?.focus())
+  requestAnimationFrame(()=>{
+    const box=$('.conversation textarea')
+    box?.focus()
+    box?.setSelectionRange(box.value.length,box.value.length)
+  })
 })
 
 on('flows',roomId=>{

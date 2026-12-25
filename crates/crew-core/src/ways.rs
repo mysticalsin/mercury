@@ -79,7 +79,8 @@ fn start(ctx: &Ctx, job: &mut Entry, _: &Entry, arg: &str) -> Result<Next> {
         names.push(ctx.get(&id, "agent")?.text("name").to_string());
     }
     let about = about.replace(['|', '\n'], " ");
-    let text = lines(steps, &names, &room.owner, about.trim());
+    let owner = if room.owner == crate::workspaces::LOCAL { "You" } else { &room.owner };
+    let text = lines(steps, &names, owner, about.trim());
     let plan: Value = json!(text);
     job.set("planTasks", plan);
     work_plan::card(ctx, job, "")?;

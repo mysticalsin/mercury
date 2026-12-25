@@ -125,7 +125,8 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
         return Ok(vec![]);
     }
     let (agents, people) = team(ctx, job)?;
-    let names: Vec<&str> = agents.iter().map(|a| a.text("name")).chain(people.iter().map(String::as_str)).collect();
+    let people = people.iter().map(|p| if p == crate::workspaces::LOCAL { "You" } else { p.as_str() });
+    let names: Vec<&str> = agents.iter().map(|a| a.text("name")).chain(people).collect();
     let about = format!(
         "Propose a plan for a larger job. The person edits and starts it, and nothing runs before that. \
          Give up to eight tasks in order. Who can do them: {}.",
@@ -160,6 +161,8 @@ async fn draft(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
                 let after: Vec<String> = numbers.map(|n| n.to_string()).collect();
                 let after = if after.is_empty() { String::new() } else { format!(" | after: {}", after.join(", ")) };
                 let (who, what, done) = (flat(&task["who"]), flat(&task["what"]), flat(&task["done_when"]));
+                // The address of the person who is not signed in to anything is never a name.
+                let who = if who.eq_ignore_ascii_case(crate::workspaces::LOCAL) { "You".into() } else { who };
                 format!("{}. {who}: {what} | done when: {done}{after}", i + 1)
             })
             .collect();
@@ -286,7 +289,7 @@ fn state(ctx: &Ctx, task: &Value) -> Result<State> {
     if jobs::is_active(&check) {
         return Ok(State::Running);
     }
-    let passed = check.text("status") == "completed" && check.text("result").trim_start().starts_with("PASS");
+    let passed = check.text("status") == "completed" && matches!(board::verdict(check.text("result")), Some((true, _)));
     Ok(if passed { State::Done } else { State::Short })
 }
 
@@ -365,7 +368,16 @@ fn advance(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
         if !text_of(task, "card").is_empty() {
             continue;
         }
-        if text_of(task, "job").is_empty() || !text_of(task, "check").is_empty() {
+        if text_of(task, "job").is_empty() {
+            continue;
+        }
+        if !text_of(task, "check").is_empty() {
+            let check = ctx.get(text_of(task, "check"), "job")?;
+            let unclear = check.text("status") == "completed" && board::verdict(check.text("result")).is_none();
+            if unclear && !check.has("askedAgain") {
+                task["check"] = board::ask_again(ctx, &check)?.id.into();
+                changed = true;
+            }
             continue;
         }
         let done = ctx.get(text_of(task, "job"), "job")?;

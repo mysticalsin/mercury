@@ -26,6 +26,7 @@ const sent: [string, any][] = [];
 function answer(path: string): unknown {
   if (path === "session") return { ...fixture.session, capabilities: { ...fixture.session.capabilities, models } };
   if (path === "w/studio") return workspace;
+  if (path === "models") return { models };
   if (path === "model-setup") return { keys: [], others: [], onDeviceOnly: false };
   if (path === "model-setup/programs") return { programs: [] };
   if (path === "w/studio/revision") {
@@ -81,6 +82,16 @@ it("a failed reply without a model has the same button", async () => {
   });
   await redraw();
   await waitFor(() => expect(buttons("Connect a model")).toHaveLength(1));
+});
+
+it("a model the server finds after the page loaded takes the button away by itself", async () => {
+  models = ["Local tools", "Ollama · late"];
+  vi.setSystemTime(Date.now() + 60_000);
+  await redraw();
+  await waitFor(() => expect(buttons("Connect a model")).toHaveLength(0));
+  vi.useRealTimers();
+  models = ["Local tools"];
+  app.s.session.capabilities.models = models;
 });
 
 it("the first connected model is offered to the agents that have none, by name", async () => {

@@ -1,5 +1,6 @@
 // Keep the insertion point in the textarea. Suggestions only update a draft.
-// A fully typed request still submits normally until an option is highlighted.
+// A fully typed command still submits normally until an option is highlighted. In the list of names the
+// first one is highlighted, so that Enter never sends half a name.
 import {s,who,agents,afterDraw,get,draft} from './state.js'
 import {activeSkill,selectedSkill,slug} from './skills.js'
 import {icon,face} from './icons.js'
@@ -126,6 +127,7 @@ export function installOptions(insert){
     }
     const prior=keep?items.findIndex(i=>i.id===keep.id&&i.type===keep.type):-1
     if(prior!==-1)select(prior)
+    else if(input.value.startsWith('@'))select(0)
   }
   document.addEventListener('input',e=>{
     if(!e.isComposing&&e.target.matches('.composer textarea'))render(e.target)

@@ -132,3 +132,13 @@ it("asks from the button on a room's page", async () => {
   await waitFor(() => expect(q("#dialog .ready-card h3").textContent).toBe(answer.sentence));
   expect(asked[0]).toMatchObject({ id: "r1" });
 });
+
+it("opens the run that wrote a result from its proof, not the board", async () => {
+  const proof = { kind: "answer", name: "The written result", ref: "asked" };
+  answer.done = [line({ text: "Launch notes", proof })];
+  location.hash = "#agents/r1";
+  await redraw();
+  fireEvent.click(q('[data-cmd="ready-open"][data-key="r1"]'));
+  await waitFor(() => expect(q('#dialog [aria-label="Proof of Launch notes: The written result"]')).not.toBeNull());
+  expect(q('#dialog [aria-label="Proof of Launch notes: The written result"]').dataset.key).toBe("job|asked");
+});

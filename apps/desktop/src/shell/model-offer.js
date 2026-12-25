@@ -2,10 +2,20 @@
 import {s,action,agents,mine,draw} from './state.js'
 import {$,h,on,button,select} from './ui.js'
 import {describe} from './model-picker.js'
+import {findModels} from './models.js'
 
 const BUILT_IN='Local tools'
 const models=()=>(s.session.capabilities.models||[]).filter(name=>name!==BUILT_IN)
-export const connectButton=()=>models().length?'':button('Connect a model','go','settings/plans','btn connect-model')
+// The list loaded with the page can be from before the server had found its models, after a restart.
+let asked=0
+export function connectButton(){
+  if(models().length)return ''
+  if(Date.now()-asked>10000){
+    asked=Date.now()
+    findModels().then(()=>{if(models().length)draw()}).catch(()=>{})
+  }
+  return button('Connect a model','go','settings/plans','btn connect-model')
+}
 
 /** Asked once: whether the agents that are still on Local tools may think with a model. */
 export function modelOffer(){

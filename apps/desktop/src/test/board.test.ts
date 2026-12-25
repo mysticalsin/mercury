@@ -82,7 +82,7 @@ it("shows five columns, the proof of what is done and only counted numbers", asy
   expect(column("Done").textContent).toContain("Proof: Note.docx opened again · checked by Ada");
   expect(column("Came back").textContent).toContain("Waiting for a person. It came back three times");
   expect(column("Working").textContent).toContain("Nothing here.");
-  expect(q("#dialog").textContent).toContain("Finished 1 · Came back 3 · Waiting for a person 2");
+  expect(q("#dialog").textContent).toContain("Finished 1 · Returns 3 · Waiting for a person 2");
   // No proof, so there is nothing to accept.
   expect(q('[data-cmd="card-accept"]')).toBeNull();
 });
@@ -118,4 +118,23 @@ it("lets the only person close their own card only for a mail found in Sent, and
   expect(q('[data-cmd="card-accept"][data-key="r"]')).toBeNull();
   expect(q('[data-board-card="q"]').textContent).toContain("You cannot accept your own work, and nobody else here can.");
   expect(q('[data-board-card="p"]').textContent).not.toContain("You cannot accept");
+});
+
+it("asks before a card is dropped, and keeps it on Cancel", async () => {
+  await open([card("a", "Draft the note", "todo")]);
+  await click(q('[data-cmd="card-drop"][data-key="a"]'));
+  expect(q("#dialog").textContent).toContain("Draft the note");
+  await click(screen.getByRole("button", { name: "Cancel", hidden: true }));
+  expect(posted).toEqual([]);
+  await fire("board", "r1");
+  await click(q('[data-cmd="card-drop"][data-key="a"]'));
+  q<HTMLFormElement>("#dialog form").requestSubmit();
+  await waitFor(() => expect(posted).toContainEqual(["card.decide", { id: "a", version: 1, choice: "drop" }]));
+});
+
+it("offers no hand-in on a step the plan has not reached", async () => {
+  const step = { maker: "", person: me, plan: "p1" };
+  await open([card("e", "Later step", "todo", { ...step, task: "" }), card("f", "My step", "todo", { ...step, task: "t1" })]);
+  expect(q('[data-cmd="card-hand"][data-key="e"]')).toBeNull();
+  expect(q('[data-cmd="card-hand"][data-key="f"]')).not.toBeNull();
 });

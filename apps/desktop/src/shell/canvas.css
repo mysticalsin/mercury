@@ -95,3 +95,6 @@
 .attention-tickets .ranked-row+.ranked-row,.needs-first+.ranked-row{margin-top:5px}
 .ranked-row>.ticket{min-width:0;flex:1}
 .canvas-ask>.flex{gap:8px}.canvas-ask>small,.canvas-ask>.bubble{display:block;margin-top:8px}
+/* At its narrowest a widget keeps the words of an entry and leaves out its face and time. */
+.tickets {container:tickets / inline-size}
+@container tickets (max-width:200px){.ticket>:not(.fill){display:none}}
