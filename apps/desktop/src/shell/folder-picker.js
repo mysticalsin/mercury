@@ -21,7 +21,7 @@ export function skipped({skipped,omitted,skippedMore=0}){
     ${entries.map(([name,why])=>`<div><span>${h(name)}</span><small>${h(why)}</small></div>`).join('')}
     ${more?`<p>${more} more are not listed here.</p>`:''}</details>`
 }
-const size=bytes=>bytes>=1e9?(bytes/1e9).toFixed(1)+' GB':(bytes/1e6).toFixed(1)+' MB'
+const size=bytes=>bytes>=1e9?(bytes/1e9).toFixed(1)+' GB':bytes>=1e5?(bytes/1e6).toFixed(1)+' MB':Math.ceil(bytes/1e3)+' KB'
 function room(found){
   if(!found)return ''
   return `<small class="folder-room">Mercury holds ${size(found.used)} for you on this Mac.${found.left==null?'':

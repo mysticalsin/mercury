@@ -47,7 +47,7 @@ export function sources(){
   return `<div class="brain-upkeep">${summary('Sources','Where the Brain learns from. Agents only read what’s connected here.')}
     ${line('Folder',offered('folders')?'Folders on this computer':'Add a folder of files',folderCount(),'folder-source','', offered('folders')?`<small>${folderStatus()}</small>`:'')}
     ${line('Building2','Company profile','Your company, its team and the people around it','go','brain/sources/company')}
-    ${line('Files','All documents',known().length+' things saved across every area','go','brain/sources/docs')}
+    ${line('Files','All documents',(known().length===1?'1 thing':known().length+' things')+' saved across every area','go','brain/sources/docs')}
     ${line('FileText','Your notes','Notes you and your agents write','go','brain/sources/notes')}
     ${all('website').map(site=>line('Globe',site.title,site.url,'go','brain/website/'+site.id,`<small>${h(site.status)} · ${h(site.cadence)}</small>`)).join('')}
     ${items.filter(i=>i.type==='Webpage'&&!get(i.site)).map(src=>line('Globe',src.title,src.url,'source',src.id,`<small>${h(src.cadence||'By hand')}</small>`)).join('')}
