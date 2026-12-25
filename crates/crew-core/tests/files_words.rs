@@ -175,7 +175,9 @@ fn an_earlier_version_says_who_wrote_it_and_when() {
     c.act("artifact.edit", rev(&second, json!({"name": "Offer", "text": "Third"}))).unwrap();
     let rows = c.store.view(&c.wid, OWNER, |ctx| library::versions(ctx, &page.id)).unwrap();
     assert_eq!((&rows[1]["actor"], &rows[1]["saved"]), (&json!(c.lead.id), &json!(1000)), "{rows:?}");
-    assert_eq!((&rows[0]["actor"], &rows[0]["saved"]), (&json!(OWNER), &json!(second.updated)), "{rows:?}");
+    let at = &second.get("written")["at"];
+    assert!((0..1_000).contains(&(second.updated - at.as_i64().unwrap())), "{at}");
+    assert_eq!((&rows[0]["actor"], &rows[0]["saved"]), (&json!(OWNER), at), "{rows:?}");
     // A version kept before Mercury noted this says nothing.
     c.sql("UPDATE revisions SET version=7, data=json_remove(data,'$.written') WHERE entry=? AND version=?", rusqlite::params![page.id, second.version]);
     let rows = c.store.view(&c.wid, OWNER, |ctx| library::versions(ctx, &page.id)).unwrap();

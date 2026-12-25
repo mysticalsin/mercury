@@ -399,7 +399,8 @@ async fn what_is_sent_is_filed_by_its_kind_and_a_password_line_starts_unticked()
     let preview = mac.look("note", &note).unwrap();
     let left: Vec<u64> = preview["lines"].as_array().unwrap().iter().filter(|line| line["left"] == true)
         .map(|line| line["n"].as_u64().unwrap()).collect();
-    assert_eq!(left, [2, 3, 4], "{preview}");
+    assert_eq!(left, [3, 4], "{preview}");
+    assert!(preview.to_string().contains("password = [REDACTED:PASSWORD]") && !preview.to_string().contains("hunter22"), "{preview}");
     assert!(preview["notes"].to_string().contains("Learnings"), "{preview}");
     mac.send(json!({"kind": "note", "id": note, "cut": left}), &there).await.unwrap();
 

@@ -417,7 +417,7 @@ impl Crew {
         self.create(
             "schedule",
             json!({"name": "Repeat", "prompt": prompt, "agent": self.lead.id, "room": "", "thread": self.main.id,
-                "enabled": true, "next": now() + 1000, "last": "", "reason": ""}),
+                "enabled": true, "next": now() + 3_600_000, "last": "", "reason": ""}),
         )
     }
 

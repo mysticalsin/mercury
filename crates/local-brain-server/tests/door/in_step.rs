@@ -179,7 +179,7 @@ async fn a_lock_leaves_the_open_note_in_no_trash_of_the_server_or_another_mac() 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_open_note_the_person_keeps_after_a_lock_stays_on_its_mac_and_is_not_sent() {
     let case = Case::with(Start { real_rules: true, ..Start::default() }).await;
-    guard::policy::allow_inside(&case.base).unwrap();
+    guard::policy::stand_in_for_test(&case.base);
     let owner = case.owner().await;
     let (first, second) = (Mac::connect(&case, &owner).await, Mac::connect(&case, &owner).await);
     first.put("Work/Harbour.md", "mulberry\n");
@@ -229,7 +229,7 @@ async fn the_routes_take_only_what_is_kept_in_step_and_only_from_somebody_signed
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_drops_a_folder_a_few_files_at_a_time_is_asked_about() {
     let case = Case::with(Start { real_rules: true, ..Start::default() }).await;
-    guard::policy::allow_inside(&case.base).unwrap();
+    guard::policy::stand_in_for_test(&case.base);
     let owner = case.owner().await;
     let mac = Mac::connect(&case, &owner).await;
     for n in 100..200 {

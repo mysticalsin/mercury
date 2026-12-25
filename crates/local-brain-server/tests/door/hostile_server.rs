@@ -38,7 +38,7 @@ async fn a_file_without_end_is_stopped_while_it_arrives() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    guard::policy::allow_inside(&base).unwrap();
+    guard::policy::stand_in_for_test(&base);
 
     let folder = tempfile::tempdir().unwrap();
     let vault = WorkspaceVault::open_or_init(folder.path().join("notes"), "Mine").unwrap();
