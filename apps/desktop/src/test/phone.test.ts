@@ -159,7 +159,7 @@ describe.each(["Graphite", "Light"])("on a phone in the %s look", (look) => {
       sent.length = 0;
       await go("today");
       await show([asks], ["refund"]);
-      tap(named("1 need you", q(".top")));
+      tap(named("1 needs you", q(".top")));
       await waitFor(() => expect(modal().open).toBe(true));
       tap(await waitFor(() => q('#dialog [data-cmd="job"]') ?? expect.fail(modal().textContent!.slice(0, 300) + location.hash)));
       const card = await waitFor(() => q('.transcript [data-decision="refund|1"]') ?? expect.fail("no card"));

@@ -628,7 +628,7 @@ it("a request can be replaced with other words, or declined so it folds to its r
 it("a question is answered on its card and counts as needing you", async () => {
   await fresh(job("q1", "waiting", { wait: "question", question: "Which quarter?" }));
   needs("q1");
-  expect($(".statusbar")).toHaveTextContent("1 need you");
+  expect($(".statusbar")).toHaveTextContent("1 needs you");
   press("Answer", $(".request"));
   await opened();
   type(dialog().querySelector("textarea")!, "The fourth");
@@ -956,4 +956,66 @@ it("gives an agent a seat under a person, and the person takes it away", async (
   expect(box).toHaveTextContent("Sits under");
   press("Take the seat away", box);
   await waitFor(() => expect(sent("agent.seat")).toEqual([{ id: "a-mine", version: 1, person: "" }]));
+});
+
+it("choosing Read only while a card waits is asked first", async () => {
+  await fresh(waitingJob("w1"));
+  press("Ask me first", $('.composer[data-context="main"]'));
+  await choose(/Read only/);
+  await opened();
+  expect(dialog()).toHaveTextContent("what its card asks is dropped");
+  expect(sent("agent.change")).toEqual([]);
+  fireEvent.submit(dialog().querySelector("form")!);
+  await waitFor(() => expect(sent("agent.change")).toMatchObject([{ changes: { permission: "Read only" } }]));
+});
+
+it("Just do it names everything that stops asking", async () => {
+  await fresh();
+  press("Ask me first", $('.composer[data-context="main"]'));
+  await choose(/Just do it/);
+  await opened();
+  for (const word of ["pages", "files", "notes", "tasks", "drafts", "memory"]) expect(dialog()).toHaveTextContent(word);
+});
+
+it("a closed side chat is still listed, marked closed", async () => {
+  await fresh(thread("side1", "mercury", { type: "side", name: "Pricing tangent", closed: true, cutoff: made.created }));
+  await rail("Side chat");
+  await waitFor(() => within(panel()).getByRole("button", { name: /Pricing tangent · Closed/ }));
+});
+
+it("the items of a list are named, without the words Mercury wrote for them", async () => {
+  const batch = { id: "b1", thread: "main" };
+  await fresh(job("b1", "completed", { result: "Done", batch: [] }),
+    job("i1", "completed", { planJob: batch.id, batchItem: "Acme", prompt: "Do the finished piece of work shown to you", result: "ok" }),
+    job("p1", "completed", { prompt: "plain" }));
+  expect($('[data-job="i1"]')).toHaveTextContent("For every one · Acme");
+  expect($('[data-job="i1"]')).not.toHaveTextContent("Do the finished piece of work");
+});
+
+it("my own message can be copied, or put back into the message box", async () => {
+  await fresh(job("j1", "completed", { prompt: "Summarize the Acme call", result: "Done" }));
+  type(box(), "First");
+  press("Edit and send again", $('[data-job="j1"]'));
+  await waitFor(() => expect(box().value).toBe("First\nSummarize the Acme call"));
+  expect(within($('[data-job="j1"]')).getByRole("button", { name: "Copy message" })).toBeInTheDocument();
+});
+
+it("a thread under a reply shows that reply", async () => {
+  await fresh(job("j1", "completed", { prompt: "hello", result: "The reply itself" }),
+    thread("t1", "mercury", { type: "branch", name: "hello", job: "j1", cutoff: made.created }));
+  location.hash = "#agents/mercury/t1";
+  await waitFor(() => expect($(".branch-intro")).not.toBeNull());
+  expect($(".history")).toHaveTextContent("The reply itself");
+});
+
+it("a deleted file can be restored, or deleted for good", async () => {
+  await fresh({ ...made, kind: "deletedFile", id: "deleted-f1", file: "f1", name: "Offer", type: "Pages", until: Date.now() + 9e8 });
+  location.hash = "#artifacts";
+  await waitFor(() => screen.getByRole("region", { name: "Recently deleted" }));
+  press("Restore", screen.getByRole("region", { name: "Recently deleted" }));
+  await waitFor(() => expect(sent("artifact.restore")).toEqual([{ id: "f1" }]));
+  press("Delete for good", screen.getByRole("region", { name: "Recently deleted" }));
+  await opened();
+  fireEvent.submit(dialog().querySelector("form")!);
+  await waitFor(() => expect(sent("artifact.purge")).toEqual([{ id: "f1" }]));
 });
