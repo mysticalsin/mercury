@@ -1,64 +1,63 @@
-# Mercury (by Rain)
+# Mercury
 
-**Sovereign Pure-Rust macOS Mind, Apple Notes Studio & Rain Enterprise Department Gateway.**
+A Mac app in which AI agents work with you: a second brain made of your notes, meetings, files and mail, and a team of
+agents that use it and ask before they change anything. It runs on your own computer. If you want it for a company, the
+same program runs on a server and people use it in a browser, on a phone or from their Mac.
 
-Mercury is a local-first macOS desktop application built in **pure Rust + Tauri v2** that unifies all **Halos (Free + Pro)** capabilities with an **Apple Notes 3-Pane Studio** and a fail-closed, Privacy-Firewalled **Enterprise Department Brain Gateway** into `mysticalsin/secondary` on Cloudflare.
+Everything that thinks is Rust. The window is Tauri v2 with React and plain JavaScript. Nothing is sent to the makers of
+Mercury.
 
----
+## Start here
 
-## Not a developer? Start here
+| You want to | Read |
+| :--- | :--- |
+| use Mercury on your Mac | [Using Mercury](docs/user.md). Needs macOS 14 or later. |
+| run it for your company, without having run a server before | [Running Mercury on a server](docs/hosting/README.md) |
+| manage it on many Macs | [Managing Mercury](docs/admin.md) |
+| judge its security | [Security](docs/security.md) and [every address it can contact](docs/outbound.md) |
+| check the licenses of its parts | [Open source parts](THIRD_PARTY_NOTICES.md) |
 
-Mercury is a Mac app in which AI agents work for you. Your notes and chats stay on your Mac unless you connect a
-service, and agents ask before they change anything. Needs macOS 14 or later.
+## Build it on a Mac
 
-- [Using Mercury](docs/user.md): the first hour, everyday use, what is off until you turn it on
-- [Security](docs/security.md): for IT and security teams
-- [Outside addresses](docs/outbound.md): every address the app can contact, and how to block it
-- [Open source parts](THIRD_PARTY_NOTICES.md): for legal
-
----
-
-## Quick Start on Mac
+You need Rust, Node with pnpm, the Xcode command line tools and CMake (`brew install cmake`).
 
 ```bash
 git clone https://github.com/mysticalsin/mercury.git && cd mercury
 ./scripts/mac-open.sh
 ```
 
-Or double-click **`open-mac.command`** in Finder. That compiles **`Mercury.app`** and **`.dmg`** via Tauri v2, installs `Mercury.app` to `/Applications`, clears local quarantine, and opens it. For a 30-second instant local preview without packaging, run `./scripts/mac-open.sh --quick`.
+This builds `Mercury.app`, puts it into `/Applications` and opens it. `./scripts/mac-open.sh --quick` opens it without
+packaging. `./scripts/mac-try.sh <folder>` starts a second copy with data of its own, for trying things without touching
+your real Mercury.
 
----
+## Where things are
 
-## Architecture (Separate from `mysticalsin/secondary` by Design)
-
-Mercury is intentionally split from `mysticalsin/secondary` (your Cloudflare Workers Enterprise Control Plane) to maintain a strict security boundary between a user's personal Mac data and company Department Brains. They communicate exclusively through the narrow, PAT-authenticated Cloudflare Edge Bridge (`/bridge/v1/*` at your company's address).
-
-| Crate / App | Responsibility |
+| Folder | What it does |
 | :--- | :--- |
-| `crates/workspace-core` | Persistent SQLite WAL + 256MB `mmap` Porter Unicode61 FTS5 index (`search.rs`), all 8 read-only macOS connectors (`connectors/databases.rs`), `ring` AES-256-GCM + PBKDF2 Locked Notes (`crypto.rs`), Meetings Intelligence (`meetings.rs`), Department Routing Rules & Smart Folders (`gateway.rs`), Proactive Insights (`insights.rs`), GenUI compiler, Knowledge Graph, Memory Defense, Noura v1 `.zip`. |
-| `crates/orbs-runtime` | Autonomous Orbs / Automations runtime with explicit tool allowlists, `>= 5m` cron floor, anti-loop guards, bounded memory, and immutable Markdown receipts. |
-| `crates/mcp-server` | Native Rust `stdio` + Streamable HTTP `/mcp` server exposing 18 tools + 1-click config installers for Claude Desktop, Claude Code, Cursor, and Windsurf. |
-| `crates/local-brain-server` | Hardened loopback Axum server (`security.rs` DNS-rebinding + Origin/CSRF + SSRF IP guards, `guard/src/secrets.rs` native macOS Keychain secret sealing, `agent.rs` Personal Agent Harness, `custom_mcp.rs`, `privacy.rs`, `enterprise.rs` live Cloudflare Edge Bridge). |
-| `crates/voice` | Speech recognition on this computer with whisper.cpp (Metal on a Mac): model downloads with checksums, dictation, and two-channel meeting recordings that survive a crash. Building it needs CMake (`brew install cmake`). |
-| `apps/desktop` | Rain-branded React + TypeScript + Tauri v2 desktop app (`Mind & Ask`, `Notes Studio`, `Meetings`, `Connections`, `Enterprise Gateway`, `GenUI Canvas`, `Knowledge Graph`, `Tasks`, `Automations`). |
+| `crates/crew-core` | Agents, runs, rooms, schedules, the Brain, files, approvals and backups, on one database |
+| `crates/workspace-core` | Notes, meetings, tasks, search, locked notes, sources on this Mac, notes kept in step with a server |
+| `crates/local-brain-server` | The one program behind the app, the company server and the console commands |
+| `crates/agent-engine` | The models: cloud providers, local ones, and the coding programs a person already has |
+| `crates/app-directory` | Connected apps, their sign-ins and remote MCP servers |
+| `crates/mcp-server` | Mercury as a server for other AI tools (MCP) |
+| `crates/guard` | The one way out: which addresses may be called, and how secrets are kept |
+| `crates/voice`, `crates/macos-bridge` | Speech on this computer, and everything that calls macOS |
+| `crates/orbs-runtime`, `crates/hover` | Automations in the notes, and the helper that floats above other apps |
+| `apps/desktop` | The window: `src/shell` (chats, rooms, settings), `src/mercury` (notes, meetings, the mind) and `src-tauri` (the Mac app) |
+| `deploy` | Container, hosts and the start script of a server |
+| `docs/rebuild` | How it is built: [folders](docs/rebuild/FOLDERS.md), [contracts between the parts](docs/rebuild/CONTRACTS.md), [design](docs/rebuild/DESIGN.md), [what has to work](docs/rebuild/ACCEPTANCE.md) |
+| `_relay` | Where the work stands, for the next person or AI tool: start with [HANDOFF.md](_relay/HANDOFF.md) |
 
----
-
-## Connect Mercury to Rain Enterprise on Cloudflare
-
-1. Sign in at your company's address (Rain Enterprise Second Brain)
-2. Click **Connect Mercury -> Generate Mercury Token (30d)** (also available under **Connectors** and **Settings -> Security**)
-3. Open **Mercury -> Enterprise Gateway**, enter your company's address, paste your `sec_pat_...` token, and click **Sign In**, then confirm the address (stored in macOS Keychain under `dev.rain.mercury`).
-
----
-
-## Verification
+## Before you commit
 
 ```bash
+cargo build -p local-brain-server --bin local-brain
 cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 pnpm --dir apps/desktop typecheck
 pnpm --dir apps/desktop test
 pnpm --dir apps/desktop build
 ```
 
-See **`AGENTS.md`** for Codex performance SLOs, macOS native roadmap, and the 12 mandatory security invariants.
+The Mac app in `apps/desktop/src-tauri` is a Cargo workspace of its own: run `cargo test` there too when you change it or
+something it uses. The rules of the code are in [AGENTS.md](AGENTS.md).

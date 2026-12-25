@@ -1,4 +1,4 @@
-# AGENTS.md (Mercury by Rain - Codex & Antigravity Engineering Constitution)
+# AGENTS.md (the rules for everybody who changes Mercury, people and AI tools)
 
 This repository (`mysticalsin/mercury`) is the standalone, pure-Rust + Tauri v2 macOS Mind, Apple Notes Studio, and Enterprise Department Brain Gateway. It is intentionally split from `mysticalsin/secondary` (Cloudflare Workers Enterprise Control Plane).
 
@@ -30,12 +30,14 @@ This repository (`mysticalsin/mercury`) is the standalone, pure-Rust + Tauri v2 
 11. **Per-Department Isolation:** Routing rules and pushes strictly filter against ONLY the signed-in principal's authorized Enterprise department brain IDs (`crates/workspace-core/src/gateway.rs`).
 12. **Verify Before Commit:** Every change MUST pass:
     ```bash
+    cargo build -p local-brain-server --bin local-brain
     cargo test --workspace
     pnpm --dir apps/desktop typecheck
     pnpm --dir apps/desktop test
     pnpm --dir apps/desktop build
     ```
     A new Rust test file in `crew-core`, `workspace-core` or `local-brain-server` is listed in that crate's `tests/all.rs`, else it never runs.
+    Files are read by a process of their own, the program `local-brain`. Tests that read files fail until it was built once (the first line above), also when you test only one crate.
 
 ## Relay Baton: shift handoff (MANDATORY)
 

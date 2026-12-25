@@ -195,7 +195,7 @@ export function NeuralBrainCanvas({
       })
       .filter((x): x is { a: number; b: number; kind: string; weight: number } => x !== null);
 
-    // Synaptic electrons racing along real links (jarvis-orb.ts DNA!)
+    // Points of light that travel along real links.
     const electronCount = Math.min(36, Math.max(10, resolvedLinks.length * 2));
     const electrons = Array.from({ length: electronCount }, (_, i) => ({
       linkIdx: resolvedLinks.length > 0 ? i % resolvedLinks.length : -1,
