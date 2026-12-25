@@ -93,6 +93,9 @@ it("names what goes and what stays before a workspace moves, and lets it be take
   fireEvent.submit(q("#dialog form"));
   await waitFor(() => expect(document.body).toHaveTextContent("This workspace moved to " + acme.name));
   expect(document.querySelector("[data-cmd=move-workspace]")).toBeNull();
+  // Said above the page too, with the way there.
+  expect(document.querySelector("#page > .chat-notice")).toHaveTextContent("read only here");
+  expect(document.querySelector("#page > .chat-notice [data-cmd=open-company]")).not.toBeNull();
   press("Change it here again");
   answers["company/moved"] = { moved: [] };
   await waitFor(() => expect(q("#dialog")).toHaveTextContent("What moved stays on the server"));

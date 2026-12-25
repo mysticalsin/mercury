@@ -1,4 +1,5 @@
 import './phone.js'
+import {movedAway,movedNote} from './company-send.js'
 import {reading,discoveryStatus} from './discovery.js'
 import {codingReading,codingStatus} from './coding-chats.js'
 import './invitations.js'
@@ -27,6 +28,8 @@ export const mindViews={
   connections:{icon:'Plug',label:'Connections',tabs:[['','Apps'],['models','Models'],['sign-in','Sign-in setup']]},
   enterprise:{icon:'Building2',label:'Enterprise'}
 }
+// A server is the company itself, so it has no page for connecting to one.
+export const mindShown=()=>Object.entries(mindViews).filter(([key])=>key!=='enterprise'||!onServer())
 export const settingsMap={
   'You':{profile:'Profile',appearance:'Appearance',notifications:'Notifications',devices:'Devices',privacy:'Privacy'},
   'Agents':{mercury:'Mercury',hover:'Hover',notch:'Notch',plans:'Models and keys',run:'How agents run',connected:'Connected agents',dock:'Agent dock'},
@@ -104,7 +107,7 @@ export function shell(page,dock='') {
   $('#app').classList.toggle('show-list',!!s.narrowList)
   // Chats can be collapsed to no list at all, and still have one to show.
   const listed=page.includes('class="side-list')||['agents','rooms'].includes(s.page)
-  return `<button class="skip" data-cmd="skip">Skip to content</button>${top(listed)}<div class="work-area">${navigation()}${page}</div>${statusBar()}${dock}`
+  return `<button class="skip" data-cmd="skip">Skip to content</button>${top(listed)}<div class="work-area">${navigation()}${page.replace(/<main [^>]*>/,open=>open+movedNote())}</div>${statusBar()}${dock}`
 }
 on('skip',()=>$('#page')?.focus())
 on('narrow-list',()=>{s.narrowList=!s.narrowList;draw()})
@@ -142,7 +145,7 @@ on('switcher',async (_,el)=>{
   const session=await api('session'), companies=await companyRows()
   if (!el.isConnected) return
   s.session=session
-  menu(el,`<small>${companies?'This Mac':'Workspaces'}</small>${session.workspaces.map(w=>row('Building2',w.name,'workspace',w.id,w.id===s.ws.id?icon('Check'):'' )).join('')}<hr>
+  menu(el,`<small>${companies?'This Mac':'Workspaces'}</small>${session.workspaces.map(w=>row('Building2',w.name+(movedAway(w.id)?' (moved)':''),'workspace',w.id,w.id===s.ws.id?icon('Check'):'' )).join('')}<hr>
     ${row('Plus','New workspace','new-workspace')}${onServer()?row('Mail','Invitations','invites','',String(session.invitations.length)):row('Mail','Invite or join','hosting','','needs a server')}${companies}
     ${row('Settings','Workspace settings','go','settings/workspace')}
     <small>Notes, tasks and meetings are the same in every ${onServer()?'workspace of yours':'workspace on this computer'}.</small>`,{width:256})
@@ -163,7 +166,7 @@ on('diagnostics',async ()=>{
 function searchable(q) {
   const targets=[
     ['Today','go','today','Sun'],...destinations.map((v,i)=>[v,'go',v.toLowerCase(),nav[i][0]]),
-    ...Object.entries(mindViews).map(([k,v])=>[v.label,'go','mind/'+k,v.icon,'Mercury mind','Mercury mind']),
+    ...mindShown().map(([k,v])=>[v.label,'go','mind/'+k,v.icon,'Mercury mind','Mercury mind']),
     ...Object.values(shownSettings()).flatMap(group=>Object.entries(group).map(([k,v])=>[v,'go','settings/'+k,'Settings'])),
     ['New room','room-form','','Plus'],['New agent','hire','','Plus','Hire an agent'],
     ['Quick capture','phone-capture','','Camera'],['Report a problem','support','','CircleHelp'],['Run setup again','setup-again','','Sparkles'],

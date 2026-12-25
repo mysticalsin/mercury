@@ -793,7 +793,7 @@ export function ConnectionsView({
             </>
           ) : null}
 
-          <OutsideTools say={say} appendOnly={Boolean(privacy?.mcpSafeAppendOnly)} reloadWhen={status} />
+          <OutsideTools say={say} appendOnly={Boolean(privacy?.mcpSafeAppendOnly)} reloadWhen={customServers} />
 
           <section className="panel-card" aria-label="Other tool servers">
             <h2 className="panel-title">
