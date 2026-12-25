@@ -13,18 +13,20 @@ const time=value=>value?date(value)+' · '+clock(value):'Not scanned yet'
 const state=plan=>plan.paused?'Paused':!online(plan)?'Needs attention':plan.status
 const existing=()=>new Set(all('folder').map(folder=>folder.name))
 const available=()=>locations().filter(name=>!existing().has(name))
+// A folder that was copied once has saved copies and no plan.
+const snapshots=()=>all('source').filter(i=>i.folder&&!i.folderId)
 export function folderStatus(){
   const plans=all('folder')
   return plans.some(item=>state(item)==='Needs attention')?'Needs attention':
     plans.length===1?state(plans[0]):plans.length?'Connected':'Not synced'
 }
 on('folder-source',()=>{
-  if(locations().length||all('folder').length)return navigate('brain/folders')
+  if(locations().length||all('folder').length||snapshots().length)return navigate('brain/folders')
   return fire('folder-snapshot')
 })
 export function folderList(){
   const plans=all('folder')
-  const snapshots=all('source').filter(i=>i.folder&&!i.folderId)
+  const copies=snapshots()
   return `<div class="brain-upkeep source-catalog folder-hub">
     ${button(icon('ChevronLeft',14)+'Sources','go','brain/sources','quiet')}
     ${summary(title(),offered('folders')?'Selected files sync into your private Brain while the local app is running.':'A folder you choose is copied once. Your own files stay as they are.')}
@@ -33,7 +35,7 @@ export function folderList(){
     ${button('Import a snapshot','folder-snapshot','','quiet')}</div>
     ${plans.map(plan=>line('Folder',plan.name,Object.keys(plan.manifest).length+' files · '+time(plan.checked),'go','brain/folder/'+plan.id,`<small>${h(state(plan))}</small>`)).join('')}
     ${plans.length?'':`<p class="upkeep-empty">${offered('folders')?'No folders connected.':'No folder is copied yet.'}</p>`}
-    ${snapshots.length?'<h3>Saved copies</h3>'+snapshots.map(src=>line('FileText',src.title,src.folder,'source',src.id)).join(''):''}
+    ${copies.length?'<h3>Saved copies</h3>'+copies.map(src=>line('FileText',src.title,src.folder,'source',src.id)).join(''):''}
     </div>`
 }
 on('folder-connect',()=>{
