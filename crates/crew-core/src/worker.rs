@@ -79,6 +79,7 @@ struct Row {
     running: bool,
     /// In a room with other people.
     shared: bool,
+    model: String,
 }
 
 #[derive(Default)]
@@ -196,11 +197,19 @@ impl Worker {
         }
         let rows = self.store.read(|db| {
             let mut statement = db.prepare_cached(
-                "SELECT id,owner,workspace,json_extract(data,'$.status')='running',scope='room' FROM entries WHERE kind='job' \
+                "SELECT id,owner,workspace,json_extract(data,'$.status')='running',scope='room', \
+                 COALESCE(json_extract(data,'$.model'),'') FROM entries WHERE kind='job' \
                  AND json_extract(data,'$.status') IN ('running','queued') ORDER BY created,rowid",
             )?;
             let rows = statement.query_map([], |r| {
-                Ok(Row { id: r.get(0)?, owner: r.get(1)?, workspace: r.get(2)?, running: r.get(3)?, shared: r.get(4)? })
+                Ok(Row {
+                    id: r.get(0)?,
+                    owner: r.get(1)?,
+                    workspace: r.get(2)?,
+                    running: r.get(3)?,
+                    shared: r.get(4)?,
+                    model: r.get(5)?,
+                })
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
@@ -213,14 +222,16 @@ impl Worker {
             }
             keep
         });
-        for row in rows.iter().filter(|row| row.running) {
+        let (running, queued): (Vec<_>, Vec<_>) =
+            rows.iter().filter(|row| !self.store.config.not_looked_for(&row.model)).partition(|row| row.running);
+        for row in running {
             match guarded(|| self.advance(&mut state.pending, row)) {
                 Err(error) if error.ended.is_some() => return Err(error),
                 Err(error) => tracing::error!("A run could not advance: {error}"),
                 Ok(()) => {}
             }
         }
-        let queued: HashSet<String> = rows.iter().filter(|row| !row.running).map(|row| row.id.clone()).collect();
+        let queued: HashSet<String> = queued.into_iter().map(|row| row.id.clone()).collect();
         if !queued.is_empty() {
             self.store.write(|db| queueing::start(db, &self.store.config, &queued))?;
         }

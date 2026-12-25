@@ -296,7 +296,8 @@ impl Door {
             providers: providers.clone(),
             options,
         });
-        let background = Some(crew::work_on(&store, providers.clone()));
+        providers.first_look(&store);
+        let background = Some(crew::work_on(&store, providers));
         let closed = inner.streams.closed();
         let weak = Arc::downgrade(&inner);
         tokio::spawn(async move {
@@ -312,7 +313,6 @@ impl Door {
             }
         });
         tokio::spawn(clock::run(Arc::downgrade(&inner), notes));
-        tokio::spawn(async move { providers.refresh(&store.config).await });
         undo.keep();
         Ok(Self { inner, background })
     }

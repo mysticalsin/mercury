@@ -2,6 +2,7 @@
 
 use crate::jobs_base;
 
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use agent_engine::{Block, Stop, Turn, Usage};
@@ -117,6 +118,45 @@ fn a_run_sleeps_over_a_restart_and_goes_on_with_what_it_knew() {
     let requests = c.script.requests.lock().unwrap();
     let told = format!("{:?}", requests.last().unwrap().messages);
     assert!(told.contains("Check again later") && told.contains("You slept."), "{told}");
+}
+
+#[test]
+fn right_after_a_start_a_run_waits_until_its_model_was_looked_for() {
+    let until = now() + 2 * DAY;
+    let (mut c, sleeping) = asleep(json!({"on": "date", "until": date(until)}));
+    let sent = c.send("And tomorrow?");
+    let of_mercury = c.send("/today");
+    c.restart();
+    let config = &c.store.config;
+    let known = std::mem::replace(&mut *config.models.write().unwrap(), vec!["Local tools".into()]);
+    config.looking_until.store(i64::MAX, Ordering::Relaxed);
+    for step in 0..5 {
+        c.worker.tick(until + HOUR + step * 1001).unwrap();
+    }
+    for job in [&sleeping, &sent] {
+        let job = c.get(job);
+        assert!(["queued", "running"].contains(&job.text("status")), "{}: {}", job.text("status"), job.text("result"));
+    }
+    assert_eq!(c.script.requests.lock().unwrap().len(), 1, "nothing is asked of a model that was not found yet");
+
+    *c.store.config.models.write().unwrap() = known;
+    c.store.config.looking_until.store(0, Ordering::Relaxed);
+    c.script.replies.lock().unwrap().push_back(Reply::Text("Also tomorrow."));
+    for job in [&sleeping, &sent, &of_mercury] {
+        let job = c.settle(job);
+        assert_eq!(job.text("status"), "completed", "{}", job.text("result"));
+    }
+}
+
+#[test]
+fn a_model_that_was_looked_for_and_not_found_ends_the_run_that_needs_it() {
+    let c = Crew::new();
+    c.change(&c.lead, json!({"model": FIXTURE}));
+    let sent = c.send("Hello");
+    *c.store.config.models.write().unwrap() = vec!["Local tools".into()];
+    c.store.config.looking_until.store(now() - 1, Ordering::Relaxed);
+    let job = c.settle(&sent);
+    assert_eq!((job.text("status"), job.text("result")), ("failed", "The configured model is unavailable."));
 }
 
 #[test]

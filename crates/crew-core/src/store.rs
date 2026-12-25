@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -49,6 +50,9 @@ pub struct Config {
     /// Providers that stopped listing their models for a reason a stopped run can explain: signed
     /// out, a refused key or a limit.
     pub stopped: RwLock<BTreeSet<String>>,
+    /// Until when a run whose model is not known waits for it. A start sets this while it looks for the
+    /// models, and the end of that look sets it back.
+    pub looking_until: AtomicI64,
     /// Origins that may be read as public websites. Empty means any public https site.
     pub sites: Vec<String>,
     pub agent_origins: Vec<String>,
@@ -196,6 +200,11 @@ impl Config {
     pub(crate) fn may_run(&self, label: &str) -> bool {
         let stopped = |(provider, _): (&str, &str)| self.stopped.read().expect("stopped").contains(provider);
         self.models().iter().any(|known| known == label) || label.split_once(" · ").is_some_and(stopped)
+    }
+
+    /// Whether nobody can say yet if this model may be used, because a start still looks for the models.
+    pub(crate) fn not_looked_for(&self, label: &str) -> bool {
+        now() < self.looking_until.load(Ordering::Relaxed) && !self.may_run(label)
     }
 
     pub fn models(&self) -> Vec<String> {

@@ -2,6 +2,7 @@
 //! a server as on a Mac, with every browser closed and after a restart. The model is a server on this
 //! computer. All people and words are made up.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,7 +21,7 @@ const THEIRS: &str = "heron-by-the-lock-gate";
 type Asked = Arc<Mutex<Vec<String>>>;
 
 /// Looks through the notes once, then answers with what the search gave it.
-async fn provider(asked: Asked) -> String {
+async fn provider(asked: Asked, slow: Arc<AtomicBool>) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let chat = move |body: String| {
@@ -44,7 +45,12 @@ async fn provider(asked: Asked) -> String {
         }
     };
     let app = axum::Router::new()
-        .route("/v1/models", axum::routing::get(|| async { r#"{"data":[{"id":"m1"}]}"# }))
+        .route("/v1/models", axum::routing::get(move || async move {
+            if slow.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+            }
+            r#"{"data":[{"id":"m1"}]}"#
+        }))
         .route("/v1/chat/completions", axum::routing::post(chat));
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     base
@@ -54,6 +60,8 @@ struct Office {
     _folder: tempfile::TempDir,
     registry: Arc<Registry>,
     asked: Asked,
+    /// Whether it takes its time to say which models it has.
+    slow: Arc<AtomicBool>,
 }
 
 impl Office {
@@ -61,7 +69,8 @@ impl Office {
         let folder = tempfile::tempdir().unwrap();
         let registry = Arc::new(Registry::open_with(folder.path(), Arc::new(|| false), vec![]).unwrap());
         let asked = Asked::default();
-        let endpoint = provider(asked.clone()).await;
+        let slow = Arc::<AtomicBool>::default();
+        let endpoint = provider(asked.clone(), slow.clone()).await;
         guard::policy::allow_inside(&endpoint).unwrap();
         let saved = ProviderInput {
             kind: Some(Kind::Custom),
@@ -70,7 +79,7 @@ impl Office {
             ..ProviderInput::default()
         };
         registry.save(saved).await.unwrap();
-        Self { _folder: folder, registry, asked }
+        Self { _folder: folder, registry, asked, slow }
     }
 
     fn start(&self) -> Start {
@@ -199,6 +208,27 @@ async fn a_schedule_reads_its_owners_notes_with_every_browser_closed_also_after_
     member.sign_in(MEMBER, "Phone").await;
     let kept = member.get("/api/search?q=ferry").await["results"].to_string();
     assert!(kept.contains("Ferry times"), "{kept}");
+}
+
+#[tokio::test]
+async fn what_is_due_right_after_a_start_waits_until_the_models_are_found() {
+    let office = Office::new().await;
+    let case = Case::with(office.start()).await;
+    let (owner, member, wid) = case.two().await;
+    model_known(&member).await;
+    let agent = lead(&member, &wid).await;
+    let timed = json!({"name": "Morning", "prompt": "When does the ferry leave?", "agent": agent, "model": MODEL,
+        "zone": "Europe/Paris", "frequency": "Daily", "at": "07:00"});
+    let schedule = member.act(&wid, "schedule.save", timed).await["id"].as_str().unwrap().to_string();
+    drop((owner, member));
+
+    office.slow.store(true, Ordering::Relaxed);
+    let case = case.restart(office.start()).await;
+    let due = "UPDATE entries SET data=json_set(data,'$.next',1) WHERE id=?";
+    case.store().write(|db| Ok(db.execute(due, [&schedule])?)).unwrap();
+    let sql = "SELECT data FROM entries WHERE kind='job' AND json_extract(data,'$.schedule')=?";
+    let job = ended(&case, sql, &schedule).await;
+    assert_eq!(job["status"], "completed", "{job}");
 }
 
 #[tokio::test]

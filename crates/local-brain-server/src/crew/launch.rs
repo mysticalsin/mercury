@@ -113,6 +113,7 @@ impl Flags {
             keep_free: KEEP_FREE,
             offers: Default::default(),
             stopped: Default::default(),
+            looking_until: Default::default(),
             twins: Default::default(),
             sites: origins(&self.site_origin)?,
             agent_origins: origins(&self.agent_origin)?,
@@ -305,10 +306,9 @@ impl Mercury {
         let voice = self.voice.clone();
         let Self { app, state, providers, .. } = self;
         let background = state.as_ref().map(|state| {
+            providers.first_look(&state.store);
             let background = state.start(providers.clone());
-            let store = state.store.clone();
-            state.use_models(providers.clone());
-            tokio::spawn(async move { providers.refresh(&store.config).await });
+            state.use_models(providers);
             background
         });
         let (silent, speech) = oneshot::channel();
