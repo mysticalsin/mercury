@@ -5,10 +5,36 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.detect.outputs.rust }}
+      desktop_ui: ${{ steps.detect.outputs.desktop_ui }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            .github/actions/ci-changes
+            .github/scripts
+      - name: Detect affected jobs
+        id: detect
+        uses: ./.github/actions/ci-changes
+
   rust:
     name: Rust Workspace Tests & Clippy
+    needs: changes
+    if: ${{ !failure() && !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.rust != 'false' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -24,7 +50,10 @@ jobs:
 
   desktop-ui:
     name: Desktop UI Typecheck, Vitest & Vite Build
+    needs: changes
+    if: ${{ !failure() && !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.desktop_ui != 'false' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: apps/desktop
@@ -42,3 +71,25 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+
+  # Stable branch-protection check aggregator (T3 Code pattern).
+  # Passes only when every job succeeded or was explicitly skipped by `changes`.
+  check:
+    name: Check
+    if: ${{ always() }}
+    needs: [changes, rust, desktop-ui]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every affected job to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e '
+            .changes.outputs as $gates
+            | { "desktop-ui": "desktop_ui" } as $map
+            | all(to_entries[];
+                .value.result == "success"
+                or (.value.result == "skipped" and ($gates[$map[.key] // .key] == "false")))
+          ' > /dev/null
