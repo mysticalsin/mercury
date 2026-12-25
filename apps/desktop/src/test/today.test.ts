@@ -15,6 +15,7 @@ class Stream extends EventTarget {
 
 const workspace = structuredClone(fixture.workspace) as any;
 const sent: [string, any][] = [];
+let refused = "";
 const line = (more: object) => ({ key: "note:n1:0", text: "Paint the hull", store: "note", source: "n1", sourceTitle: "Yard", date: "2026-01-09", ...more });
 const day = {
   date: "2026-01-10",
@@ -59,6 +60,7 @@ beforeAll(async () => {
   vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
     const path = input.replace("/api/", "");
     if (init?.method === "POST") sent.push([path, typeof init.body === "string" ? JSON.parse(init.body) : init.body]);
+    if (refused && path === "tasks") return new Response(JSON.stringify({ detail: refused }), { status: 409 });
     return new Response(JSON.stringify(answer(path)), { headers: { "Content-Type": "application/json" } });
   }));
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {} }));
@@ -184,4 +186,18 @@ it("shows what waits once, and opens a task in one small form that saves what is
   await waitFor(() => expect(last("tasks")).toEqual({ id: "t9", version: "a1", title: "Collect two references" }));
   fireEvent.click(button("Done"));
   await waitFor(() => expect(q("#dialog").children).toHaveLength(0));
+});
+
+it("keeps the typed words on screen when a task's save is refused", async () => {
+  press("Edit: Collect references");
+  await waitFor(() => expect(q('#dialog [name="title"]')).not.toBeNull());
+  const title = q('#dialog [name="title"]') as HTMLInputElement;
+  refused = "This task changed elsewhere.";
+  const before = sent.filter(([to]) => to === "tasks").length;
+  fireEvent.input(title, { target: { value: "Ask both referees by phone" } });
+  fireEvent.focusOut(title);
+  fireEvent.click(button("Done"));
+  await waitFor(() => expect(sent.filter(([to]) => to === "tasks").length).toBeGreaterThan(before));
+  await new Promise((done) => setTimeout(done, 100));
+  expect((q('#dialog [name="title"]') as HTMLInputElement | null)?.value).toBe("Ask both referees by phone");
 });

@@ -84,6 +84,9 @@ export function scheduleEditor({existing,thread,prompt,name,finish,parsed,why,ti
   if(!agent||agent.archived)return toast('Restore this agent before setting a schedule.',true)
   const sourceDraft=thread?draft(thread).text:''
   const item={...defaults(),prompt:prompt||'',name:name||'',agent:agent.id,room:t?.room||'',...existing&&{away:'Wait'},...existing,...parsed}
+  // A one-time schedule has no next time to wait for: missed, it runs when Mercury is back.
+  const missed=frequency=>frequency==='Once'?'Wait':'Skip'
+  if(!existing&&!parsed?.away)item.away=missed(item.frequency)
   const roomOptions=all('room').filter(room=>existing?room.id===item.room:
     item.room?room.id===item.room:!thread||agent.lead||room.agents.includes(agent.id))
   const roomFixed=!!existing||!!item.room||!roomOptions.length
@@ -148,6 +151,7 @@ export function scheduleEditor({existing,thread,prompt,name,finish,parsed,why,ti
   function update(event){
     const room=roomOptions.find(r=>r.id===e.room.value)
     if(event?.target===e.room)updateAudience(room)
+    if(!existing&&event?.target===e.frequency)e.away.value=missed(e.frequency.value)
     if(room&&e.leadJob.checked)e.agent.value=room.lead
     e.agent.disabled=!!existing||(!room&&!!thread&&!why)||!!(room&&e.leadJob.checked)
     $('[data-look]',form).hidden=!e.look.checked
