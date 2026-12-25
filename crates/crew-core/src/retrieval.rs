@@ -187,6 +187,13 @@ fn terms(query: &str) -> Vec<Term> {
     words_of(query, false)
 }
 
+/// Whether `text` may answer the question: one that names someone or something is answered only by
+/// what holds one of those names.
+pub fn may_answer(query: &str, text: &str) -> bool {
+    let (terms, words) = (asked(query).0, stems(text));
+    !terms.iter().any(|term| term.name) || terms.iter().any(|term| term.name && holds(&words, term, false))
+}
+
 /// The words to look for. A question made of common words alone is looked for as it stands, and the
 /// second value says so: such words are only good enough in a heading, or in a search field.
 fn asked(query: &str) -> (Vec<Term>, bool) {

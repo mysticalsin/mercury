@@ -116,6 +116,9 @@ mail.
   reason. Old Word, Excel and PowerPoint files and ZIP files are not read: save as .docx, .xlsx or .pptx, or unzip.
   A document that is damaged, asks for a password or is too large to read is kept without its words. The window and
   the file say which of these it is and what to do.
+- **Passwords in your notes** stay as you wrote them, and Alerts names the note. A line such as "Wifi password: …" is
+  blanked in what an agent, a model, an AI tool, an export of your notes or your company gets. Mercury knows it by the
+  word password before a colon or an equals sign. Keys and tokens it knows by their form are not kept in a note at all.
 - **Pictures.** A model on this Mac that can see pictures writes a description by itself. A cloud model does so only
   after you allow it under Brain, Sources, and only for pictures you add by hand after that yes. Pictures already
   waiting and pictures from connected folders are not sent to it. The picture then waits in To review.

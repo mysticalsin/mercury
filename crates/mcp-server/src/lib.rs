@@ -17,7 +17,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use clients::Client;
 use crew_core::actions::{self, Act};
 use serde_json::{Value, json};
-use workspace_core::WorkspaceVault;
+use workspace_core::{WorkspaceVault, scrub_secrets};
 
 pub const PROTOCOL: &str = "2026-07-28";
 /// Revisions that open with a handshake, newest first.
@@ -156,6 +156,16 @@ fn keyed(vault: &WorkspaceVault, company: Option<&dyn Company>, token: &str, cli
     }
 }
 
+/// What a tool hands to another program has its passwords and keys blanked: a person's own notes keep them.
+fn blanked(value: Value) -> Value {
+    match value {
+        Value::String(text) => scrub_secrets(&text).redacted_text.into(),
+        Value::Array(items) => items.into_iter().map(blanked).collect(),
+        Value::Object(fields) => fields.into_iter().map(|(name, value)| (name, blanked(value))).collect(),
+        other => other,
+    }
+}
+
 fn answer(vault: &WorkspaceVault, company: Option<&dyn Company>, client: &Client, method: &str, params: &Value) -> Result<Value, Failure> {
     // A key without the company Brain or a room does not learn that those tools exist.
     let company = company.filter(|_| client.brain.is_some() || !client.rooms.is_empty());
@@ -217,7 +227,10 @@ fn answer(vault: &WorkspaceVault, company: Option<&dyn Company>, client: &Client
             }
             match done {
                 None => return Err(failure(PARAMS, 200, format!("There is no tool called {name}."))),
-                Some(Ok(value)) => json!({ "content": [{ "type": "text", "text": value.to_string() }], "structuredContent": value }),
+                Some(Ok(value)) => {
+                    let value = blanked(value);
+                    json!({ "content": [{ "type": "text", "text": value.to_string() }], "structuredContent": value })
+                }
                 Some(Err(why)) => json!({ "content": [{ "type": "text", "text": why }], "isError": true }),
             }
         }
@@ -251,7 +264,7 @@ fn answer(vault: &WorkspaceVault, company: Option<&dyn Company>, client: &Client
             let note = id.filter(|_| client.notes).and_then(|id| vault.note(id).ok()).inspect(|_| clients::note_read(vault, &client.id, "notes")).ok_or_else(|| failure(if current { PARAMS } else { -32002 }, 200, format!("There is no note at {uri}.")))?;
             listed(vault, client, "note", std::slice::from_ref(&note.id))?;
             let text = tools::warning(&note).map_or_else(String::new, |w| format!("{w}\n\n")) + &note.raw_markdown;
-            json!({ "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": text }] })
+            json!({ "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": scrub_secrets(&text).redacted_text }] })
         }
         other => return Err(failure(METHOD, if current { 404 } else { 200 }, format!("Mercury does not know the method {other}."))),
     };

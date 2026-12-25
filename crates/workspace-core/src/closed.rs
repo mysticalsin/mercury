@@ -292,12 +292,57 @@ impl WorkspaceVault {
         Ok(old.into_iter().filter(|folder| !keep || *folder != target("")).collect())
     }
 
+    /// The old names go, but not one under which a note or a canvas still lies: what did not move
+    /// stays closed.
     pub(crate) fn closed_after_move(&self, old: &[String]) -> Result<(), FormatError> {
         let Ok(mut chosen) = self.chosen() else { return Ok(()) };
         if chosen.folders.is_empty() {
             return Ok(());
         }
-        chosen.folders.retain(|folder| !old.contains(folder));
+        let gone: Vec<&String> = old
+            .iter()
+            // A new spelling of the same name takes the place of the old one.
+            .filter(|folder| chosen.folders.iter().any(|other| !old.contains(other) && key(other) == key(folder)) || !self.still_holds(folder))
+            .collect();
+        chosen.folders.retain(|folder| !gone.contains(&folder));
+        self.keep_chosen(&mut chosen)
+    }
+
+    /// Whether a note or a canvas lies on the disk under the folder's name.
+    fn still_holds(&self, folder: &str) -> bool {
+        let mut left = vec![self.root().join(folder), self.root().join("Notes").join(folder)];
+        while let Some(dir) = left.pop() {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() && !name.starts_with('.') => left.push(entry.path()),
+                    Ok(_) if !name.starts_with('.') && (name.ends_with(".md") || name.ends_with(".canvas")) => return true,
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+
+    /// A copy that an import made of a note closed by itself is closed too. `imported` are the ids
+    /// the new files say and where they are. The caller holds the lock.
+    pub(crate) fn close_imported(&self, imported: &[(String, String)]) -> Result<(), FormatError> {
+        // A choice that cannot be read closes everything as it is.
+        let Ok(mut chosen) = self.chosen() else { return Ok(()) };
+        let shut: Vec<&String> = imported.iter().filter(|(id, _)| chosen.notes.contains_key(id)).map(|(_, path)| path).collect();
+        if shut.is_empty() {
+            return Ok(());
+        }
+        for mut note in self.load_notes().into_iter().filter(|note| shut.contains(&&note.path)) {
+            // One that kept the id is closed by it already.
+            if chosen.notes.contains_key(&note.id) {
+                continue;
+            }
+            if !note.locked {
+                self.keep_ids(&mut note)?;
+            }
+            chosen.notes.insert(note.id, note.path);
+        }
         self.keep_chosen(&mut chosen)
     }
 
