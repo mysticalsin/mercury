@@ -140,6 +140,16 @@ fn a_formula_carries_the_value_it_works_out_to() {
 }
 
 #[test]
+fn a_named_empty_cell_counts_as_it_does_in_a_spreadsheet() {
+    let c = crew();
+    let table = "| A | B | C | Mean | Low | Filled |\n|---|---|---|---|---|---|\n\
+                 | 10 | 20 |  | =AVERAGE(A2,B2,C2) | =MIN(A2,C2) | =COUNT(A2,C2) |\n";
+    let (_, data) = made(&c, "spreadsheet", "Scores", table);
+    let view = office::preview(&data, "xlsx", 0, false).unwrap();
+    assert_eq!(view["rows"][1], json!([2, ["10", "20", "", "15", "10", "1"]]), "{view}");
+}
+
+#[test]
 fn search_finds_accented_words_typed_without_accents() {
     let c = crew();
     let file = c.file("Nordlys Énergie", "Le parc des Éoliennes");

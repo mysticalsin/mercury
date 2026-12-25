@@ -110,10 +110,16 @@ pub(super) fn value(expr: &Expr, cell: &dyn Fn(usize, usize) -> Option<Value>, r
         Expr::Call(name, parts) => {
             let mut numbers = vec![];
             for part in parts {
-                if let Expr::Range((top, bottom, left, right)) = part {
+                // A cell named on its own counts like one of a range, as in a spreadsheet.
+                let area = match part {
+                    Expr::Range(area) => Some(*area),
+                    Expr::Cell(row, column) => Some((*row, *row, *column, *column)),
+                    _ => None,
+                };
+                if let Some((top, bottom, left, right)) = area {
                     // Words and empty cells in a range do not count.
-                    for row in *top..rows.min(bottom + 1) {
-                        for column in *left..=*right {
+                    for row in top..rows.min(bottom + 1) {
+                        for column in left..=right {
                             if let Value::Number(n) = cell(row, column)? {
                                 numbers.push(n);
                             }
