@@ -9,22 +9,26 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
 jobs:
-  mac-app:
-    name: Mercury for Mac (${{ matrix.name }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Apple silicon
-            target: aarch64-apple-darwin
-          - name: Intel
-            target: x86_64-apple-darwin
-    runs-on: macos-latest
+  # T3 Code pattern: validate tag version and build the platform-independent frontend bundle
+  # ONCE on fast Linux before launching expensive macOS release runners.
+  build-frontend:
+    name: Validate Tag & Build Frontend Bundle (once)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
       - name: Check that the tag names the version of the app
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -41,14 +45,72 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile --prefer-offline
+
+      - name: Build production frontend
+        working-directory: apps/desktop
+        run: pnpm build
+
+      - name: Upload prebuilt frontend bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-dist
+          path: apps/desktop/dist
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+
+  mac-app:
+    name: Mercury for Mac (${{ matrix.name }})
+    needs: [build-frontend]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Apple silicon
+            target: aarch64-apple-darwin
+          - name: Intel
+            target: x86_64-apple-darwin
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download prebuilt frontend bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-dist
+          path: apps/desktop/dist
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
-      - name: Install the interface packages
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            apps/desktop/src-tauri
+          shared-key: mac-release-${{ matrix.target }}
+
+      - name: Install Tauri CLI from cached pnpm store
         working-directory: apps/desktop
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --prefer-offline
 
       - name: Look for the Apple secrets
         id: apple
@@ -60,7 +122,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: scripts/apple-secrets.sh >> "$GITHUB_OUTPUT"
 
-      - name: Build, sign and notarize
+      - name: Build, sign and notarize (reusing prebuilt frontend)
         if: steps.apple.outputs.signed == 'true'
         uses: tauri-apps/tauri-action@v0
         env:
@@ -77,7 +139,7 @@ jobs:
           releaseName: Mercury ${{ github.ref_name }}
           releaseBody: Mercury for Mac. Needs macOS 14 or later. Signed and notarized by Apple.
           releaseDraft: true
-          args: --target ${{ matrix.target }}
+          args: --target ${{ matrix.target }} --config src-tauri/tauri.ci-prebuilt.conf.json
 
       - name: Check the signature and the notarization
         if: steps.apple.outputs.signed == 'true'
@@ -87,7 +149,7 @@ jobs:
           spctl --assess --type execute --verbose=2 "$app"
           xcrun stapler validate "$app"
 
-      - name: Build without a signature
+      - name: Build without a signature (reusing prebuilt frontend)
         if: steps.apple.outputs.signed != 'true'
         uses: tauri-apps/tauri-action@v0
         env:
@@ -102,7 +164,7 @@ jobs:
             This build is unsigned. macOS blocks it the first time it is opened. To open it, go to System Settings, Privacy & Security, and choose Open Anyway.
           releaseDraft: true
           prerelease: true
-          args: --target ${{ matrix.target }}
+          args: --target ${{ matrix.target }} --config src-tauri/tauri.ci-prebuilt.conf.json
 
   cli-binaries:
     name: Command line tool (${{ matrix.target }})
@@ -123,14 +185,20 @@ jobs:
             target: x86_64-unknown-linux-gnu
             ext: ""
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - name: Install build tools for the speech engine
+      - name: Install speech engine build tools and fast linker (lld)
         if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y cmake libclang-dev
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake libclang-dev lld
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: cli-release-${{ matrix.target }}
       - name: Build local-brain CLI
         run: cargo build --release --bin local-brain --target ${{ matrix.target }}
       - name: Upload standalone CLI artifact
@@ -138,3 +206,4 @@ jobs:
         with:
           name: local-brain-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/local-brain${{ matrix.ext }}
+          compression-level: 0

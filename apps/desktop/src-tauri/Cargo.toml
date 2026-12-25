@@ -41,3 +41,20 @@ zbus = "5"
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
 tempfile = "3"
+
+# Mirror root Cargo profiles inside this separate [workspace] so Tauri CI and
+# release builds skip full dependency DWARF debuginfo and strip release symbols.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.build-override]
+opt-level = 2
+
+[profile.dev.package.voice]
+opt-level = 2
+
+[profile.release]
+strip = "symbols"

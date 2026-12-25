@@ -16,7 +16,6 @@ test = true
 
 [dependencies]
 agent-engine.workspace = true
-app-directory.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true

@@ -5,28 +5,110 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
 jobs:
-  rust:
-    name: Rust Workspace Tests & Clippy
+  changes:
+    name: Changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.detect.outputs.rust }}
+      desktop_ui: ${{ steps.detect.outputs.desktop_ui }}
+      desktop_app: ${{ steps.detect.outputs.desktop_app }}
+      mac: ${{ steps.detect.outputs.mac }}
+      desktop_dist: ${{ steps.detect.outputs.desktop_dist }}
+    steps:
+      - name: Checkout change detector
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            .github/actions/ci-changes
+            .github/scripts
+      - name: Detect affected jobs
+        id: detect
+        uses: ./.github/actions/ci-changes
+
+  rust-test:
+    name: Rust Tests (nextest)
+    needs: changes
+    if: ${{ !failure() && !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.rust != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install speech engine build tools and lld
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake libclang-dev lld
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run Rust unit & integration tests (parallel)
+        run: cargo nextest run --workspace --all-targets --profile ci
+      - name: Run Rust doc tests
+        run: cargo test --workspace --doc
+
+  rust-clippy:
+    name: Rust Clippy
+    needs: changes
+    if: ${{ !failure() && !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.rust != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - name: Install speech engine build tools and lld
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake libclang-dev lld
       - uses: Swatinem/rust-cache@v2
-      - name: Install build tools for the speech engine
-        run: sudo apt-get update && sudo apt-get install -y cmake libclang-dev
-      - name: Run Rust unit & integration tests
-        run: cargo test --workspace
+        with:
+          shared-key: rust-clippy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+  rust-release-check:
+    name: Rust Release CLI Check (main)
+    needs: changes
+    if: ${{ !failure() && !cancelled() && needs.changes.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install speech engine build tools and lld
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake libclang-dev lld
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build release CLI binary
         run: cargo build --release --bin local-brain
 
   desktop-ui:
     name: Desktop UI Typecheck, Vitest & Vite Build
+    needs: changes
+    if: ${{ !failure() && !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.desktop_dist != 'false' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: apps/desktop
@@ -40,36 +122,84 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: pnpm build
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile --prefer-offline
+      # T3 Code pattern: run typecheck, vitest, and vite build concurrently without duplicate tsc.
+      - name: Run typecheck, unit tests, and Vite build in parallel
+        if: needs.changes.outputs.desktop_ui != 'false'
+        shell: bash
+        run: |
+          set -uo pipefail
+          log_dir="$(mktemp -d)"
+          trap 'rm -rf "$log_dir"' EXIT
+
+          pids=()
+          titles=()
+          start() {
+            titles+=("$1")
+            shift
+            "$@" > "$log_dir/${#pids[@]}" 2>&1 &
+            pids+=($!)
+          }
+
+          start "Typecheck (tsc --noEmit)" pnpm typecheck
+          start "Unit & UI tests (vitest)" pnpm test
+          start "Production bundle (vite build)" pnpm build:vite
+
+          failed=0
+          for i in "${!pids[@]}"; do
+            status=0
+            wait "${pids[$i]}" || status=$?
+            echo "::group::${titles[$i]} (exit $status)"
+            cat "$log_dir/$i"
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then
+              echo "::error::${titles[$i]} failed with exit code $status"
+              failed=1
+            fi
+          done
+          exit "$failed"
+      # When only Rust/Tauri changed, skip tsc & vitest and build dist once for desktop-app & mac.
+      - name: Build production bundle for downstream desktop jobs
+        if: needs.changes.outputs.desktop_ui == 'false'
+        run: pnpm build:vite
+      - name: Upload prebuilt frontend bundle (reused by desktop-app and mac)
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-dist
+          path: apps/desktop/dist
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
 
   desktop-app:
     name: Desktop app on a virtual display
+    needs: [changes, desktop-ui]
+    if: ${{ !failure() && !cancelled() && needs.changes.result == 'success' && needs.desktop-ui.result == 'success' && needs.changes.outputs.desktop_app != 'false' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - uses: actions/checkout@v4
+      - name: Download prebuilt frontend bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-dist
+          path: apps/desktop/dist
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/desktop/src-tauri
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 12
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Install WebKitGTK and the tools that drive the windows
+          shared-key: desktop-app
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install WebKitGTK, virtual display tools, and lld
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            xvfb openbox dbus xdotool wmctrl x11-utils cmake libclang-dev
-      - name: Build the interface that ships inside the app
-        working-directory: apps/desktop
-        run: pnpm install --frozen-lockfile && pnpm build
+            xvfb openbox dbus xdotool wmctrl x11-utils cmake libclang-dev lld
       - name: Clippy
         working-directory: apps/desktop/src-tauri
         run: cargo clippy --all-targets -- -D warnings
@@ -81,9 +211,17 @@ jobs:
 
   mac:
     name: Mac code on a Mac
+    needs: [changes, desktop-ui]
+    if: ${{ !failure() && !cancelled() && needs.changes.result == 'success' && needs.desktop-ui.result == 'success' && needs.changes.outputs.mac != 'false' }}
     runs-on: macos-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - name: Download prebuilt frontend bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-dist
+          path: apps/desktop/dist
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -92,19 +230,65 @@ jobs:
           workspaces: |
             .
             apps/desktop/src-tauri
+          shared-key: mac-ci
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test and lint macos-bridge
+        run: |
+          cargo test -p macos-bridge
+          cargo clippy -p macos-bridge --all-targets -- -D warnings
+      - name: Test and lint src-tauri on macOS
+        working-directory: apps/desktop/src-tauri
+        run: |
+          cargo test
+          cargo clippy --all-targets -- -D warnings
+      # Gate full release .app bundling on expensive macOS runners ($0.062/min) to main pushes.
       - uses: pnpm/action-setup@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           version: 12
       - uses: actions/setup-node@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           node-version: 22
-      - run: cargo test -p macos-bridge
-      - run: cargo clippy -p macos-bridge --all-targets -- -D warnings
-      - name: Build the interface that ships inside the app
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - name: Install Tauri CLI from cached pnpm store (main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         working-directory: apps/desktop
-        run: pnpm install --frozen-lockfile && pnpm build
-      - working-directory: apps/desktop/src-tauri
-        run: cargo test && cargo clippy --all-targets -- -D warnings
-      - name: Build Mercury.app
+        run: pnpm install --frozen-lockfile --prefer-offline
+      - name: Build Mercury.app reusing prebuilt frontend (main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         working-directory: apps/desktop
-        run: pnpm tauri build --bundles app
+        run: pnpm tauri build --bundles app --config src-tauri/tauri.ci-prebuilt.conf.json
+
+  # Stable branch-protection check aggregator (T3 Code pattern).
+  # Passes only when every job succeeded or was explicitly skipped by `changes` (or main-only gating).
+  check:
+    name: Check
+    if: ${{ always() }}
+    needs: [changes, rust-test, rust-clippy, rust-release-check, desktop-ui, desktop-app, mac]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every affected job to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          IS_MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e --arg is_main "$IS_MAIN_PUSH" '
+            .changes.result == "success"
+            and (.changes.outputs as $gates
+            | all(to_entries[];
+                .value.result == "success"
+                or (
+                  .value.result == "skipped" and (
+                    (.key == "rust-test" and $gates.rust == "false")
+                    or (.key == "rust-clippy" and $gates.rust == "false")
+                    or (.key == "rust-release-check" and ($is_main != "true" or $gates.rust == "false"))
+                    or (.key == "desktop-ui" and $gates.desktop_dist == "false")
+                    or (.key == "desktop-app" and $gates.desktop_app == "false")
+                    or (.key == "mac" and $gates.mac == "false")
+                  )
+                )))
+          ' > /dev/null

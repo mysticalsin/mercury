@@ -32,7 +32,6 @@ crew-core = { path = "crates/crew-core" }
 futures = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 guard = { path = "crates/guard" }
-macos-bridge = { path = "crates/macos-bridge" }
 percent-encoding = "2"
 regex = "1"
 tokio-util = { version = "0.7", features = ["rt", "io"] }
@@ -41,7 +40,7 @@ url = "2"
 voice = { path = "crates/voice" }
 whisper-rs = "0.16"
 workspace-core = { path = "crates/workspace-core" }
-axum = { version = "0.8", features = ["multipart", "ws"] }
+axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive", "env"] }
@@ -60,7 +59,7 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 toml_edit = "0.25"
-tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }
+tower-http = { version = "0.6", features = ["fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -91,6 +90,14 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# Compile proc-macros and build scripts with optimizations so clean CI builds spend less time in macro/C codegen.
+[profile.dev.build-override]
+opt-level = 2
+
 # Resampling and level detection run on every audio sample.
 [profile.dev.package.voice]
 opt-level = 2
+
+# Strip debug symbols from release binaries (~50% smaller artifacts & faster link/upload, full runtime perf).
+[profile.release]
+strip = "symbols"
