@@ -39,6 +39,17 @@ pub fn introduce(db: &Connection, actor: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether this person is a member of the workspace who is not switched off. Nothing runs for anybody
+/// else, and what they shared with a team is kept from the others.
+pub(crate) fn at_work(db: &Connection, workspace: &str, address: &str) -> Result<bool> {
+    let sql = "SELECT 1 FROM members m WHERE m.workspace=? AND m.address=? AND NOT EXISTS(SELECT 1 FROM accounts a \
+        JOIN credentials c ON c.account=a.instance WHERE a.address=m.address AND c.disabled=1)";
+    Ok(db.prepare_cached(sql)?.exists([workspace, address])?)
+}
+
+/// Why nothing runs for somebody who is not [`at_work`].
+pub(crate) const GONE: &str = "This person is switched off or no longer in the workspace, so nothing runs for them.";
+
 /// What the invitation `i` is worth now, as SQL: what its maker may still do. An owner's is what it
 /// says, an admin's is for a member, and nobody else's is worth anything, also not that of somebody
 /// who is switched off.
@@ -334,6 +345,7 @@ pub fn remove_member(ctx: &Ctx, address: &str) -> Result<()> {
         params![manager, ctx.wid, address],
     )?;
     ctx.db.execute("DELETE FROM members WHERE workspace=? AND address=?", params![ctx.wid, address])?;
+    team::ended_with(ctx, address)?;
     ctx.touch()
 }
 
@@ -454,5 +466,6 @@ pub static MODULE: Module = Module {
         Action { name: "group.delete", run: |c, v| done(delete_group(c, parse(v)?)) },
         Action { name: "team.share", run: |c, v| team::share(c, parse(v)?) },
     ],
+    present: Some(team::present),
     ..Module::NONE
 };

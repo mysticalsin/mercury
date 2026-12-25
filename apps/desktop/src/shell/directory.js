@@ -265,7 +265,7 @@ function connectionPage(data,focus=''){
     <div class="flex wrap">${c.blocked?'':button(icon('RefreshCw',14)+(c.status==='connected'?' Check':' Retry'),'conn-check','','quiet')}
       ${c.blocked||c.kind==='program'?'':button(again,'conn-again','',c.status==='needs_sign_in'?'primary':'quiet')}</div>
     <h3>How far each agent may go</h3>
-    <p class="dialog-hint">Only in your own private chats and schedules. Changes follow the agent’s permission. Deleting and paying always ask.</p>
+    <p class="dialog-hint">Only in your own private chats and schedules. Changes follow the agent’s permission. Sending, deleting and paying always ask.</p>
     ${people||'<small>You have no agents in this workspace.</small>'}
     <h3>Tools</h3>
     ${list||'<small>No tools to show.</small>'}

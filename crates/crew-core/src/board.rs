@@ -24,7 +24,7 @@ use crate::model_run::screened;
 use crate::module::{Errand, Memory, Module};
 use crate::{
     Action, Config, Ctx, Entry, Result, Store, agents, allow, history, library, mail_send, now, office, room_tasks,
-    valid, web,
+    require, valid, web, workspaces,
 };
 
 /// The return that goes to a person.
@@ -234,8 +234,13 @@ fn decide(ctx: &Ctx, p: Decide) -> Result<Entry> {
         }
         "again" => {
             valid(card.has("decide"), "This card does not wait for a decision.")?;
-            if !p.note.trim().is_empty() {
-                card.set("reason", p.note.trim());
+            require(workspaces::at_work(ctx.db, &ctx.wid, &card.owner)?, 403, workspaces::GONE)?;
+            // The run is the maker's, so a note somebody else wrote carries their name.
+            let note = p.note.trim();
+            if !note.is_empty() && card.owner == ctx.actor {
+                card.set("reason", note);
+            } else if !note.is_empty() {
+                card.set("reason", format!("{} wrote: {note}", crate::others::name(ctx, &ctx.actor)));
             }
             let sent = card.has("mail");
             card.set("decide", false).set("why", "").set("check", "");
@@ -598,7 +603,8 @@ fn tick(db: &Connection, config: &Arc<Config>, _: i64) -> Result<()> {
     let rows = db
         .prepare_cached(
             "SELECT e.workspace,e.id,e.owner FROM entries e JOIN members m ON m.workspace=e.workspace \
-             AND m.address=e.owner WHERE e.kind='boardCard' \
+             AND m.address=e.owner WHERE e.kind='boardCard' AND NOT EXISTS (SELECT 1 FROM accounts a \
+             JOIN credentials c ON c.account=a.instance WHERE a.address=e.owner AND c.disabled=1) \
              AND json_extract(e.data,'$.state') IN ('todo','working','checking','back') \
              AND CASE WHEN json_extract(e.data,'$.task')!='' AND json_extract(e.data,'$.state')!='checking' \
              THEN EXISTS (SELECT 1 FROM entries t WHERE t.workspace=e.workspace \
@@ -714,7 +720,8 @@ fn errand(store: &Arc<Store>, db: &Connection, _: i64, _: &mut Memory) -> Result
         .prepare_cached(
             "SELECT e.id,e.workspace,e.owner FROM entries e JOIN members m ON m.workspace=e.workspace \
              AND m.address=e.owner WHERE e.kind='boardCard' AND json_extract(e.data,'$.looking') \
-             AND json_extract(e.data,'$.state')='checking' ORDER BY e.rowid",
+             AND json_extract(e.data,'$.state')='checking' AND NOT EXISTS (SELECT 1 FROM accounts a JOIN credentials c \
+             ON c.account=a.instance WHERE a.address=e.owner AND c.disabled=1) ORDER BY e.rowid",
         )?
         .query_map(params![], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;

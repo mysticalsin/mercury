@@ -664,7 +664,7 @@ impl Hub {
             .iter()
             .map(|spec| {
                 json!({"name": spec.name, "tool": short(&connection, &spec.name), "description": clean(&json!(spec.description)),
-                    "risk": risk(&connection.place, &kept, spec), "on": !kept.off.contains(&spec.name), "state": state(&kept, spec),
+                    "risk": limited(risk(&connection.place, &kept, spec), Level::All, short(&connection, &spec.name)), "on": !kept.off.contains(&spec.name), "state": state(&kept, spec),
                     "undescribed": spec.description.trim().is_empty(), "pin": pin(spec)})
             })
             .collect();
@@ -1063,13 +1063,14 @@ fn access<'a>(agent: &'a Entry, connection: &Connection) -> &'a str {
 }
 
 /// The risk a call runs under for one agent. A level only ever narrows: with "ask" every change asks
-/// even on "Just do it", and paying or deleting always does.
+/// even on "Just do it", and sending, paying or deleting always does.
 fn limited(risk: Risk, level: Level, name: &str) -> Risk {
     match risk {
         Risk::Read => Risk::Read,
         // A tool an own server calls read-only counts as a change there, so it asks.
         _ if matches!(level, Level::Read | Level::Ask) => Risk::High,
-        _ if approval::effect(name, &Value::Null).always_asks() => Risk::High,
+        // Sending, paying and deleting ask at every level.
+        _ if approval::effect(name, &Value::Null).grave() => Risk::High,
         said => said,
     }
 }
@@ -1283,6 +1284,9 @@ mod tests {
         assert_eq!(limited(Risk::Write, Level::Read, "look"), Risk::High);
         assert_eq!(limited(Risk::Write, Level::Ask, "create_note"), Risk::High);
         assert_eq!(limited(Risk::Write, Level::All, "create_note"), Risk::Write);
+        for name in ["send_message", "post_message", "sendEmail"] {
+            assert_eq!(limited(Risk::Write, Level::All, name), Risk::High, "{name}");
+        }
         for name in ["delete_page", "createRefund", "payInvoice", "messages.trash", "CANCEL_SUBSCRIPTION"] {
             assert_eq!(limited(Risk::Write, Level::All, name), Risk::High, "{name}");
         }

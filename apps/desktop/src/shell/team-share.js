@@ -1,6 +1,6 @@
 // A team as the audience of one agent, room, Brain item or page. Only its owner chooses it, and the
 // server checks every choice again.
-import {s,all,get,mine,action} from './state.js'
+import {s,all,get,mine,action,who} from './state.js'
 import {h,rev,on,row,menu,button,confirmAction} from './ui.js'
 import {icon} from './icons.js'
 
@@ -16,6 +16,8 @@ function shareable(item){
   if(item.kind==='knowledge') return item.state==='approved'&&item.area!=='People'
   return item.kind==='artifact'&&!item.folderCopy&&!item.folderId
 }
+/** A colleague's agent whose instructions changed since this person last used it, see `team::present`. */
+export const retaughtNote=(agent,read='')=>agent?.retaught?`<p class="dialog-hint" role="status">${h(who(agent.owner))} changed what ${h(agent.name)} is told since you last used it. ${read}</p>`:''
 export function teamButton(item,cls='btn'){
   if(!shareable(item)||!item.sharedTeam&&!offeredTeams().length) return ''
   return button(icon('UsersRound',14)+h(item.sharedTeam?'Team: '+teamName(item):'Share with a team'),'team-menu',item.id,cls,'aria-haspopup="menu"')

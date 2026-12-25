@@ -473,7 +473,16 @@ pub fn search(
     limit: usize,
     folders: bool,
 ) -> Result<Vec<Value>> {
-    recall::search(ctx, &allowed(ctx, agent, room, folders)?, query, limit)
+    let allowed = allowed(ctx, agent, room, folders)?;
+    let mut found = recall::search(ctx, &allowed, query, limit)?;
+    for hit in &mut found {
+        if let Some(item) = allowed.iter().find(|item| hit["id"] == item.id.as_str())
+            && let Some(name) = crate::others::writer(ctx, item, &ctx.actor)?
+        {
+            hit["writer"] = name.into();
+        }
+    }
+    Ok(found)
 }
 
 /// The records this reader may use. `folders` includes files from connected folders.

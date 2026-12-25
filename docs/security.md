@@ -101,9 +101,19 @@ Shared rooms and shared agents never exceed "Ask me first". An approval runs exa
 file changes and app sends wait 5 seconds with Undo. Text from websites, messages, files and tools is
 checked for instructions before a model sees it. That check can miss things, so read what you approve.
 
+Words a colleague wrote that no admin accepted for the whole workspace (an item or file shared with a team, a
+room note) are given to the model with the writer's name. A run that holds them asks before every change, also
+with "Just do it", and so do the turns that follow from it. In a shared room every change asks already, and the
+model is told who wrote which message. A colleague's agent says on its page and above the message box when its
+instructions changed since you last used it.
+
+What a person shared with a team ends when they are removed or switched off: nobody finds it, and running work
+that used it stops. It is back when they come back. Nothing runs under the account of somebody who is removed
+or switched off, also not from a card on a room's board.
+
 In a connected app or an own server, each agent also has a level for that connection: Read, Create and change,
 Send, or Everything, with or without a yes for every change. It is checked when tools are offered and again when
-one is called. It only narrows the table above. Deleting and paying always ask. A key or OAuth client ID for an
+one is called. It only narrows the table above. Sending, deleting and paying always ask. A key or OAuth client ID for an
 own server is kept in the Keychain. A change of level or of default account is written to the record of actions.
 An own server's "read only" mark is not believed: such a tool needs Create and change at least, so there is no
 Read level there. Mercury's own request tools for a directory app stay reviewed when an update only rewords them

@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use crate::computer;
 use crate::entry::clip;
 use crate::jobs::proposed;
-use crate::{Ctx, Entry, Result, agent_tools, brain, public_links, valid};
+use crate::{Ctx, Entry, Result, agent_tools, brain, others, public_links, valid};
 
 const MAX_TURNS: i64 = 7;
 /// How the result of a run the person stopped says so, see `jobs::stop`.
@@ -276,12 +276,14 @@ pub fn turns(ctx: &Ctx, thread: &Entry, job: &mut Entry, agent: &Entry, room: Op
             Err(error) if matches!(error.status, 403 | 404) => continue,
             Err(error) => return Err(error),
         }
-        // What somebody else wrote is from outside too.
+        // What somebody else wrote is from outside too, and the model is told who wrote it.
+        let mut asked = clip(item.text("prompt"), 3000);
         if item.owner != job.owner {
-            job.set("readOutside", true);
+            others::hold(job);
+            asked = format!("[Written by {}, not by the person asking now]\n{asked}", others::name(ctx, &item.owner));
         }
         used.push(Value::from(item.id.as_str()));
-        messages.push(Message::text(Role::User, clip(item.text("prompt"), 3000)));
+        messages.push(Message::text(Role::User, asked));
         if item.has("answer") && item.text("status") != "failed" {
             let asked = if item.data.contains_key("asked") { item.text("asked") } else { item.text("question") };
             messages.push(Message::text(Role::Assistant, clip(asked, 500)));

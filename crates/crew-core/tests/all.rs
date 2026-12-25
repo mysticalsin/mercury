@@ -46,6 +46,7 @@ mod note_checks;
 mod note_requests;
 mod office_files;
 mod ollama;
+mod others;
 mod outside_tools;
 mod processes;
 mod public_links;

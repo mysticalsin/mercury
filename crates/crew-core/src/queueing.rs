@@ -7,7 +7,7 @@ use rusqlite::Connection;
 use serde_json::Value;
 
 use crate::company_limits::{self, Limits};
-use crate::{Config, Ctx, Module, Result, jobs, local_tools, now};
+use crate::{Config, Ctx, Module, Result, jobs, local_tools, now, workspaces};
 
 /// Running jobs per person across every workspace in the file.
 pub const LIMIT: i64 = 3;
@@ -132,6 +132,10 @@ pub fn start(db: &Connection, config: &Arc<Config>, candidates: &HashSet<String>
         let ctx = Ctx::new(db, &row.workspace, &row.owner, config)?;
         let Some(mut job) = ctx.load(&row.id)? else { continue };
         if !ctx.visible(&job)? {
+            continue;
+        }
+        if !workspaces::at_work(db, &row.workspace, &row.owner)? {
+            jobs::finish(&ctx, &mut job, "failed", workspaces::GONE)?;
             continue;
         }
         if let Some(why) = company_limits::refusal(db, &company, &row.owner, !job.has("started"))? {

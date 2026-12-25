@@ -13,9 +13,10 @@ vi.mock("../shell/state.js", () => ({
   all: () => teams,
   get: (id: string) => things[id] || teams.find((team) => team.id === id),
   mine: (item: any) => item?.owner === ws.actor,
+  who: (address: string) => address.split("@")[0],
   action,
 }));
-const { teamButton, teamRows } = await import("../shell/team-share.js");
+const { teamButton, teamRows, retaughtNote } = await import("../shell/team-share.js");
 const { scopeLabel } = await import("../shell/records.js");
 
 const agent = { id: "a1", kind: "agent", owner: ws.actor, scope: "private", version: 3 };
@@ -52,4 +53,10 @@ it("says what changes and then sends the choice", async () => {
 it("names the team where it says who can see something", () => {
   expect(scopeLabel({ ...agent, sharedTeam: "t1" })).toBe("Team: Harbour");
   expect(teamButton({ ...agent, sharedTeam: "t1" })).toContain("Team: Harbour");
+});
+
+it("a colleague's agent that was told something new says so, and no other agent does", () => {
+  const theirs = { ...agent, owner: "ben@example.invalid", name: "Helper" };
+  expect(retaughtNote(theirs)).toBe("");
+  expect(retaughtNote({ ...theirs, retaught: true })).toContain("ben changed what Helper is told since you last used it.");
 });

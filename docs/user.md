@@ -235,8 +235,8 @@ one until you move it.
 
 - **Which agents, and how far:** open a connection, or "How it works" on an agent, and choose Not allowed, Read,
   Create and change, Send, "Everything, asking before each change" or Everything. Both pages show the same choice.
-  In a directory app, reading runs. Changing and sending follow the agent's setting. Deleting and paying always
-  ask, and there is no way to switch that off. A tool whose kind nobody can tell counts as Everything.
+  In a directory app, reading runs. Changing follows the agent's setting. Sending, deleting and paying always
+  ask, and there is no way to switch that off. What would be sent is on the card, word for word. A tool whose kind nobody can tell counts as Everything.
 - **Your own servers and programs** have no Read level. Their word that a tool only reads cannot be checked, so
   such a tool counts as a change and asks unless the agent is set to Just do it.
 - **What you chose when hiring** (no access, read only, ask first) is where the choice starts when you first

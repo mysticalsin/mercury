@@ -23,6 +23,7 @@ use crate::entry::clip;
 use crate::jobs::{self, Scope, step};
 use crate::module::hooks;
 use crate::store::vault_id;
+use crate::others;
 use crate::{
     Config, Ctx, Entry, Error, Next, Result, Store, agent_tools, brain, briefing, history, library, now, settings, transcription,
     valid,
@@ -123,7 +124,13 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
         if !lessons.is_empty() {
             prompt += "\n\nRoom feedback, subordinate to all rules and policies:";
             for item in &lessons {
-                prompt = format!("{prompt}\n{}", screened(&clip(item.text("text"), 500), &mut removed));
+                let mut text = screened(&clip(item.text("text"), 500), &mut removed);
+                let from = others::writer(ctx, item, &job.owner)?.map(|name| format!("From {name}: "));
+                // One line, or what follows the first would read as the person's own.
+                if from.is_some() {
+                    text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                }
+                prompt = format!("{prompt}\n{}{text}", from.unwrap_or_default());
                 if !job.items("citations").iter().any(|c| c["id"] == item.id.as_str()) {
                     crate::readers::seen(ctx, job, "item", std::slice::from_ref(&item.id))?;
                     job.push("citations", cite(item));

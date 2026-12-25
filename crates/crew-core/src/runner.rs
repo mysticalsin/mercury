@@ -16,6 +16,7 @@ use crate::extract::filename;
 use crate::jobs::{LOCAL, Scope, UNSUPPORTED, finish, proposed, step, validate_job, waiting};
 use crate::module::{self, Module, Phase, hooks};
 use crate::{
+    others,
     Ctx, Entry, Error, Next, Result, Store, agent_tools, attention, brain, library, model_run, now, readers, recall, recap, retrieval,
     retrieval::Weights, settings, skills, valid,
 };
@@ -249,7 +250,12 @@ pub fn material(ctx: &Ctx, job: &mut Entry, files: &[Entry]) -> Result<Vec<Strin
     }
     if !files.is_empty() {
         let readable = files.iter().filter(|f| f.has("text"));
-        docs = readable.map(|f| format!("{}\n{}", f.text("name"), f.text("text"))).collect();
+        docs = readable
+            .map(|f| {
+                let by = others::writer(ctx, f, &job.owner)?.map(|name| format!("\nWritten by {name}"));
+                Ok(format!("{}{}\n{}", f.text("name"), by.unwrap_or_default(), f.text("text")))
+            })
+            .collect::<Result<_>>()?;
         step(job, &format!("Read {} of {} attachments as text", docs.len(), files.len()), "Attachments");
         // A picture without text can still be seen. `prepare` checks that something will look.
         let unread = files.iter().any(|f| !f.has("text") && f.text("type") != "Images");
@@ -273,8 +279,8 @@ fn prepare(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
         return plan(ctx, job);
     }
     let scope = validate_job(ctx, job)?;
-    // A task a model wrote for a thread is work to do, never one of the person's shortcuts.
-    let shortcuts = !job.has("beside");
+    // A task a model wrote is work to do, never one of the person's shortcuts.
+    let shortcuts = !["beside", "handedBy", "planJob"].iter().any(|key| job.has(key));
     let (mut tool, mut arg) = match shortcuts {
         true => parse(job.text("prompt"), &scope.agent),
         false => ("chat".into(), job.text("prompt").into()),
@@ -405,6 +411,7 @@ fn propose(ctx: &Ctx, job: &mut Entry, scope: &Scope, tool: &str, arg: &str, mut
     let name = filename(&title)?;
     job.set("proposal", json!({"tool": tool, "name": name, "text": body}));
     step(job, &format!("Prepared {name}"), required);
+    others::mark(ctx, job)?;
     if job.text("permission") == "Ask me first" {
         let question = if tool == "remember" {
             "Add this to the Brain review queue?".to_string()

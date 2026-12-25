@@ -297,6 +297,7 @@ pub(crate) fn switched_off(db: &Connection, config: &Arc<Config>, address: &str,
             schedules::stop_with(db, &wid, &id, OFF_REASON)?;
         }
         db.execute("INSERT OR IGNORE INTO departures VALUES(?,?,?)", params![wid, address, at])?;
+        crate::team::ended_with(&Ctx::new(db, &wid, address, config)?, address)?;
     }
     Ok(())
 }

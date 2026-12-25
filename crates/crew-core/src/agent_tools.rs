@@ -13,7 +13,7 @@ use crate::entry::clip;
 use crate::module::{Module, Tool, ToolContext, ToolOutput};
 use crate::store::{Config, Store, is_vault};
 use crate::retrieval::{self, Weights};
-use crate::{Ctx, Entry, Error, Result, brain, documents, history, jobs, library, readers, recall, valid};
+use crate::{Ctx, Entry, Error, Result, brain, documents, history, jobs, library, others, readers, recall, valid};
 
 mod meeting_tools;
 
@@ -215,7 +215,7 @@ pub(crate) fn readable(ctx: &Ctx, file: &Entry, agent: &Entry, room: Option<&Ent
 
 async fn list_files(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     let wanted = input["query"].as_str().unwrap_or("").trim().to_lowercase();
-    ctx.edit(move |ctx, _, scope| {
+    ctx.edit(move |ctx, job, scope| {
         let mut files = ctx.all("artifact")?;
         files.sort_by_key(|file| std::cmp::Reverse(file.updated));
         let mut lines = Vec::new();
@@ -225,7 +225,14 @@ async fn list_files(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
                 break;
             }
             if readable(ctx, file, &scope.agent, scope.room.as_ref())? {
-                lines.push(format!("{} · {} · {}", file.id, file.text("name"), file.text("type")));
+                let mut line = format!("{} · {} · {}", file.id, file.text("name"), file.text("type"));
+                // Somebody else's file name is their words too.
+                if let Some(name) = others::writer(ctx, file, &job.owner)? {
+                    line = format!("{line} · written by {name}");
+                    readers::was_given(job, vec![file.id.clone()]);
+                    ctx.save(job)?;
+                }
+                lines.push(line);
             }
         }
         Ok(said(if lines.is_empty() { "No files.".into() } else { lines.join("\n") }))
@@ -247,7 +254,9 @@ async fn read_file(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
         used.insert(file.id.clone(), file.version.into());
         job.set("evidence", used);
         ctx.save(job)?;
-        Ok(said(format!("{}\n\n{}", file.text("name"), part(file.text("text"), &input)?)))
+        let by = others::writer(ctx, &file, &job.owner)?.map(|name| format!("\nWritten by {name}"));
+        let title = format!("{}{}", file.text("name"), by.unwrap_or_default());
+        Ok(said(format!("{title}\n\n{}", part(file.text("text"), &input)?)))
     })
     .await
 }

@@ -14,7 +14,7 @@ use crate::entry::clip;
 use crate::fields::{Id, Text, parse};
 use crate::jobs::{Send, Submit, submit};
 use crate::module::{Action, Module};
-use crate::{Config, Ctx, Entry, Result, agents, attention, model_run, now, require, todos, valid};
+use crate::{Config, Ctx, Entry, Result, agents, attention, computer, model_run, now, others, require, todos, valid};
 
 pub static MODULE: Module = Module {
     name: "inbox_marks",
@@ -184,6 +184,12 @@ fn hand(ctx: &Ctx, data: Value) -> Result<Value> {
     let mut job = submit(ctx, send, Submit::default())?;
     // Of these words the person typed the note alone.
     job.set("typed", &*p.note);
+    computer::outside(ctx, &job, None)?;
+    job.set("readOutside", true);
+    // A task from a colleague is in their words.
+    if item.owner != ctx.actor {
+        others::hold(&mut job);
+    }
     ctx.save(&mut job)?;
     let version = item.version;
     mark(ctx, &item, |mark| {

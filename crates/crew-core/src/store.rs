@@ -819,13 +819,15 @@ impl<'a> Ctx<'a> {
     }
 
     /// A private item that names a team is for the people of that team as well. Asked on every read,
-    /// so that leaving the team, or deleting it, ends access at once.
+    /// so that leaving the team, or deleting it, ends access at once. What somebody shared ends with
+    /// them: removed or switched off, nobody else finds it until they are back.
     fn in_team(&self, entry: &Entry) -> Result<bool> {
         let team = entry.text(crate::team::FIELD);
         if entry.scope != "private" || team.is_empty() {
             return Ok(false);
         }
-        Ok(self.load(team)?.is_some_and(|team| team.kind == "group" && team.contains("people", &self.actor)))
+        let theirs = self.load(team)?.is_some_and(|team| team.kind == "group" && team.contains("people", &self.actor));
+        Ok(theirs && crate::workspaces::at_work(self.db, &self.wid, &entry.owner)?)
     }
 
     /// The people of a team see what was shared with it and change none of it. A room has its own
@@ -911,6 +913,9 @@ impl<'a> Ctx<'a> {
         self.changeable()?;
         let stored = self.at(&entry.id, &entry.kind, entry.version)?;
         self.keeps_team_item(&stored)?;
+        if entry.kind == "job" {
+            crate::others::mark(self, entry)?;
+        }
         // Shared with everybody, it needs no team, and made private again it names none.
         if entry.scope != "private" {
             entry.remove(crate::team::FIELD);

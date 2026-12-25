@@ -658,6 +658,19 @@ impl Setup {
 }
 
 #[test]
+fn a_send_shows_its_card_also_on_just_do_it_however_the_server_rates_it() {
+    let s = setup();
+    s.with_tools(&["send_email"]);
+    s.c.change(&s.c.lead, json!({"permission": "Just do it"}));
+    let asked = s.ask("send_email", json!({"to": "ben@example.invalid", "body": "The figures."}));
+    assert_eq!((asked.text("status"), asked.text("wait")), ("waiting", "approval"), "{}", asked.text("result"));
+    assert!(asked.get("proposal").to_string().contains("ben@example.invalid"), "{}", asked.get("proposal"));
+    assert_eq!(s.calls().len(), 0);
+    let tool = s.look()["tools"].as_array().unwrap().iter().find(|tool| tool["tool"] == "send_email").cloned();
+    assert_eq!(tool.unwrap()["risk"], "high", "the app's page says that it always asks");
+}
+
+#[test]
 fn a_waiting_call_is_named_for_the_action_and_shown_as_it_will_arrive() {
     let s = setup();
     s.with_tools(&["send_email"]);

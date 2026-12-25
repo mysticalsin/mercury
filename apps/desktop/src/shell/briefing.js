@@ -7,7 +7,7 @@ import {cadence} from './schedule-language.js'
 import {heldLevel,levelName} from './levels.js'
 
 export const levels=[['none','No access'],['read','Read only'],['ask','Changes, asks first']]
-export const moneyNote='Paying and deleting always ask.'
+export const moneyNote='Sending, paying and deleting always ask.'
 export const zoneNow=()=>s.ws.personal.zone==='Automatic'?Intl.DateTimeFormat().resolvedOptions().timeZone:s.ws.personal.zone
 export const lines=text=>String(text||'').split('\n').map(line=>line.trim()).filter(Boolean)
 

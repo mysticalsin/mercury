@@ -2,11 +2,12 @@
 //! its team, and [`Ctx::visible`] lets the people of that team see it. Only its owner changes it. A
 //! room keeps its members equal to the team, so that it works as every other room does.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
+use ring::digest::{SHA256, digest};
 use rusqlite::params;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::error::{Result, allow, require, stale, valid};
 use crate::fields::{Id, Line, Version};
@@ -109,6 +110,48 @@ fn record(ctx: &Ctx, item: &Entry, outcome: &str) -> Result<()> {
     actions::add(ctx, &act)
 }
 
+/// What an agent is told, as one mark. A run of somebody else's agent keeps the one it was sent with.
+pub(crate) fn taught(agent: &Entry) -> String {
+    let [name, title, purpose, instructions, rules] =
+        ["name", "title", "purpose", "instructions", "rules"].map(|key| agent.text(key));
+    let told = json!([name, title, purpose, instructions, rules, crate::briefing::stops(agent), agent.strings("skills")]);
+    let told = told.to_string();
+    digest(&SHA256, told.as_bytes()).as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Says of a colleague's agent that what it is told changed since the person last used it. A run of a
+/// schedule starts by itself, so it counts only while the person never sent one.
+#[allow(clippy::ptr_arg)] // The hook of a module hands over the list itself.
+pub(crate) fn present(ctx: &Ctx, items: &mut Vec<Value>) -> Result<()> {
+    let theirs = |item: &&mut Value| item["kind"] == "agent" && item["owner"] != ctx.actor.as_str();
+    if !items.iter_mut().any(|item| theirs(&item)) {
+        return Ok(());
+    }
+    // Every agent in one pass over the person's runs, oldest first.
+    let used = "SELECT json_extract(data,'$.agent'),json_extract(data,'$.taught'),\
+                coalesce(json_extract(data,'$.schedule'),'')<>'' FROM entries WHERE workspace=?1 AND kind='job' \
+                AND owner=?2 AND json_extract(data,'$.taught') IS NOT NULL ORDER BY rowid";
+    let mut last: HashMap<String, (String, bool)> = HashMap::new();
+    let mut statement = ctx.db.prepare_cached(used)?;
+    let mut rows = statement.query(params![ctx.wid, ctx.actor])?;
+    while let Some(row) = rows.next()? {
+        let (agent, told, scheduled): (String, String, bool) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        if scheduled {
+            last.entry(agent).or_insert((told, true));
+        } else {
+            last.insert(agent, (told, false));
+        }
+    }
+    for item in items.iter_mut().filter(theirs) {
+        let Some((told, _)) = item["id"].as_str().and_then(|id| last.get(id)) else { continue };
+        let Some(agent) = ctx.load(item["id"].as_str().unwrap_or(""))? else { continue };
+        if *told != taught(&agent) {
+            item["retaught"] = true.into();
+        }
+    }
+    Ok(())
+}
+
 /// What may be shared with a team is what could be shared with others at all.
 fn check(ctx: &Ctx, item: &Entry) -> Result<()> {
     match item.kind.as_str() {
@@ -195,6 +238,25 @@ fn end<'a>(ctx: &Ctx, item: &Entry, gone: impl Iterator<Item = &'a String>) -> R
         for job in theirs.select(read, params![ctx.wid, person, item.id])? {
             jobs::interrupt(&theirs, &mut theirs.find(&job.id)?, ENDED)?;
         }
+    }
+    Ok(())
+}
+
+/// What a person shared with a team ends with them: running work of the others that used it stops.
+/// Called once they are removed or switched off.
+pub(crate) fn ended_with(ctx: &Ctx, address: &str) -> Result<()> {
+    // A room of a team stays with its members, who see it by name, and so does their work in it.
+    let named = format!(
+        "SELECT id FROM entries WHERE workspace=?1 AND owner=?2 AND kind<>'room' AND json_extract(data,'$.{FIELD}')<>''"
+    );
+    let ids = ctx
+        .db
+        .prepare_cached(&named)?
+        .query_map(params![ctx.wid, address], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in ids {
+        let Some(item) = ctx.load(&id)? else { continue };
+        end(ctx, &item, people(ctx, item.text(FIELD))?.iter())?;
     }
     Ok(())
 }

@@ -64,7 +64,9 @@ pub fn references(ctx: &Ctx, agent: &Entry, room: Option<&Entry>) -> Result<Read
     let each = PAGES / pages.len().max(1);
     for page in pages {
         found.cut |= page.text("text").chars().count() > each;
-        found.text += &format!("\n\n## {}\n{}", page.text("name"), clip(page.text("text"), each));
+        let by = crate::others::writer(ctx, &page, &ctx.actor)?.map(|name| format!(" (written by {name})"));
+        let (title, body) = (page.text("name"), clip(page.text("text"), each));
+        found.text += &format!("\n\n## {title}{}\n{body}", by.unwrap_or_default());
     }
     Ok(found)
 }

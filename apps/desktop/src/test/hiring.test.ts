@@ -121,7 +121,7 @@ it("shows the model's draft for editing and hires only on a press, with the acce
   await brief("Chase late invoices every Monday");
   expect(q("#dialog")).toHaveTextContent("Drafted by Claude. Check it before you hire.");
   expect(q("#dialog")).toHaveTextContent("Left out because Mercury does not have it: Moneybot.");
-  expect(q("#dialog")).toHaveTextContent("Paying and deleting always ask.");
+  expect(q("#dialog")).toHaveTextContent("Sending, paying and deleting always ask.");
   expect(dialog().getByDisplayValue("Invoice chaser")).toBeTruthy();
   expect(sent("action/agent.hire")).toEqual([]);
 

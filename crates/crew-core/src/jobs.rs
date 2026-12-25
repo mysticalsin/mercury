@@ -13,7 +13,7 @@ use crate::store::vault_id;
 use crate::{Ctx, Entry, Error, Result, Store, agent_tools, agents, approval, brain, history, input, now, require, schedule_review};
 use crate::model_run;
 use crate::room_guests::addressed as guest_of;
-use crate::{schedules, skills, valid};
+use crate::{schedules, skills, team, valid, workspaces};
 
 pub const ACTIVE: [&str; 3] = ["queued", "running", "waiting"];
 pub const TERMINAL: [&str; 4] = ["completed", "failed", "cancelled", "denied"];
@@ -342,6 +342,7 @@ fn versions(files: &[Entry]) -> Value {
 }
 
 pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
+    require(workspaces::at_work(ctx.db, &ctx.wid, &ctx.actor)?, 403, workspaces::GONE)?;
     send.prompt = send.prompt.trim().to_string();
     valid(!send.prompt.is_empty(), "Write a message first.")?;
     valid(send.prompt.chars().count() <= 32_000, "Use up to 32,000 characters in one message.")?;
@@ -397,6 +398,9 @@ pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
         data: Map::new(),
     };
     job.update(fields);
+    if agent.owner != ctx.actor {
+        job.set("taught", team::taught(&agent));
+    }
     // A task of a schedule that a model or a file wrote is not the person's typing either.
     let written = planned.as_ref().is_some_and(|item| item.has("written"));
     if options.aside || !options.child_of.is_empty() || written {
@@ -491,13 +495,19 @@ fn retry(ctx: &Ctx, data: Value) -> Result<Value> {
         handoff: job.text("handoff").into(),
         page_version: None,
     };
-    let from = Submit { retry: p.id, schedule: job.text("schedule").into(), ..Submit::default() };
+    // Words a model or somebody else wrote are never sent to an outside agent as the person's own.
+    let aside = !job.has("schedule") && typed(&job) != job.text("prompt");
+    let from = Submit { retry: p.id, schedule: job.text("schedule").into(), aside, ..Submit::default() };
     let mut attempt = submit(ctx, send, from)?;
     // The same words, so whose they are and what had been read stay with them.
     if let Some(own) = job.data.get("typed") {
         attempt.set("typed", own.clone());
     }
     history::marks(&mut attempt, &job);
+    // What was allowed ahead of time has ended for these words, as it had the first time.
+    if attempt.has("readOutside") {
+        computer::outside(ctx, &attempt, None)?;
+    }
     approval::carry(&job, &mut attempt);
     ctx.save(&mut attempt)?;
     if let Some(item) = &mut schedule {
