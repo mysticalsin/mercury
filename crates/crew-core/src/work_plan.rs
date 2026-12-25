@@ -242,7 +242,7 @@ enum State {
     Running,
     /// Done, and the check agreed or there is nothing a check can read.
     Done,
-    /// Came back, and the check did not agree.
+    /// The check did not agree, and on a board a person dropped it after that.
     Short,
     Failed,
 }
@@ -257,8 +257,9 @@ fn state(ctx: &Ctx, task: &Value) -> Result<State> {
         let given = !text_of(task, "job").is_empty() || !text_of(task, "task").is_empty();
         return Ok(match card.text("state") {
             "done" => State::Done,
+            "dropped" if card.has("reason") => State::Short,
             "dropped" => State::Failed,
-            _ if card.has("decide") => State::Short,
+            // A card that waits for a person is under way too: the plan goes on with their yes.
             _ if given => State::Running,
             _ => State::Waiting,
         });
@@ -458,8 +459,13 @@ fn advance(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
         }
         let next = ctx.get(text_of(task, "job"), "job")?;
         let held = next.text("status") == "waiting";
-        if jobs::is_active(&next) && (held || now() - next.created > LATE) {
-            let why = if held { "needs you" } else { "is taking more than half an hour" };
+        let decides = ctx.load(text_of(task, "card"))?.is_some_and(|card| card.has("decide"));
+        if decides || jobs::is_active(&next) && (held || now() - next.created > LATE) {
+            let why = match (decides, held) {
+                (true, _) => "waits for a yes on the board",
+                (_, true) => "needs you",
+                _ => "is taking more than half an hour",
+            };
             step(job, &format!("Task {} of {} {why}", i + 1, text_of(task, "name")), "Plan");
             task["late"] = true.into();
             changed = true;
@@ -497,7 +503,7 @@ fn report(ctx: &Ctx, tasks: &[Value], states: &[State]) -> Result<String> {
             State::Done => done.push(format!("{head}\n{result}")),
             State::Short => {
                 let why = match ctx.load(text_of(task, "card"))? {
-                    Some(card) => format!("{} {}", card.text("reason"), card.text("why")),
+                    Some(card) => card.text("reason").to_string(),
                     None => ctx.get(text_of(task, "check"), "job")?.text("result").to_string(),
                 };
                 missing.push(format!("{head}\nNot shown to meet: {}. {}", text_of(task, "done"), why.trim()));

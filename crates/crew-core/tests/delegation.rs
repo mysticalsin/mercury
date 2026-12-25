@@ -235,11 +235,18 @@ fn a_plan_is_edited_started_checked_and_reported() {
     s.c.restart();
     // Each return of a card takes a few one second steps.
     let limit = std::time::Instant::now() + std::time::Duration::from_secs(40);
-    while s.c.get(&job).text("status") != "completed" {
-        assert!(std::time::Instant::now() < limit, "{:?}", s.c.items("boardCard"));
-        s.c.tick();
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    let until = |ready: &dyn Fn() -> bool| {
+        while !ready() {
+            assert!(std::time::Instant::now() < limit, "{:?}", s.c.items("boardCard"));
+            s.c.tick();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let asked = || s.c.items("boardCard").into_iter().find(|card| card.has("decide"));
+    until(&|| asked().is_some());
+    assert_eq!(s.c.get(&job).text("phase"), "team", "the plan waits for the person too");
+    s.c.act("card.decide", rev(&asked().unwrap(), json!({"choice": "drop"}))).unwrap();
+    until(&|| s.c.get(&job).text("status") == "completed");
     let job = s.c.get(&job);
     let report = job.text("result");
     let (done, rest) = report.split_once("## Missing").unwrap();
@@ -624,6 +631,42 @@ fn a_persons_yes_finishes_their_step_and_the_next_one_starts() {
     let yes = s.c.act("card.hand-in", rev(&card, json!({"note": "Yes, 7 January."}))).unwrap();
     assert_eq!(yes["state"], "done", "{yes}");
     while s.runs(&s.nora).is_empty() {
+        s.c.tick();
+        assert!(std::time::Instant::now() < limit, "the next step never started");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// With one agent nobody else can check, so each of its steps waits for the person. The plan waits too.
+#[test]
+fn a_plan_with_one_agent_goes_on_after_the_persons_yes_on_the_board() {
+    let c = Crew::new();
+    let (ada, _) = c.hire("Ada", json!({"model": FIXTURE, "shared": true, "title": "Ada desk"}));
+    let (room, thread) = c.room(&[&ada]);
+    let s = Studio { nora: ada.clone(), sam: ada.clone(), c, ada, room, thread };
+    let job = s.settle(&s.send("/way money"));
+    let text = "1. Ada: Draft the note | done when: it is drafted\n2. Ada: Shorten it | done when: it is short | after: 1";
+    s.c.respond(&job, "edit", json!({"name": "Plan", "text": text})).unwrap();
+    s.script(vec![Reply::Text("The draft."), Reply::Text("Shorter.")]);
+    s.c.respond(&s.c.get(&job), "approve", json!({})).unwrap();
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let step_of = |plan: &str| s.runs(&s.ada).into_iter().filter(|run| run.text("planJob") == plan).count();
+    let card = loop {
+        s.c.tick();
+        if let Some(card) = s.c.items("boardCard").into_iter().find(|card| card.has("decide")) {
+            break card;
+        }
+        assert!(std::time::Instant::now() < limit, "nobody was asked");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    for _ in 0..5 {
+        s.c.tick();
+    }
+    let plan = s.c.get(&job);
+    assert_eq!((plan.text("phase"), step_of(&plan.id)), ("team", 1), "{:?}", plan.data);
+    assert!(plan.get("steps").to_string().contains("Task 1 of Ada waits for a yes on the board"), "{:?}", plan.get("steps"));
+    s.c.act("card.decide", rev(&card, json!({"choice": "accept"}))).unwrap();
+    while step_of(&plan.id) < 2 {
         s.c.tick();
         assert!(std::time::Instant::now() < limit, "the next step never started");
         std::thread::sleep(std::time::Duration::from_millis(10));
