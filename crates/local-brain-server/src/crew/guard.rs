@@ -41,7 +41,14 @@ impl Token {
     }
 
     fn matches(&self, value: &str) -> bool {
-        digest(&SHA256, value.as_bytes()).as_ref() == self.0.as_ref()
+        let candidate = digest(&SHA256, value.as_bytes());
+        let expected = self.0.as_ref();
+        let got = candidate.as_ref();
+        if got.len() != expected.len() {
+            return false;
+        }
+        let diff = got.iter().zip(expected).fold(0u8, |acc, (a, b)| acc | (a ^ b));
+        std::hint::black_box(diff) == 0
     }
 }
 
@@ -148,15 +155,16 @@ pub async fn check(State(state): State<CrewState>, request: Request, next: Next)
     response
 }
 
-/// The same sign-in for the vault's routes, which set their own size limits. Two callers cannot hold
-/// the session: an assistant brings a token of its own to `/mcp`, and a provider sends the browser
-/// back to an address that is checked against the sign-in it answers.
+/// The same sign-in for the vault's routes, which set their own size limits. External callers
+/// bring a token of their own to `/mcp` or `GET /api/share/read`, and an OAuth provider sends the
+/// browser back to a callback checked against the sign-in it answers.
 pub async fn check_vault(State(state): State<CrewState>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
     let returning = request.method() == Method::GET && path.starts_with("/api/oauth/") && path.ends_with("/callback");
+    let shared_read = request.method() == Method::GET && path == "/api/share/read";
     let admitted = if returning {
         addressed(request.headers())
-    } else if path == "/mcp" {
+    } else if path == "/mcp" || shared_read {
         own_page(request.headers())
     } else {
         match admit(&state, &request, false) {

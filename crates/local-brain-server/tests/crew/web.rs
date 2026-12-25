@@ -392,3 +392,75 @@ async fn bulk_memory_imports_deduplicate_pause_resume_and_dismiss() {
     let ws = me.get(&format!("/api/w/{wid}")).await;
     assert!(!ws["entries"].as_array().unwrap().iter().any(|r| r["id"] == id));
 }
+
+#[tokio::test]
+async fn read_page_refuses_agent_outside_room() {
+    let body = Arc::new(Mutex::new(sample_html("Room Scope")));
+    let origin = mock_site(body).await;
+
+    let case = Case::new();
+    let mut cfg = config(OWNER);
+    cfg.sites = vec![origin.clone()];
+    let me = case.serve_with(cfg, 0, None).await;
+    let wid = me.post("/api/workspaces", json!({"name": "Room Scope Studio"})).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ws = me.get(&format!("/api/w/{wid}")).await;
+    let lead_id = ws["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "agent" && r["lead"] == true)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Hire two private agents with Browser enabled: one inside the room, one outside.
+    let insider = me
+        .act(
+            &wid,
+            "agent.hire",
+            json!({"name": "Room Scout", "purpose": "Research", "tools": ["Browser"], "scope": "private"}),
+        )
+        .await;
+    let insider_id = insider["id"].as_str().unwrap().to_string();
+    let outsider = me
+        .act(
+            &wid,
+            "agent.hire",
+            json!({"name": "Private Scout", "purpose": "Research", "tools": ["Browser"], "scope": "private"}),
+        )
+        .await;
+    let outsider_id = outsider["id"].as_str().unwrap().to_string();
+    let room = me
+        .act(
+            &wid,
+            "room.save",
+            json!({"name": "Exec", "agents": [lead_id, insider_id]}),
+        )
+        .await;
+    let room_id = room["id"].as_str().unwrap().to_string();
+
+    // Room owner using an agent INSIDE the room succeeds.
+    let ok = me
+        .post(
+            &format!("/api/w/{wid}/read-page"),
+            json!({"agent": insider_id, "room": room_id, "url": format!("{origin}/")}),
+        )
+        .await;
+    assert_eq!(ok["title"], "Acme Home");
+
+    // Room owner passing an agent OUTSIDE the room must be refused.
+    let detail = refused(
+        me.try_post(
+            &format!("/api/w/{wid}/read-page"),
+            json!({"agent": outsider_id, "room": room_id, "url": format!("{origin}/")}),
+        )
+        .await,
+        403,
+    )
+    .await;
+    assert!(detail.contains("not in this room"), "expected room-agent refusal detail, got: {detail}");
+}

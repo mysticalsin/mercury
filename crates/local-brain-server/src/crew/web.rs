@@ -87,7 +87,9 @@ async fn read_page(
             require(agent.contains("tools", "Browser"), 403, "Browser is off for this agent.")?;
             if !check_room.is_empty() {
                 let room = ctx.get(&check_room, "room")?;
-                require(room.contains("members", &ctx.actor), 403, "You are not a member of this room.")?;
+                let in_room = room.owner == ctx.actor || room.contains("members", &ctx.actor);
+                require(in_room, 403, "You are not a member of this room.")?;
+                require(room.contains("agents", &agent.id), 403, "This agent is not in this room.")?;
             }
             web::checked_origin(ctx.config, &check_url)?;
             valid(public_link(&check_url), "Choose a public HTML page without account actions.")?;
@@ -97,8 +99,8 @@ async fn read_page(
 
     let fetched = fetch_public_page(&state.store.config, &url).await?;
 
-    // Recheck membership and Browser access after fetching so a revoked agent or departed member
-    // never receives a late page result.
+    // Recheck membership, room roster, and Browser access after fetching so a revoked agent or
+    // departed member never receives a late page result.
     state
         .view(wid, move |ctx| {
             let agent = ctx.get(&agent_id, "agent")?;
@@ -106,7 +108,9 @@ async fn read_page(
             require(agent.contains("tools", "Browser"), 403, "Browser is off for this agent.")?;
             if !room_id.is_empty() {
                 let room = ctx.get(&room_id, "room")?;
-                require(room.contains("members", &ctx.actor), 403, "You are not a member of this room.")?;
+                let in_room = room.owner == ctx.actor || room.contains("members", &ctx.actor);
+                require(in_room, 403, "You are not a member of this room.")?;
+                require(room.contains("agents", &agent.id), 403, "This agent is not in this room.")?;
             }
             Ok(())
         })
@@ -141,8 +145,16 @@ impl WebMonitor {
                 runtime.block_on(async move {
                     while !stop.is_cancelled() {
                         let worked = if leading() {
-                            let s = sites::step_due_websites(&store).await.unwrap_or(false);
-                            let u = updates::step_due_updates(&store).await.unwrap_or(false);
+                            let s = tokio::select! {
+                                biased;
+                                () = stop.cancelled() => break,
+                                res = sites::step_due_websites(&store) => res.unwrap_or(false),
+                            };
+                            let u = tokio::select! {
+                                biased;
+                                () = stop.cancelled() => break,
+                                res = updates::step_due_updates(&store) => res.unwrap_or(false),
+                            };
                             s || u
                         } else {
                             false

@@ -78,7 +78,32 @@ pub fn validate_secret_name(raw: &str) -> Result<String, String> {
     if !first_ok || !rest_ok {
         return Err("Secret names must start with A–Z and use only A–Z, 0–9, and underscores.".into());
     }
-    if matches!(name, "PATH" | "HOME" | "USER" | "LD_PRELOAD" | "DYLD_INSERT_LIBRARIES" | "IFS") {
+    if matches!(
+        name,
+        "PATH"
+            | "HOME"
+            | "USER"
+            | "SHELL"
+            | "IFS"
+            | "ENV"
+            | "BASH_ENV"
+            | "LD_PRELOAD"
+            | "LD_LIBRARY_PATH"
+            | "DYLD_INSERT_LIBRARIES"
+            | "DYLD_LIBRARY_PATH"
+            | "DYLD_FRAMEWORK_PATH"
+            | "PYTHONPATH"
+            | "NODE_OPTIONS"
+            | "RUSTFLAGS"
+            | "CARGO_BUILD_RUSTC_WRAPPER"
+            | "SSH_ASKPASS"
+            | "GIT_SSH_COMMAND"
+            | "HTTP_PROXY"
+            | "HTTPS_PROXY"
+            | "ALL_PROXY"
+            | "NO_PROXY"
+            | "MERCURY_LAUNCH_TOKEN"
+    ) {
         return Err("System environment variable names cannot be stored in the Command Vault.".into());
     }
     Ok(name.to_string())
@@ -220,7 +245,7 @@ pub fn resolve_command_secrets(vault_root: &Path, names: &[String]) -> Result<BT
     Ok(out)
 }
 
-/// Redacts any stored Command Vault secret values (length >= 6) from command output/logs/receipts.
+/// Redacts any stored Command Vault secret values (length >= 6, raw or percent-encoded) from command output/logs/receipts.
 pub fn scrub_command_secrets(vault_root: &Path, text: &str) -> String {
     if text.is_empty() {
         return String::new();
@@ -229,13 +254,36 @@ pub fn scrub_command_secrets(vault_root: &Path, text: &str) -> String {
     let Ok(list) = load(vault_root) else {
         return text.to_string();
     };
-    let mut cleaned = text.to_string();
+    // Collect and sort longest-first so shorter prefix secrets never fragment a longer secret before redaction.
+    let mut opened: Vec<(String, String)> = Vec::new();
     for entry in &list {
         if let Ok(secret) = open_purpose(vault_root, &entry.sealed, &purpose(&entry.name), false)
             && secret.len() >= 6
-            && cleaned.contains(&secret)
         {
-            cleaned = cleaned.replace(&secret, &format!("[REDACTED:{}]", entry.name));
+            opened.push((entry.name.clone(), secret));
+        }
+    }
+    opened.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+
+    let mut cleaned = text.to_string();
+    for (name, secret) in &opened {
+        let tag = format!("[REDACTED:{name}]");
+        if cleaned.contains(secret.as_str()) {
+            cleaned = cleaned.replace(secret.as_str(), &tag);
+        }
+        let encoded = percent_encoding::utf8_percent_encode(secret, percent_encoding::NON_ALPHANUMERIC).to_string();
+        if encoded != *secret && cleaned.contains(encoded.as_str()) {
+            cleaned = cleaned.replace(encoded.as_str(), &tag);
+        }
+        // Also catch standard URI-component encoding where `-_.~` remain unencoded.
+        const URI_COMP: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+            .remove(b'-')
+            .remove(b'_')
+            .remove(b'.')
+            .remove(b'~');
+        let uri_encoded = percent_encoding::utf8_percent_encode(secret, URI_COMP).to_string();
+        if uri_encoded != *secret && uri_encoded != encoded && cleaned.contains(uri_encoded.as_str()) {
+            cleaned = cleaned.replace(uri_encoded.as_str(), &tag);
         }
     }
     cleaned
@@ -281,5 +329,36 @@ mod tests {
         // Deletion removes secret cleanly.
         assert!(delete_command_secret(dir.path(), "STRIPE_KEY").unwrap());
         assert!(list_command_secrets(dir.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn command_vault_blocks_injection_env_vars_and_scrubs_encoded_and_overlapping_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        for blocked in [
+            "NODE_OPTIONS",
+            "GIT_SSH_COMMAND",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "MERCURY_LAUNCH_TOKEN",
+            "LD_LIBRARY_PATH",
+            "DYLD_LIBRARY_PATH",
+            "RUSTFLAGS",
+            "BASH_ENV",
+        ] {
+            assert!(
+                save_command_secret(dir.path(), blocked, "secret_value_123", "").is_err(),
+                "expected blocked env var: {blocked}"
+            );
+        }
+
+        // Overlapping secrets: longer secret must be redacted cleanly before shorter prefix.
+        save_command_secret(dir.path(), "SHORT_TOK", "tok_abc123", "").unwrap();
+        save_command_secret(dir.path(), "LONG_TOK", "tok_abc123_plus/special=1", "").unwrap();
+
+        let output = "raw=tok_abc123_plus/special=1 url=tok_abc123_plus%2Fspecial%3D1";
+        let scrubbed = scrub_command_secrets(dir.path(), output);
+        assert!(!scrubbed.contains("tok_abc123"), "secret leaked: {scrubbed}");
+        assert!(!scrubbed.contains("special"), "partial suffix leaked: {scrubbed}");
+        assert!(scrubbed.contains("[REDACTED:LONG_TOK]"), "expected LONG_TOK tag: {scrubbed}");
     }
 }

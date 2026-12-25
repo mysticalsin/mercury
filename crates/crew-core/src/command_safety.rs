@@ -148,8 +148,27 @@ fn expand_tilde(raw: &str, home: Option<&Path>) -> Option<PathBuf> {
     Some(PathBuf::from(raw))
 }
 
+fn has_glob_or_brace(raw: &str) -> bool {
+    raw.bytes().any(|b| matches!(b, b'*' | b'?' | b'[' | b']' | b'{' | b'}'))
+}
+
+/// Resolves real symlinks on disk when the path (or an existing ancestor) exists.
+fn canonical_if_exists(path: &Path) -> Option<PathBuf> {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return Some(real);
+    }
+    for ancestor in path.ancestors().skip(1) {
+        if let Ok(real_parent) = std::fs::canonicalize(ancestor)
+            && let Ok(rest) = path.strip_prefix(ancestor)
+        {
+            return Some(normalize_lexical(&real_parent.join(rest)));
+        }
+    }
+    None
+}
+
 fn resolve_checked_path(raw: &str, cwd: &Path, allowed_dirs: &[PathBuf], home: Option<&Path>) -> Option<PathBuf> {
-    if raw.is_empty() || raw.contains('\0') {
+    if raw.is_empty() || raw.contains('\0') || has_glob_or_brace(raw) {
         return None;
     }
     let expanded = expand_tilde(raw, home)?;
@@ -161,11 +180,27 @@ fn resolve_checked_path(raw: &str, cwd: &Path, allowed_dirs: &[PathBuf], home: O
     if !normalized.is_absolute() || is_sensitive_path(&normalized) {
         return None;
     }
-    let allowed = allowed_dirs.iter().any(|root| {
+    let lexical_allowed = allowed_dirs.iter().any(|root| {
         let root_norm = normalize_lexical(root);
         !is_sensitive_path(&root_norm) && normalized.starts_with(&root_norm)
     });
-    allowed.then_some(normalized)
+    if !lexical_allowed {
+        return None;
+    }
+    // If the target or its parent exists on disk, verify no symlink escapes allowed_dirs or enters a sensitive path.
+    if let Some(real) = canonical_if_exists(&normalized) {
+        if is_sensitive_path(&real) {
+            return None;
+        }
+        let real_allowed = allowed_dirs.iter().any(|root| {
+            let root_real = canonical_if_exists(root).unwrap_or_else(|| normalize_lexical(root));
+            !is_sensitive_path(&root_real) && real.starts_with(&root_real)
+        });
+        if !real_allowed {
+            return None;
+        }
+    }
+    Some(normalized)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -176,7 +211,7 @@ enum Token {
 }
 
 /// Strictly tokenize a shell command for read-only / script classification.
-/// Rejects redirects, command substitution, backticks, `;`, `||`, `&`, newlines, NULs, and unclosed quotes.
+/// Rejects redirects, command/variable substitution, backticks, subshells, braces, `;`, `||`, `&`, newlines, NULs, and unclosed quotes.
 fn tokenize_strict(command: &str) -> Option<Vec<Token>> {
     if command.is_empty() || command.contains('\n') || command.contains('\r') || command.contains('\0') {
         return None;
@@ -225,7 +260,8 @@ fn tokenize_strict(command: &str) -> Option<Vec<Token>> {
                         i += 1;
                         break;
                     }
-                    if c == '`' || (c == '$' && i + 1 < chars.len() && (chars[i + 1] == '(' || chars[i + 1] == '{')) {
+                    // Refuse any `$` (including `$VAR`, `$(...)`, `${...}`) or backtick inside double quotes.
+                    if c == '`' || c == '$' {
                         return None;
                     }
                     if c == '\\' {
@@ -274,11 +310,10 @@ fn tokenize_strict(command: &str) -> Option<Vec<Token>> {
                     return None; // Refuse background `&` or `&>`
                 }
             }
-            ';' | '>' | '<' | '`' => return None,
-            '$' => {
-                // Refuse `$()`, `${}`, or `$VAR` expansion in auto-allowed commands.
-                return None;
-            }
+            // Refuse redirects, chaining, subshells, brace expansion, and variable/command expansion.
+            ';' | '>' | '<' | '`' | '$' | '(' | ')' | '{' | '}' => return None,
+            // Refuse unquoted shell globs (`cat .e*`, `cat .[e]nv`, `cat .env?`).
+            '*' | '?' | '[' | ']' => return None,
             _ => {
                 in_word = true;
                 current.push(ch);
@@ -378,6 +413,28 @@ fn is_safe_sed_expr(expr: &str) -> bool {
         && expr.trim_end().ends_with('p')
 }
 
+fn is_dangerous_flag(cmd: &str, arg: &str) -> bool {
+    // Reject output-writing, file-loading, or preprocessor flags, including combined short forms (`-o/tmp/x`, `-f/etc/passwd`).
+    if matches!(arg, "-o" | "--output" | "--pre" | "-f" | "--file")
+        || arg.starts_with("--output=")
+        || arg.starts_with("--pre=")
+        || arg.starts_with("--file=")
+        || (arg.starts_with("-o") && arg.len() > 2 && cmd == "sort")
+        || (arg.starts_with("-f") && arg.len() > 2 && matches!(cmd, "grep" | "egrep" | "fgrep" | "rg" | "file"))
+    {
+        return true;
+    }
+    // `tail -f` / `-F` / `--follow` blocks forever and is never safe for non-interactive read-only execution.
+    if cmd == "tail"
+        && (matches!(arg, "-f" | "-F" | "--follow")
+            || arg.starts_with("--follow=")
+            || (!arg.starts_with("--") && arg.starts_with('-') && arg[1..].contains(['f', 'F'])))
+    {
+        return true;
+    }
+    false
+}
+
 fn check_read_cmd_args(cmd: &str, rest: &[String], cwd: &Path, allowed_dirs: &[PathBuf], home: Option<&Path>) -> bool {
     // Commands that don't take file paths at all (only flags/strings).
     if matches!(cmd, "date" | "whoami" | "pwd" | "uname" | "id" | "hostname" | "echo" | "printf" | "true" | "false" | "which" | "type") {
@@ -397,12 +454,7 @@ fn check_read_cmd_args(cmd: &str, rest: &[String], cwd: &Path, allowed_dirs: &[P
             continue;
         }
         if !end_of_flags && arg.starts_with('-') {
-            // Reject output-writing or file-loading flags like `sort -o`, `grep -f`, `rg --pre`.
-            if matches!(arg.as_str(), "-o" | "--output" | "--pre" | "-f" | "--file")
-                || arg.starts_with("--output=")
-                || arg.starts_with("--pre=")
-                || arg.starts_with("--file=")
-            {
+            if is_dangerous_flag(cmd, arg) {
                 return false;
             }
             if matches!(arg.as_str(), "-n" | "-c" | "-e" | "-m" | "-A" | "-B" | "-C" | "-d" | "-t" | "-g" | "--glob") {
@@ -777,5 +829,45 @@ mod tests {
         assert_eq!(extract_project_script("npm run $(evil)"), None);
         assert_eq!(extract_project_script("rm -rf dist"), None);
         assert_eq!(extract_project_script("git push"), None);
+    }
+
+    #[test]
+    fn refuses_double_quoted_env_vars_globs_braces_combined_flags_follow_and_symlink_escapes() {
+        let cwd = Path::new("/Users/alice/projects/app");
+        let dirs = allowed();
+        let home = Some(Path::new("/Users/alice"));
+        for cmd in [
+            r#"echo "$STRIPE_API_KEY""#,
+            r#"cat "$HOME/.ssh/id_rsa""#,
+            "cat .e*",
+            "cat .env?",
+            "cat .[e]nv",
+            "cat .e{n,x}v",
+            "sort -o/tmp/pwned README.md",
+            "grep -f/etc/passwd README.md",
+            "rg --pre=/bin/sh TODO src",
+            "tail -f README.md",
+            "tail -F README.md",
+            "tail --follow README.md",
+            "(ls)",
+        ] {
+            assert!(!is_safe_read_command_with_home(cmd, cwd, &dirs, home), "expected refused: {cmd}");
+        }
+
+        // A real symlink inside an allowed directory pointing outside must be refused.
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            let secret = outside.path().join("secret.txt");
+            std::fs::write(&secret, "top-secret").unwrap();
+            let workspace = tempfile::tempdir().unwrap();
+            let link = workspace.path().join("notes.txt");
+            std::os::unix::fs::symlink(&secret, &link).unwrap();
+            let allowed_roots = vec![workspace.path().to_path_buf()];
+            assert!(
+                !is_safe_read_command_with_home("cat notes.txt", workspace.path(), &allowed_roots, None),
+                "symlink escaping allowed_dirs must be refused"
+            );
+        }
     }
 }

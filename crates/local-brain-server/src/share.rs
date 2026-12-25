@@ -114,7 +114,7 @@ async fn list_grants(State(app): State<AppState>) -> Answer {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateGrantReq {
     client_name: String,
     note_ids: Vec<String>,
@@ -124,6 +124,11 @@ struct CreateGrantReq {
 
 fn default_ttl() -> u32 {
     15
+}
+
+fn token_matches(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let diff = a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y));
+    std::hint::black_box(diff) == 0
 }
 
 async fn create_grant(State(app): State<AppState>, Json(req): Json<CreateGrantReq>) -> Answer {
@@ -184,7 +189,12 @@ async fn create_grant(State(app): State<AppState>, Json(req): Json<CreateGrantRe
         audit: vec![],
     };
     let public = grant.to_public(now);
-    app.shares.grants.lock().expect("shares lock").push(grant);
+    {
+        let mut grants = app.shares.grants.lock().expect("shares lock");
+        let cutoff = now - Duration::hours(24);
+        grants.retain(|g| (!g.revoked && g.expires_at > now) || g.created_at > cutoff);
+        grants.push(grant);
+    }
 
     Ok(Json(json!({
         "ok": true,
@@ -205,6 +215,7 @@ async fn revoke_grant(State(app): State<AppState>, Path(id): Path<String>) -> An
 }
 
 #[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ReadShareQuery {
     #[serde(default)]
     id: Option<String>,
@@ -228,7 +239,13 @@ async fn read_shared_notes(
 
     let (client_name, expires_at, allowed_ids) = {
         let grants = app.shares.grants.lock().expect("shares lock");
-        let Some(grant) = grants.iter().find(|g| g.token_hash == want_hash) else {
+        let mut matched: Option<&ShareGrant> = None;
+        for grant in grants.iter() {
+            if token_matches(&grant.token_hash, &want_hash) {
+                matched = Some(grant);
+            }
+        }
+        let Some(grant) = matched else {
             return Err(Fault::new(StatusCode::UNAUTHORIZED, "This temporary share token is invalid."));
         };
         if grant.revoked {
@@ -277,16 +294,24 @@ async fn read_shared_notes(
         .filter_map(|n| n["id"].as_str().map(String::from))
         .collect();
     {
+        let now_after = Utc::now();
         let mut grants = app.shares.grants.lock().expect("shares lock");
-        if let Some(grant) = grants.iter_mut().find(|g| g.token_hash == want_hash) {
-            grant.audit.push(ShareAuditEntry {
-                at: Utc::now().to_rfc3339(),
-                note_ids: returned_ids,
-            });
-            if grant.audit.len() > 50 {
-                let drop_n = grant.audit.len() - 50;
-                grant.audit.drain(0..drop_n);
-            }
+        let Some(grant) = grants.iter_mut().find(|g| token_matches(&g.token_hash, &want_hash)) else {
+            return Err(Fault::new(StatusCode::UNAUTHORIZED, "This temporary share token is invalid."));
+        };
+        if grant.revoked {
+            return Err(Fault::new(StatusCode::UNAUTHORIZED, "This temporary share was revoked."));
+        }
+        if now_after >= grant.expires_at {
+            return Err(Fault::new(StatusCode::UNAUTHORIZED, "This temporary share has expired."));
+        }
+        grant.audit.push(ShareAuditEntry {
+            at: now_after.to_rfc3339(),
+            note_ids: returned_ids,
+        });
+        if grant.audit.len() > 50 {
+            let drop_n = grant.audit.len() - 50;
+            grant.audit.drain(0..drop_n);
         }
     }
 
