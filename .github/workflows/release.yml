@@ -16,15 +16,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
+          - platform: blacksmith-6vcpu-macos-latest
+            os_kind: macos
             args: "--target aarch64-apple-darwin"
-          - platform: macos-latest
+          - platform: blacksmith-6vcpu-macos-latest
+            os_kind: macos
             args: "--target x86_64-apple-darwin"
+          # Keep stock Windows runner while Blacksmith Windows remains in Public Beta.
           - platform: windows-latest
+            os_kind: windows
             args: ""
-          - platform: ubuntu-22.04
+          - platform: blacksmith-8vcpu-ubuntu-2204
+            os_kind: linux
             args: ""
     runs-on: ${{ matrix.platform }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -38,17 +44,17 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.os_kind == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Install Linux WebKitGTK dependencies
-        if: matrix.platform == 'ubuntu-22.04'
+        if: matrix.os_kind == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
       - name: Install desktop frontend dependencies
         working-directory: apps/desktop
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
       - name: Build Tauri v2 desktop installers
         uses: tauri-apps/tauri-action@v0
@@ -69,19 +75,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: blacksmith-6vcpu-macos-latest
             target: aarch64-apple-darwin
             ext: ""
-          - os: macos-latest
+          - os: blacksmith-6vcpu-macos-latest
             target: x86_64-apple-darwin
             ext: ""
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             ext: ".exe"
-          - os: ubuntu-latest
+          - os: blacksmith-8vcpu-ubuntu-2404
             target: x86_64-unknown-linux-gnu
             ext: ""
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
