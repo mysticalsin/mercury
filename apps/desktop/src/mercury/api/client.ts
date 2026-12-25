@@ -505,6 +505,7 @@ export function setActiveTenantId(tenantId: string): void {
   }
   try {
     window.dispatchEvent(new Event("mercury-posture-changed"));
+    window.dispatchEvent(new Event("mercury-tenant-switched"));
   } catch {
     // Ignore non-browser environments.
   }

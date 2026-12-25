@@ -1435,6 +1435,27 @@ pub fn export_tenant_snapshot(store: &Store, ctx: &TenantContext) -> Result<Tena
             checksum_sha256,
         })
     })
+    .inspect(|snapshot| {
+        record_audit_best_effort(
+            store,
+            AuditEventInput {
+                tenant_id: tid,
+                trace_id: ctx.trace_id(),
+                workspace_id: "",
+                caller_id: ctx.caller().as_str(),
+                subject_id: ctx.caller().as_str(),
+                auth_method: "tenant_admin",
+                action: "tenant.snapshot.export",
+                resource_kind: "tenant",
+                resource_id: tid,
+                decision: "ALLOW",
+                detail: json!({
+                    "workspacesCount": snapshot.workspaces.len(),
+                    "checksumSha256": snapshot.checksum_sha256,
+                }),
+            },
+        );
+    })
 }
 
 /// Selectively restores ONE tenant's workspaces and entries from a verified `TenantSnapshot`

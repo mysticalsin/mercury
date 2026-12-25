@@ -334,7 +334,7 @@ async function check() {
   } catch (err) {
     if (generation!==epoch) return
     pollBackoffMs=Math.min(30000, pollBackoffMs*2)
-    if (err.status===404) await switchWorkspace()
+    if (err.status===404) await switchWorkspace(null, true)
     else if (err.status===0) offline(true)
     else fail(err)
   } finally {
@@ -370,8 +370,32 @@ window.addEventListener('hashchange',applyRoute)
 window.addEventListener('storage',event=>{
   if(floats && s.session && event.key===localKey() && event.newValue!==s.ws?.id)switchWorkspace(event.newValue)
 })
+async function reloadTenantSession() {
+  const generation = ++epoch
+  try {
+    const session = await api('session')
+    if (generation !== epoch) return
+    s.session = session
+    s.archive = session.archive
+    lastUser = session.user.revision
+    const nextWid = session.workspaces[0]?.id
+    if (nextWid) {
+      const data = await api(root(nextWid))
+      if (generation !== epoch) return
+      s.ws = data
+      useZone(data.personal.zone)
+      s.objects = new Map(data.entries.map(o => [o.id, o]))
+      s.offline = false
+      s.error = ''
+      draw(false)
+    }
+  } catch {
+    // Fallback cleanly if tenant has no workspaces yet.
+  }
+}
 window.addEventListener('online',()=>{pollBackoffMs=1500;return s.ws?check():start(renderer)})
 window.addEventListener('offline',()=>offline(true))
 window.addEventListener('mercury-posture-changed',()=>{void refreshPosture()})
+window.addEventListener('mercury-tenant-switched',()=>{void reloadTenantSession();void refreshPosture()})
 document.addEventListener('visibilitychange',check)
 setInterval(poll,500)

@@ -63,7 +63,7 @@ pub struct Inner {
     pub metrics: Arc<crate::telemetry::Metrics>,
     pub rate_limiter: crate::tenant_guard::TenantRateLimiter,
     quota_cache: Mutex<HashMap<String, (Instant, TenantQuotaPolicy)>>,
-    instance: String,
+    pub(crate) instance: String,
     token: guard::Token,
     contact: Contact,
     closing: CancellationToken,

@@ -52,6 +52,7 @@ async fn session(State(state): State<CrewState>) -> Reply {
     state.touch().await?;
     let actor = state.request_actor();
     let tid = state.request_tenant_id();
+    let is_launch = crate::auth::current_principal().is_none_or(|p| p.is_launch_token);
     let session = state.run(move |s| {
         let store = s.tenant_pool.store_for_tenant(&tid).unwrap_or_else(|_| s.store.clone());
         let tenant_filter = (s.deployment_mode == workspace_core::tenant::DeploymentMode::SaasMultiTenant
@@ -60,6 +61,13 @@ async fn session(State(state): State<CrewState>) -> Reply {
         store.write(|db| {
             let config = &store.config;
             let mut result = workspaces::session_for_tenant(db, &actor, tenant_filter)?;
+            if is_launch && actor == s.actor
+                && let Some(user) = result.get_mut("user").and_then(Value::as_object_mut)
+            {
+                // Keep the control-plane account instance epoch across Pooled & Bridged tenant switches
+                // so guard.rs never falsely emits HTTP 410 account-changed when switching into a Bridged DB.
+                user.insert("instance".into(), json!(s.instance));
+            }
             result.insert("local".into(), serde_json::to_value(&s.client)?);
             let capabilities = json!({
                 "models": config.models(), "sites": config.sites, "anySite": config.sites.is_empty(),
