@@ -43,6 +43,9 @@ pub(super) async fn run(door: Weak<Inner>, notes: Arc<Layout>) {
             drop(open);
         }
         let looked = tokio::task::spawn_blocking(move || {
+            // After a restore no automation starts by itself until the owner says so. A time that
+            // goes by meanwhile is not made up for.
+            let starts = matches!(store.read(crew_core::keep::server::resting), Ok(false));
             for (person, vault) in notes.kept() {
                 // Their own day, in the time zone they chose.
                 let day = store.read(|db| crew_core::settings::chosen_day(db, &person)).ok().flatten();
@@ -50,6 +53,9 @@ pub(super) async fn run(door: Weak<Inner>, notes: Arc<Layout>) {
                 let vault = vault.on_day(day);
                 // How long their transcripts stay is theirs to say too.
                 crate::meeting_keep::expire_transcripts(&vault);
+                if !starts {
+                    continue;
+                }
                 // "9 o'clock" is theirs, not the server's.
                 let ran = match store.read(zoned).ok().flatten() {
                     Some((from, to)) => orbs_runtime::run_schedules(&vault, from, to),
