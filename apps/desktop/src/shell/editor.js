@@ -106,7 +106,7 @@ function agentForm(spec,edit,schedule) {
 /** Only a private agent can use other apps, so the box goes while the form says shared. */
 function privateOnly(form) {
   const scope=form.elements.scope,box=form.querySelector('input[name="tools"][value="Mac"]')
-  if(!scope)return
+  if(!scope||!box)return
   const follow=()=>{box.disabled=box.closest('label').hidden=scope.value==='workspace'}
   scope.addEventListener('change',follow)
   follow()

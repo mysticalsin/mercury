@@ -31,7 +31,7 @@ export function serverDevices(){
     (d.copies?button('Stop copies','stop-copies',String(d.id),'quiet',`aria-label="Stop copies to ${h(d.name)}"`):'')+
     (d.here?open('Sign out','end-here'):button('Sign out','end-device',String(d.id),'quiet',`aria-label="Sign out ${h(d.name)}"`)))).join('')
   return block('Signed in on',rows+(error?`<p role="alert" class="danger">${h(error)}</p>`:''),
-    onServer().name,button(loading?'Checking…':error?'Retry':'Refresh','check-devices','','quiet',loading?'disabled':''))+
+    onServer().name,(items.some(d=>!d.here)?button('Sign out everywhere else','end-others','','quiet danger'):'')+button(loading?'Checking…':error?'Retry':'Refresh','check-devices','','quiet',loading?'disabled':''))+
     (wrong.length?block('Wrong passwords',wrong.slice(0,12).map(line=>setting(wrongLine(line),'')).join(''),'','','',
       'Typed for your account, by the hour. If it was not you, make sure your password is long and used nowhere else.'):'')+
     block('This account',
@@ -45,6 +45,14 @@ on('end-device',key=>{
   confirmAction('Sign out '+device.name+'?','It loses access at once. Your work stays on the server.','Sign out',async()=>{
     await api('door/devices/'+encodeURIComponent(key)+'/end',{})
     toast('Signed out '+device.name)
+    await load()
+  })
+})
+on('end-others',()=>{
+  const others=s.filters.devices?.items?.filter(d=>!d.here)||[]
+  confirmAction('Sign out everywhere else?','Every other device loses access at once. This one stays signed in. Your password and keys for AI tools keep working: after a lost laptop, change the password here and end the keys as well.','Sign out',async()=>{
+    for(const d of others)await api('door/devices/'+encodeURIComponent(d.id)+'/end',{})
+    toast('Signed out everywhere else')
     await load()
   })
 })

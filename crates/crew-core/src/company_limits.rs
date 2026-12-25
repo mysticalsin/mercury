@@ -216,6 +216,7 @@ pub fn change(db: &Connection, config: &Arc<Config>, actor: &str, asked: Change)
     if asked.version != Some(before.version) && !only_stops {
         return stale();
     }
+    crate::valid(asked.person_at_once.is_none_or(|n| n <= crate::queueing::LIMIT), "Each person can have 3 runs at once at most. Type 3 or less.")?;
     let chosen = Limits {
         version: before.version,
         stopped: asked.stopped.unwrap_or(before.stopped),

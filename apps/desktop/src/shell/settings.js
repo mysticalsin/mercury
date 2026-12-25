@@ -37,7 +37,7 @@ import {allowedScripts} from './computer.js'
 import {shortcutSettings} from './shortcuts.js'
 import {notchSettings} from './notch.js'
 import {hoverSettings} from './hover.js'
-import {offered,onServer,runsTheCompany} from '../place.ts'
+import {offered,onServer,runsTheCompany,sessionEnded} from '../place.ts'
 
 // The lines that would not be true of a server.
 const onAServer={
@@ -207,7 +207,7 @@ function privacy(){
     block('Danger zone',setting('Delete your account',onServer()?'Delete your account on this server, its private work and workspaces where you’re the only member.':'Delete this local account, its private work and workspaces where you’re the only member.',button('Delete account…','delete-account','','quiet danger')))
 }
 window.addEventListener('beforeunload',e=>{
-  if(!s.closed && s.ws?.personal.quitWarning && working().some(mine)){e.preventDefault();e.returnValue=true}
+  if(!s.closed && !sessionEnded() && s.ws?.personal.quitWarning && working().some(mine)){e.preventDefault();e.returnValue=true}
 })
 function mercury(){
   return block('Mercury',setting('Chief of staff','Your personal lead for this workspace.',open('Open','agent',lead().id,true))+

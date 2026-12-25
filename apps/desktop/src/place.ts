@@ -59,6 +59,10 @@ export const runsTheCompany = (): boolean => !server || server.owner;
 
 export const BACK = "mercury.back";
 
+let ended = false;
+/** The session is over, so leaving the page loses nothing and must not be asked about. */
+export const sessionEnded = (): boolean => ended;
+
 /** Nobody is signed in: remember where the person was, and ask who they are. */
 export function toSignIn(): void {
   try {
@@ -66,5 +70,6 @@ export function toSignIn(): void {
   } catch {
     // Without storage the person lands on the start page.
   }
+  ended = true;
   location.replace("/sign-in");
 }
