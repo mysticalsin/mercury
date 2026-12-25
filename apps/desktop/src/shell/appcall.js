@@ -17,7 +17,7 @@ const short=name=>name.split('__').pop()
 const did=x=>x.done==='Ran'?'Ran '+short(x.tool):x.done
 function sentLine(j,x,i) {
   const said=x.state==='done'?`${did(x)} in ${x.to}`:
-    x.state==='failed'?`${x.to} answered with an error: ${did(x)} may not have happened. Check there before doing it again`:
+    x.state==='failed'?`${x.to} answered with an error: ${x.done==='Ran'?short(x.tool)+' may not have run':did(x)+' may not have happened'}. Check there before doing it again`:
     active(j)?`Waiting for ${x.to} to answer`:`Outcome unknown. Check ${x.to} before doing it again`
   return `<div class="outcome flex wrap"><span>${h(said)} · ${when(x.at)}</span>
     ${button('Show what was sent','show-sent',j.id+'|'+i,'link')}</div>`

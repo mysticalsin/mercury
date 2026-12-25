@@ -39,7 +39,7 @@ on('computer-choose',()=>{
     `${rows}<fieldset><legend>Add a folder</legend>${field('name','Name','','maxlength="63"')}
     ${field('folder','Folder path','','spellcheck="false"')}${picker}</fieldset>
     ${area('tools','Local tool addresses, one per line',data.toolUrls.join('\n'),'spellcheck="false" placeholder="http://127.0.0.1:8765/mcp"')}
-    <p>${RESTART}</p>${footer('Save')}`,
+    <p>A change to folders counts after you quit and reopen Mercury. A new tool address works at once.</p>${footer('Save')}`,
     {submit:async values=>{
       const folders={},saveFolders=[]
       for(const [name,path] of Object.entries(data.folders)){

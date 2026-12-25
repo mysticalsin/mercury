@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 
 use axum::routing::get;
 use axum::{Json, Router};
+use crew_core::actions::{self, Act};
 use crew_core::tool_protocol::endpoint;
 use crew_core::{Config, Error, Result, valid};
 use directories::UserDirs;
@@ -155,8 +156,10 @@ fn checked(db: &Path, vault: Option<&Path>, mut choice: Choice) -> Result<Choice
 
 fn reply(choice: &Choice, loaded: &Choice) -> Value {
     let mut value = json!(choice);
-    // The agents keep what was there when Mercury started.
-    value["restartNeeded"] = json!(choice != loaded);
+    // The agents keep the folders that were there when Mercury started, and a tool address that was
+    // there then. A new tool address counts at once.
+    let kept = loaded.tool_urls.iter().all(|url| choice.tool_urls.contains(url));
+    value["restartNeeded"] = json!(choice.folders != loaded.folders || choice.save_folders != loaded.save_folders || !kept);
     value
 }
 
@@ -171,8 +174,14 @@ async fn choose(axum::extract::State(state): axum::extract::State<CrewState>, Bo
             let choice = checked(db, s.store.config.vault.as_deref(), choice)?;
             // A damaged list is replaced: what it held can't be read anyway.
             let mut all = saved(db).unwrap_or_default();
-            all.insert(s.actor.clone(), choice.clone());
+            let before = all.insert(s.actor.clone(), choice.clone()).unwrap_or_default();
+            // Written down before it counts: this changes what agents may reach.
+            for url in choice.tool_urls.iter().filter(|url| !before.tool_urls.contains(url)) {
+                let act = Act { kind: "setting", destination: url, outcome: "Agents may use this local tool", ..Act::default() };
+                s.store.write(|db| actions::append(db, &s.actor, &act))?;
+            }
             store(db, &all)?;
+            *s.store.config.added_tool_urls.write().unwrap_or_else(std::sync::PoisonError::into_inner) = choice.tool_urls.clone();
             Ok(Json(reply(&choice, &s.chosen)))
         })
         .await

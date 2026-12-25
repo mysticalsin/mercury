@@ -34,6 +34,16 @@ async fn folders_and_tool_addresses_are_chosen_by_the_person_at_this_computer() 
 }
 
 #[tokio::test]
+async fn a_tool_address_counts_at_once() {
+    let case = Case::new();
+    let me = case.serve(OWNER).await;
+    assert_eq!(me.get("/api/session").await["capabilities"]["localTools"], false);
+    let saved = me.post("/api/computer", json!({"folders": {}, "saveFolders": [], "toolUrls": ["http://127.0.0.1:8765/mcp"]})).await;
+    assert_eq!(saved["restartNeeded"], false);
+    assert_eq!(me.get("/api/session").await["capabilities"]["localTools"], true);
+}
+
+#[tokio::test]
 async fn deleting_the_account_drops_what_it_chose_for_agents() {
     let case = Case::new();
     let me = case.serve(OWNER).await;

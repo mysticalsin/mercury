@@ -23,7 +23,7 @@ pub static MODULE: Module = Module {
     present: Some(|ctx, items| {
         for item in items.iter_mut().filter(|item| item["kind"] == "toolServer") {
             let url = item["url"].as_str().unwrap_or("");
-            let enabled = ctx.config.tool_urls.iter().any(|u| u == url);
+            let enabled = ctx.config.tool_addresses().iter().any(|u| u == url);
             item["available"] = (enabled && ctx.config.at_desk(&ctx.actor)).into();
         }
         Ok(())
@@ -61,7 +61,7 @@ pub enum Listing {
 }
 
 fn permit(ctx: &Ctx, url: &str) -> Result<()> {
-    tool_protocol::allowed(&ctx.config.tool_urls, url)?;
+    tool_protocol::allowed(&ctx.config.tool_addresses(), url)?;
     require(ctx.config.at_desk(&ctx.actor), 403, "This local service belongs to a different operator.")
 }
 
@@ -115,7 +115,7 @@ pub fn publish(ctx: &Ctx, listing: &Listing, found: Result<Vec<Value>>) -> Resul
 pub async fn catalog(store: Arc<Store>, workspace: String, actor: String, listing: Listing) -> Result<Entry> {
     let (first, space, who, wanted) = (store.clone(), workspace.clone(), actor.clone(), listing.clone());
     let url = blocking(move || first.view(&space, &who, |ctx| plan(ctx, &wanted))).await?;
-    let found = tool_protocol::list(&store.config.tool_urls, &url).await;
+    let found = tool_protocol::list(&store.config.tool_addresses(), &url).await;
     blocking(move || store.edit(&workspace, &actor, |ctx| publish(ctx, &listing, found))).await
 }
 
@@ -271,7 +271,7 @@ fn read(store: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
                 })
             }))
         };
-        let text = tool_protocol::call(&urls.tool_urls, &request, still_approved).await?;
+        let text = tool_protocol::call(&urls.tool_addresses(), &request, still_approved).await?;
         Ok(json!(text))
     })))
 }

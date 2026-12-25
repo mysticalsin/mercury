@@ -19,7 +19,7 @@ export function levelOf(c,agent){
   return chosen==='read'||chosen==='ask'?chosen:'all'
 }
 export const levelSelect=(c,agent,label)=>
-  select('level:'+c.id+':'+agent.id,label,levelNames.filter(([key])=>key!=='read'||c.kind==='app'),levelOf(c,agent),
+  select('level:'+c.id+':'+agent.id,label,levelNames,levelOf(c,agent),
     `data-level="${h(c.id+'|'+agent.id)}"`)
 export function levelBody(key,level){
   const agent=key.split('|')[1]

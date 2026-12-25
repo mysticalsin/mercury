@@ -591,17 +591,42 @@ fn a_stricter_choice_made_later_lowers_the_level_and_a_looser_one_raises_nothing
 }
 
 #[test]
-fn read_alone_is_not_offered_for_a_server_whose_word_cannot_be_checked() {
+fn read_on_a_server_gives_only_what_it_marks_as_reading_and_asks_the_first_time() {
     let s = setup();
     let id = s.server();
-    let refused = s.hub.set_level(OWNER, &id, &s.c.lead.id, Some(Level::Read)).unwrap_err();
-    assert_eq!(refused.status, 422);
-    s.hub.set_level(OWNER, &id, &s.c.lead.id, Some(Level::Change)).unwrap();
-    s.c.script.replies.lock().unwrap().push_back(Reply::Text("Done."));
-    s.c.settle(&s.c.send("Look around"));
-    let requests = s.c.script.requests.lock().unwrap();
-    let names: Vec<&str> = requests.last().unwrap().tools.iter().map(|tool| tool.name.as_str()).collect();
-    assert!(names.contains(&"mine__look"), "a claimed read counts as a change: {names:?}");
+    s.c.change(&s.c.lead, json!({"permission": "Just do it"}));
+    s.hub.set_level(OWNER, &id, &s.c.lead.id, Some(Level::Read)).unwrap();
+    let asked = s.waiting("mine__look");
+    let requests = s.c.script.requests.lock().unwrap().last().unwrap().tools.iter().map(|tool| tool.name.clone()).collect::<Vec<_>>();
+    assert!(!requests.iter().any(|name| name == "mine__draft" || name == "mine__delete_all"), "{requests:?}");
+    assert!(s.calls().is_empty());
+    assert_eq!(s.approve(&asked).text("status"), "completed");
+    assert_eq!(s.calls().len(), 1);
+    // The second use of the same tool runs without a question.
+    s.c.script.replies.lock().unwrap().extend([uses("mine__look", json!({})), Reply::Text("Done.")]);
+    assert_eq!(s.c.settle(&s.c.send("Look again")).text("status"), "completed");
+    assert_eq!(s.calls().len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_can_be_stopped_and_its_next_start_asks_and_names_it() {
+    let s = setup();
+    s.c.change(&s.c.lead, json!({"permission": "Just do it"}));
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../app-directory/tests/common/program.sh");
+    let args = [script.to_string(), s.root.path().join("pid").display().to_string(), s.root.path().join("calls").display().to_string()];
+    let added = s.runtime.block_on(s.hub.add_program(OWNER, "Files", "/bin/sh", &args, &Default::default())).unwrap();
+    assert_eq!(added["connection"]["running"], true);
+    let id = added["connection"]["id"].as_str().unwrap().to_string();
+    s.hub.set_agent(OWNER, &id, &s.c.lead, true).unwrap();
+    let stopped = s.runtime.block_on(s.hub.stop_program(OWNER, &id)).unwrap();
+    assert_eq!(stopped["connection"]["running"], false);
+    // Looking at its page starts nothing, and the settings are still there.
+    let page = s.runtime.block_on(s.hub.detail(OWNER, &id)).unwrap();
+    assert_eq!(page["connection"]["running"], false);
+    assert!(!page["tools"].as_array().unwrap().is_empty());
+    let asked = s.waiting("files__post");
+    assert!(asked.get("proposal")["name"].as_str().unwrap().contains("starts the program sh"), "{}", asked.get("proposal"));
 }
 
 #[test]
@@ -1130,4 +1155,23 @@ fn the_wrong_address_or_app_or_agent_never_gets_a_secret() {
     let (content, error) = s.result();
     assert!(error && content.contains("may not be used"), "{content}");
     assert!(s.calls().is_empty());
+}
+
+#[test]
+fn a_redirect_address_that_is_shown_can_be_used_and_is_the_one_in_the_note() {
+    let root = tempfile::tempdir().unwrap();
+    let hub = Hub::open(Settings::new(root.path(), || false)).unwrap();
+    for app in hub.catalog("")["apps"].as_array().unwrap() {
+        for method in app["methods"].as_array().unwrap() {
+            let note = method["note"].as_str().unwrap_or("");
+            let Some(shown) = method["redirect"].as_str() else {
+                assert!(!method["needs"].as_str().unwrap().contains("redirect address below"), "{method}");
+                continue;
+            };
+            assert!(!shown.contains(":0/"), "{}: {shown}", app["name"]);
+            for word in note.split_whitespace().filter(|word| word.starts_with("http://")) {
+                assert_eq!(word.trim_end_matches(['.', ',']), shown, "{}: {note}", app["name"]);
+            }
+        }
+    }
 }

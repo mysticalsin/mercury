@@ -63,6 +63,9 @@ struct Kept {
     accepted: BTreeMap<String, String>,
     #[serde(default)]
     reviewed: bool,
+    /// Definitions the person said yes to when they were used.
+    #[serde(default)]
+    tried: BTreeSet<String>,
 }
 
 #[derive(Clone)]
@@ -80,6 +83,8 @@ pub struct Hub {
     file: PathBuf,
     kept: Mutex<BTreeMap<String, Kept>>,
     stops: Mutex<HashMap<String, CancellationToken>>,
+    /// The programs the person let start since Mercury was opened.
+    started: Mutex<BTreeSet<String>>,
     pending: Mutex<BTreeMap<String, Pending>>,
     on_device_only: Arc<dyn Fn() -> bool + Send + Sync>,
     watch: Mutex<Option<JoinHandle<()>>>,
@@ -156,6 +161,16 @@ fn needed(connection: &Connection, kept: &Kept, spec: &ToolSpec) -> Level {
         // As `risk` has it: another server's word that a tool only reads counts as a change.
         levels::tool(risk(&connection.place, kept, spec), short(connection, &spec.name))
     }
+}
+
+/// A tool of the person's own server or program that says itself it only reads. That is its own word,
+/// so with "Read" each such tool asks the first time.
+fn marked_read(connection: &Connection, kept: &Kept, spec: &ToolSpec) -> bool {
+    let seen = kept.reviewed && state(kept, spec).is_none() && !spec.description.trim().is_empty();
+    !matches!(connection.place, Place::App { .. })
+        && seen
+        && spec.risk == Risk::Read
+        && levels::tool(Risk::Read, short(connection, &spec.name)) == Level::Read
 }
 
 /// The choices made at hiring, from the strictest. No choice at all is the widest.
@@ -339,6 +354,7 @@ impl Hub {
             file,
             kept: Mutex::new(kept),
             stops: Mutex::default(),
+            started: Mutex::default(),
             pending: Mutex::default(),
             on_device_only,
             watch: Mutex::default(),
@@ -447,6 +463,23 @@ impl Hub {
         self.apps.get(owner, id).map_err(refusal)
     }
 
+    /// The program a call to this connection would start without the person having said so.
+    fn program_to_start(&self, connection: &Connection) -> Option<String> {
+        matches!(connection.place, Place::Command { .. })
+            .then(|| reached(connection))
+            .filter(|_| !lock(&self.started).contains(&connection.id))
+    }
+
+    /// Ends the program of a connection and keeps what was set up.
+    pub async fn stop_program(&self, owner: &str, id: &str) -> Result<Value> {
+        let connection = self.get(owner, id)?;
+        require(matches!(connection.place, Place::Command { .. }), 422, "Only a program can be stopped.")?;
+        self.note(owner, "setting", &reached(&connection), "The program was stopped");
+        lock(&self.started).remove(id);
+        self.apps.stop_program(owner, id).await.map_err(refusal)?;
+        self.page(owner, id, None)
+    }
+
     /// Reads the tool list now and remembers it.
     async fn look(&self, owner: &str, id: &str) -> Result<Vec<ToolSpec>> {
         self.open_to(&self.get(owner, id)?)?;
@@ -494,6 +527,7 @@ impl Hub {
             "error": connection.error, "checked": connection.checked, "connected": connection.connected,
             "blocked": !self.allowed_here(connection), "forbidden": self.permitted(connection).is_err(), "agents": self.kept(&connection.id).agents.len(), "who": self.kept(&connection.id).agents,
             "levels": self.kept(&connection.id).levels,
+            "running": self.apps.running(&connection.id),
             "fields": method.map(|m| &m.fields),
         })
     }
@@ -532,6 +566,8 @@ impl Hub {
         match started {
             Started::Connected(connection) => {
                 self.note(owner, "sign-in", &reached(&connection), "connected");
+                // The person just added it, so it may run.
+                lock(&self.started).insert(connection.id.clone());
                 // Connected either way. A list that cannot be read now is read on the app's page.
                 let _ = self.review(owner, &connection.id).await;
                 Ok(json!({"connection": self.view(&self.get(owner, &connection.id)?)}))
@@ -645,14 +681,18 @@ impl Hub {
     pub async fn check(&self, owner: &str, id: &str) -> Result<Value> {
         self.open_to(&self.get(owner, id)?)?;
         self.watch();
+        // The person pressed it, so this is their yes for a program.
+        lock(&self.started).insert(id.into());
         let connection = self.apps.check(owner, id).await.map_err(refusal)?;
         Ok(json!({"connection": self.view(&connection)}))
     }
 
     /// The connection's page. Reading the list can fail, and then the last one is shown.
     pub async fn detail(&self, owner: &str, id: &str) -> Result<Value> {
-        self.get(owner, id)?;
-        let problem = self.review(owner, id).await.err().map(|error| error.message);
+        let connection = self.get(owner, id)?;
+        // Looking at the page starts no program. What it listed last is shown.
+        let asleep = self.program_to_start(&connection).is_some() && self.kept(id).reviewed;
+        let problem = if asleep { None } else { self.review(owner, id).await.err().map(|error| error.message) };
         self.page(owner, id, problem)
     }
 
@@ -757,9 +797,6 @@ impl Hub {
     /// How far `agent` may go, or `None` for not allowed.
     pub fn set_level(&self, owner: &str, id: &str, agent: &str, level: Option<Level>) -> Result<Value> {
         let connection = self.get(owner, id)?;
-        let checked = level != Some(Level::Read) || matches!(connection.place, Place::App { .. });
-        let why = "What this server says only reads cannot be checked, so Read alone would give nothing. Choose another.";
-        require(checked, 422, why)?;
         let app = reached(&connection);
         let outcome = level.map_or("An agent may no longer use it", Level::said);
         self.note(owner, "setting", &app, outcome);
@@ -938,7 +975,8 @@ impl Hub {
         let (connection, kept, level) = found.ok_or_else(|| Error::new(403, GONE))?;
         require(!kept.off.contains(tool), 403, GONE)?;
         let spec = kept.tools.iter().find(|spec| spec.name == tool).ok_or_else(|| Error::new(403, GONE))?;
-        require(needed_for(&connection, &kept, spec, input) <= level.reach(), 403, BEYOND)
+        let read = level == Level::Read && marked_read(&connection, &kept, spec);
+        require(read || needed_for(&connection, &kept, spec, input) <= level.reach(), 403, BEYOND)
     }
 }
 
@@ -958,13 +996,15 @@ fn way(app: &str, method: &Method, returns_to: Option<&str>) -> Value {
         Auth::Oauth { own_client: false, .. } => {
             ("browser", format!("Press Connect and sign in to {app} in your browser."), None)
         }
-        Auth::Oauth { redirect, .. } => (
-            "own_client",
-            format!(
-                "{app} needs an app or client that you register there yourself. Mercury cannot do that for you. Give it the redirect address below, then enter its details here and sign in."
-            ),
-            Some(redirect.clone().unwrap_or_else(|| returns_to.unwrap_or(app_directory::oauth::OWN_CLIENT_REDIRECT).into())),
-        ),
+        Auth::Oauth { redirect, .. } => {
+            let address = redirect.clone().unwrap_or_else(|| returns_to.unwrap_or(app_directory::oauth::OWN_CLIENT_REDIRECT).into());
+            // Port 0 stands for whichever port is free, so there is no address to hand over: such a
+            // vendor takes any address of this computer by itself.
+            let address = (!address.contains(":0/")).then_some(address);
+            let give = if address.is_some() { "Give it the redirect address below, then enter" } else { "Then enter" };
+            let needs = format!("{app} needs an app or client that you register there yourself. Mercury cannot do that for you. {give} its details here and sign in.");
+            ("own_client", needs, address)
+        }
         Auth::ClientCredentials { .. } => {
             ("credentials", format!("You need a client ID and secret that you create in {app}."), None)
         }
@@ -1005,7 +1045,8 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
         };
         let offered = |spec: &&ToolSpec| {
             !kept.off.contains(&spec.name)
-                && needed(connection, kept, spec) <= level.reach()
+                && (needed(connection, kept, spec) <= level.reach()
+                    || level == Level::Read && marked_read(connection, kept, spec))
                 // Nobody is there to read what an unexplained tool is about to do.
                 && !(unattended && spec.description.trim().is_empty())
         };
@@ -1013,7 +1054,20 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
             let changed = if state(kept, spec) == Some("changed") { " (changed)" } else { "" };
             let label = format!("{} · {}{changed}", titled(connection, &all), short(connection, &spec.name));
             let (id, name, seen) = (connection.id.clone(), spec.name.clone(), pin(spec));
-            let danger = limited(risk(&connection.place, kept, spec), level, short(connection, &spec.name));
+            let mut danger = limited(risk(&connection.place, kept, spec), level, short(connection, &spec.name));
+            if level == Level::Read && marked_read(connection, kept, spec) {
+                danger = if kept.tried.contains(&seen) { Risk::Read } else { Risk::High };
+            }
+            // A program that was not started since Mercury was opened is started by this call, so it
+            // asks first and says which program that is.
+            let starts = hub.program_to_start(connection);
+            let label = match &starts {
+                Some(program) => format!("{label} (starts the program {program})"),
+                None => label,
+            };
+            if starts.is_some() {
+                danger = Risk::High;
+            }
             let held = bound(connection);
             let whose = held.clone();
             let to = reached(connection);
@@ -1037,7 +1091,8 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
                     run(ctx, target, danger != Risk::Read, input)
                 },
             );
-            tool.bound = held;
+            // A yes kept for later does not start a program.
+            tool.bound = if starts.is_some() { format!("{held} start") } else { held };
             tool.to = to;
             tool.outward = danger != Risk::Read;
             if level.reach() < Level::All && any_request(connection, &spec.name) {
@@ -1143,6 +1198,9 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
     let mut never_left = false;
     let call = async {
         allowed(&ctx, &hub, &id, &name, &input).await?;
+        // Stopped by the person while this call waited: it must ask again.
+        let stopped = hub.program_to_start(&hub.get(&ctx.actor, &id)?).is_some();
+        require(!stopped || ctx.approved, 409, "This program was stopped. Ask for it again.")?;
         let now = hub.look(&ctx.actor, &id).await?;
         let same = now.iter().any(|spec| spec.name == name && pin(spec) == seen)
             && bound(&hub.get(&ctx.actor, &id)?) == whose;
@@ -1161,6 +1219,13 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
             .await?;
         who = Some(leaving(&ctx, &name, &to, changes, &input).await?);
         sent.store(true, Ordering::Release);
+        if ctx.approved {
+            // The person saw this tool and, for a program, that it starts.
+            lock(&hub.started).insert(id.clone());
+            hub.change(&id, |kept| {
+                kept.tried.insert(seen.clone());
+            })?;
+        }
         let mut reply = hub.apps.call(&ctx.actor, &id, &name, &filled).await.map_err(|error| {
             // Without an answer nobody knows what happened.
             use app_directory::Error as E;

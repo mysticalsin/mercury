@@ -57,13 +57,11 @@ it("applies a level at once outside a form", () => {
   expect(api).toHaveBeenCalledWith("connections/c1/agents", { workspace: "studio", agent: "a1", level: "send" });
 });
 
-it("offers Read alone only where reading can be told from changing", () => {
-  const values = (kind: string) => {
+it("offers Read for the person's own servers and programs too", () => {
+  for (const kind of ["app", "server", "program"]) {
     document.body.innerHTML = levelSelect({ ...app, kind }, { id: "a1" }, "Ledger");
-    return [...document.querySelectorAll("option")].map((option) => option.value);
-  };
-  expect(values("app")).toContain("read");
-  expect(values("server")).not.toContain("read");
+    expect([...document.querySelectorAll("option")].map((option) => option.value)).toContain("read");
+  }
 });
 
 it("says the level the default account holds, not what was chosen at hiring", () => {

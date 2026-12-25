@@ -1464,6 +1464,23 @@ impl Apps {
         }
     }
 
+    /// Whether this connection's program is running now.
+    pub fn running(&self, id: &str) -> bool {
+        self.live(id).client.lock().expect("client").is_some()
+    }
+
+    /// Ends one running program. The connection stays.
+    pub async fn stop_program(&self, owner: &str, id: &str) -> Result<()> {
+        self.record(owner, id)?;
+        let live = self.live(id);
+        *live.tools.lock().expect("tools") = None;
+        let client = live.client.lock().expect("client").take();
+        if let Some(client) = client {
+            client.kill().await;
+        }
+        Ok(())
+    }
+
     /// Ends every running program. The connections stay.
     pub async fn stop_programs(&self) {
         for record in self.records() {

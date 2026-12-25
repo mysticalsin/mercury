@@ -118,6 +118,7 @@ impl Flags {
             sites: origins(&self.site_origin)?,
             agent_origins: origins(&self.agent_origin)?,
             tool_urls: self.tool_url.iter().map(|url| Ok(endpoint(url)?.into())).collect::<Result<_>>()?,
+            added_tool_urls: Default::default(),
             folders,
             save_folders,
             user: self.user.clone(),
