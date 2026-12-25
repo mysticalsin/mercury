@@ -32,7 +32,7 @@ jobs:
   rust:
     name: Rust Workspace Tests & Clippy
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.rust != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -51,7 +51,7 @@ jobs:
   desktop-ui:
     name: Desktop UI Typecheck, Vitest & Vite Build
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.desktop_ui != 'false' }}
+    if: ${{ !failure() && !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.desktop_ui != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
