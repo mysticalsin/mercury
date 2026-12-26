@@ -57,6 +57,8 @@ pub struct Specialist {
     pub title: String,
     pub purpose: String,
     pub apps: Vec<String>,
+    #[serde(default)]
+    pub kinds: Vec<String>,
     pub task: String,
     #[serde(default)]
     pub job: String,
@@ -72,18 +74,62 @@ pub struct Specialist {
     pub time: Option<Time>,
 }
 
+/// Functional categories shared between apps and agent templates so equivalent tools
+/// (for instance Outlook and Gmail, Salesforce and HubSpot, Teams and Slack, LinkedIn and social)
+/// produce the same setup suggestions.
+pub fn app_kinds(name: &str, category: &str) -> Vec<&'static str> {
+    match name {
+        "Outlook" | "Superhuman" => vec!["mail", "calendar"],
+        "Gmail" => vec!["mail"],
+        "Google Calendar" | "Cal.com" | "Calendly" | "Luma" | "Eventbrite" => vec!["calendar"],
+        "Slack" | "Microsoft Teams" | "Discord" | "Telegram" => vec!["chat"],
+        "LinkedIn" | "Reddit" => vec!["social"],
+        "HubSpot" | "Salesforce" | "Copper" | "Close" | "Pipedrive" => vec!["customers"],
+        "Notion" => vec!["docs"],
+        "Linear" | "Asana" => vec!["tasks"],
+        "Stripe" | "Paddle" | "Shopify" | "SHOPLINE" => vec!["billing"],
+        _ => match category {
+            "Email & calendar" => vec!["mail", "calendar"],
+            "CRM, sales & calls" => vec!["customers"],
+            "Messaging & social" => vec!["chat", "social"],
+            "Docs, files & knowledge" => vec!["docs"],
+            "Finance & commerce" => vec!["billing"],
+            "Projects & code" => vec!["tasks"],
+            "Customer support" => vec!["support"],
+            "Analytics & SEO" => vec!["analytics"],
+            "Developer & ops" => vec!["dev"],
+            "HR & recruiting" => vec!["hr"],
+            "Marketing & email" => vec!["marketing", "mail"],
+            _ => Vec::new(),
+        },
+    }
+}
+
 fn split(list: &str) -> Vec<String> {
     list.split(',').filter(|s| !s.is_empty()).map(String::from).collect()
 }
 
 fn specialist([name, group, face, title, purpose, apps, task]: [&str; 7]) -> Specialist {
+    let app_list = split(apps);
+    let mut kinds: Vec<String> = Vec::new();
+    for app_name in &app_list {
+        for kind in app_kinds(app_name, "") {
+            if !kinds.iter().any(|k| k == kind) {
+                kinds.push(kind.into());
+            }
+        }
+    }
+    if matches!(name, "Social" | "Launch desk") && !kinds.iter().any(|k| k == "social") {
+        kinds.push("social".into());
+    }
     let mut found = Specialist {
         name: name.into(),
         group: group.into(),
         face: face.into(),
         title: title.into(),
         purpose: purpose.into(),
-        apps: split(apps),
+        apps: app_list,
+        kinds,
         task: task.into(),
         ..Specialist::default()
     };
@@ -356,7 +402,7 @@ fn app(line: &str) -> Value {
     let (icon, tint, description) = (next(), next(), next());
     let listed = status == "listed";
     json!({
-        "name": name, "category": category, "status": status,
+        "name": name, "category": category, "status": status, "kinds": app_kinds(name, category),
         "sourcePosition": if listed { position.parse().unwrap_or(0) } else { 0 },
         "icon": icon, "tint": tint, "description": if listed { description } else { "" },
     })

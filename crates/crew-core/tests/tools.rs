@@ -104,8 +104,8 @@ fn a_write_waits_and_the_approved_call_is_the_one_that_was_shown() {
     assert!(shown.get("run").is_none() && shown["modelCall"]["name"] == "save_page");
     // The interface shows a `toolCall` as a request to a local tool service.
     assert!(shown.get("toolCall").is_none());
-    let edit = c.respond(&asked, "edit", json!({"name": "Other", "text": "Other"}));
-    assert_eq!(edit.unwrap_err().status, 422);
+    let blank_edit = c.respond(&asked, "edit", json!({"name": "", "text": ""}));
+    assert_eq!(blank_edit.unwrap_err().status, 422);
     c.restart();
     c.respond(&asked, "approve", json!({})).unwrap();
     let done = c.settle(&asked);
@@ -1071,3 +1071,72 @@ fn a_deleted_page_comes_back_with_its_versions_for_thirty_days() {
     assert!(shown(&c).is_empty());
     assert_eq!(c.act("artifact.restore", json!({"id": page.id})).unwrap_err().status, 404);
 }
+
+#[test]
+fn an_editable_save_page_and_memory_card_can_be_corrected_before_approving() {
+    let c = connected(json!({}));
+    script(
+        &c,
+        vec![
+            uses(&[("save_page", json!({"name": "Draft", "text": "Old words"}))]),
+            Reply::Text("Saved."),
+        ],
+    );
+    let asked = c.settle(&c.send("Save a page"));
+    assert_eq!(asked.get("proposal")["editable"], true);
+    assert_eq!(asked.get("proposal")["title"], "Draft");
+    assert_eq!(asked.get("proposal")["body"], "Old words");
+    let edited = c.entry(
+        c.respond(&asked, "edit", json!({"name": "Final Plan", "text": "Edited words once"})),
+    );
+    assert_eq!(edited.text("status"), "waiting");
+    assert_eq!(edited.text("question"), "Save Final Plan?");
+    assert_eq!(edited.get("proposal")["text"], "Edited words once");
+    assert_eq!(edited.get("proposal")["title"], "Final Plan");
+    assert!(edited.has("edited"));
+    // Old version cannot be approved once edited.
+    assert!(c.respond(&asked, "approve", json!({})).is_err());
+    c.respond(&edited, "approve", json!({})).unwrap();
+    let done = c.settle(&edited);
+    assert_eq!(done.text("status"), "completed");
+    let pages = c.items("artifact");
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].text("name"), "Final Plan");
+    assert_eq!(pages[0].text("text"), "Edited words once");
+
+    // Non-editable model tool calls (such as make_file) still refuse direct editing.
+    script(
+        &c,
+        vec![uses(&[("make_file", json!({"title": "Deck", "kind": "pdf", "content": "# Hello"}))])],
+    );
+    let binary = c.settle(&c.send("Make a PDF"));
+    assert_ne!(binary.get("proposal")["editable"], true);
+    assert_eq!(
+        c.respond(&binary, "edit", json!({"name": "Other", "text": "Other"})).unwrap_err().status,
+        422
+    );
+}
+
+#[test]
+fn an_ask_user_question_can_offer_clickable_choices() {
+    let c = connected(json!({}));
+    script(
+        &c,
+        vec![
+            uses(&[(
+                "ask_user",
+                json!({"question": "Which day works best?", "options": ["Monday", "Tuesday", "Monday", ""]}),
+            )]),
+            Reply::Text("Booked for Tuesday."),
+        ],
+    );
+    let asked = c.settle(&c.send("Schedule the call"));
+    assert_eq!(asked.text("wait"), "question");
+    assert_eq!(asked.get("options"), &json!(["Monday", "Tuesday"]));
+    c.respond(&asked, "answer", json!({"text": "Tuesday"})).unwrap();
+    let done = c.settle(&asked);
+    assert_eq!(done.text("result"), "Booked for Tuesday.");
+    assert!(!done.has("options"));
+    assert_eq!(results(&c), [("Tuesday".to_string(), false)]);
+}
+

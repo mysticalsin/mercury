@@ -41,7 +41,21 @@ it("chooses nothing by itself, offers the folders of both sides and asks before 
   answers["POST company/a1/step"] = page([folder({ since: "2026-12-24T09:30:00Z", last: "2026-12-24T09:30:00Z" })]);
   fireEvent.submit(q("#dialog form"));
   await waitFor(() => expect(dialog()).toHaveTextContent("In step since December 24"));
-  expect(posted()).toEqual([{ path: "company/a1/step", body: { folder: "Projects", on: true } }]);
+  expect(posted()).toEqual([{ path: "company/a1/step", body: { folder: "Projects", on: true, background: true } }]);
+});
+
+it("shows live Sending N of M progress during a background round and polls until in step", async () => {
+  await shown(page([]));
+  fireEvent.input(within(dialog()).getByLabelText("Folder to keep in step"), { target: { value: "Projects" } });
+  press("Keep in step…");
+  await waitFor(() => expect(dialog()).toHaveTextContent("Its files are sent to mercury.acme.example"));
+  answers["POST company/a1/step"] = page([folder({ running: true, progress: { done: 3, total: 10 } })]);
+  answers["company/a1/step"] = page([folder({ running: false, progress: null, since: "2026-12-24T09:30:00Z", last: "2026-12-24T09:30:00Z" })]);
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(dialog()).toHaveTextContent("Sending, 3 of 10"));
+  expect(within(dialog()).getByRole("button", { name: "Checking…" })).toBeDisabled();
+  await waitFor(() => expect(dialog()).toHaveTextContent("In step since December 24"), { timeout: 3000 });
+  expect(within(dialog()).getByRole("button", { name: "Check now" })).toBeEnabled();
 });
 
 it("shows deletions that wait, and deletes them only after a yes", async () => {

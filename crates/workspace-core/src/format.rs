@@ -31,6 +31,36 @@ pub enum FormatError {
 /// Front matter keys Mercury does not know. They are written back untouched.
 pub type Extra = BTreeMap<String, serde_yaml_ng::Value>;
 
+/// Projects unlocked custom YAML frontmatter entries (e.g. Obsidian properties) into display strings,
+/// omitting internal `mercury_*` keys.
+pub(crate) fn visible_properties(extra: &Extra) -> BTreeMap<String, String> {
+    extra
+        .iter()
+        .filter(|(k, _)| !k.starts_with("mercury_"))
+        .filter_map(|(k, v)| {
+            let text = match v {
+                serde_yaml_ng::Value::Null => return None,
+                serde_yaml_ng::Value::Bool(b) => b.to_string(),
+                serde_yaml_ng::Value::Number(n) => n.to_string(),
+                serde_yaml_ng::Value::String(s) => s.trim().to_string(),
+                serde_yaml_ng::Value::Sequence(items) => items
+                    .iter()
+                    .filter_map(|i| match i {
+                        serde_yaml_ng::Value::String(s) => Some(s.trim().to_string()),
+                        serde_yaml_ng::Value::Number(n) => Some(n.to_string()),
+                        serde_yaml_ng::Value::Bool(b) => Some(b.to_string()),
+                        _ => None,
+                    })
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                other => serde_yaml_ng::to_string(other).ok()?.trim().to_string(),
+            };
+            (!text.is_empty()).then(|| (k.clone(), text))
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceManifest {
     pub id: String,
@@ -103,6 +133,9 @@ pub struct NoteItem {
     /// Changes with the file. Send it back with an edit to detect a second window.
     #[serde(default)]
     pub version: String,
+    /// Unlocked custom frontmatter properties (for example Obsidian YAML properties). Always empty on locked notes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub properties: BTreeMap<String, String>,
     #[serde(skip)]
     pub extra: Extra,
 }

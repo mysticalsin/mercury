@@ -1276,7 +1276,18 @@ export function NotesStudio({
 
             {!isNew && active && !isLockedView ? <NoteAccess id={active.id} changed={active.folder} say={say} /> : null}
             <details className="note-props">
-              <summary>{[folder, department, tagsText].filter((part) => part.trim()).join(" · ") || "Folder and tags"}</summary>
+              <summary>
+                {[
+                  folder,
+                  department,
+                  tagsText,
+                  !isNew && !isLockedView && active?.properties && Object.keys(active.properties).length > 0
+                    ? `${Object.keys(active.properties).length} ${Object.keys(active.properties).length === 1 ? "property" : "properties"}`
+                    : "",
+                ]
+                  .filter((part) => part.trim())
+                  .join(" · ") || "Folder and tags"}
+              </summary>
               <div className="fields">
                 <label className="field">
                   <span className="field-label">Folder</span>
@@ -1318,6 +1329,18 @@ export function NotesStudio({
                   />
                 </label>
               </div>
+              {!isNew && !isLockedView && active?.properties && Object.keys(active.properties).length > 0 ? (
+                <div
+                  data-testid="note-frontmatter-properties"
+                  style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--border-subtle)" }}
+                >
+                  {Object.entries(active.properties).map(([propKey, propVal]) => (
+                    <span key={propKey} className="chip" style={{ fontSize: 11.5 }}>
+                      <strong>{propKey}:</strong>&nbsp;{propVal}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
             </details>
 
             {/* Attachments & Inline Image Previews */}

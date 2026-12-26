@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use agent_engine::{ASK_USER, SLEEP, RunEvent, Risk, ToolCall, ToolHost, ToolReply, ToolSpec, Transcript, Verdict, ask_user_tool};
+use agent_engine::{ASK_USER, Block, SLEEP, RunEvent, Risk, ToolCall, ToolHost, ToolReply, ToolSpec, Transcript, Verdict, ask_user_tool};
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -27,7 +27,7 @@ pub static MODULE: Module = Module {
     actions: &[Action { name: "job.undo", run: undo }],
     hooks: &[Hook {
         on: |job| job.has("run"),
-        choices: &["approve", "chat", "always"],
+        choices: &["approve", "chat", "always", "edit"],
         approved: Some(approved),
         plan: Some(resume),
         apply: Some(&Phase { name: "", run: |_, ctx, job| hold(ctx, job), done: released }),
@@ -132,6 +132,8 @@ pub fn ask_approval(ctx: &Ctx, job: &mut Entry, call: &ToolCall, system: &str, t
     let view = approval::app(&tool).then(|| approval::layout(&shown));
     // Mercury's own changes read like a card, not like a list of fields.
     let own = own_cards::card(&call.name, &shown).filter(|_| exact.is_none() && !approval::app(&tool));
+    let editable = own.is_some() && !secret;
+    let edit_values = editable.then(|| own_cards::editable_values(&call.name, &call.input)).flatten();
     let (ask, body, fields) = match own {
         Some(card) => (Some(card.ask), Some(card.text), card.fields),
         None => (None, None, Vec::new()),
@@ -141,15 +143,80 @@ pub fn ask_approval(ctx: &Ctx, job: &mut Entry, call: &ToolCall, system: &str, t
     });
     let label = tool.label;
     let title = ask.clone().unwrap_or_else(|| format!("Allow {}?", label.to_lowercase()));
-    job.set(
-        "proposal",
-        json!({"tool": call.name, "name": label, "text": text, "chat": chat, "always": always, "stop": remember,
-            "verb": effect.verb, "note": note, "secret": secret, "bulk": bulk, "view": view, "ask": ask,
-            "fields": fields}),
-    );
+    let mut proposal = json!({"tool": call.name, "name": label, "text": text, "chat": chat, "always": always, "stop": remember,
+        "verb": effect.verb, "note": note, "secret": secret, "bulk": bulk, "view": view, "ask": ask,
+        "fields": fields});
+    if let Some((edit_title, edit_body)) = edit_values {
+        proposal["editable"] = json!(true);
+        proposal["title"] = json!(edit_title);
+        proposal["body"] = json!(edit_body);
+    }
+    job.set("proposal", proposal);
     keep(job, system, transcript);
     waiting(ctx, job, "approval", &title)?;
     Ok(Next::Rest)
+}
+
+/// Saves a person's edits to an editable Mercury proposal (page, note, task or memory) before approval.
+pub(crate) fn edit(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
+    require(job.get("proposal")["secret"] != true, 409, approval::SECRET)?;
+    require(job.get("proposal")["editable"] == true, 422, "This proposal cannot be edited directly.")?;
+    let scope = validate_job(ctx, job)?;
+    let mut saved: Saved =
+        serde_json::from_value(job.get("run").clone()).map_err(|_| Error::new(422, jobs::UNSUPPORTED))?;
+    let call = saved.transcript.pending.first_mut().ok_or_else(|| Error::new(422, jobs::UNSUPPORTED))?;
+    valid(job.get("modelCall")["id"] == call.id.as_str(), "This request changed. Review the latest card.")?;
+    let (title_key, body_key) = own_cards::editable_keys(&call.name)
+        .ok_or_else(|| Error::new(422, "This proposal cannot be edited directly."))?;
+    let new_title = p.name.trim();
+    let new_body = p.text.as_str();
+    valid(!new_title.is_empty() && (call.name == "add_task" || !new_body.trim().is_empty()), "Review the title and contents.")?;
+    let fields = call.input.as_object_mut().ok_or_else(|| Error::new(422, jobs::UNSUPPORTED))?;
+    fields.insert(title_key.into(), Value::String(new_title.into()));
+    if call.name == "add_task" && new_body.trim().is_empty() {
+        fields.remove(body_key);
+    } else {
+        fields.insert(body_key.into(), Value::String(new_body.into()));
+    }
+    let updated_input = call.input.clone();
+    let call_id = call.id.clone();
+    let call_name = call.name.clone();
+    // Keep the matching assistant tool-use block aligned so later model turns see what was actually saved.
+    for msg in saved.transcript.messages.iter_mut().rev() {
+        let mut matched = false;
+        for block in &mut msg.blocks {
+            if let Block::ToolUse { id, input, .. } = block
+                && *id == call_id
+            {
+                *input = updated_input.clone();
+                matched = true;
+            }
+        }
+        if matched {
+            break;
+        }
+    }
+    let tool = offered(ctx, job, &scope.agent)?
+        .into_iter()
+        .find(|t| t.spec.name == call_name)
+        .ok_or_else(|| Error::new(422, "This tool is no longer available to the agent."))?;
+    let shown = approval::masked(&updated_input);
+    let secret = shown != updated_input;
+    require(!secret, 409, approval::SECRET)?;
+    let card = own_cards::card(&call_name, &shown).ok_or_else(|| Error::new(422, jobs::UNSUPPORTED))?;
+    authority::note(job, &tool, &updated_input);
+    if let Some(Value::Object(proposal)) = job.data.get_mut("proposal") {
+        proposal.insert("text".into(), card.text.into());
+        proposal.insert("ask".into(), card.ask.clone().into());
+        proposal.insert("fields".into(), json!(card.fields));
+        proposal.insert("title".into(), new_title.into());
+        proposal.insert("body".into(), new_body.into());
+    }
+    job.set("question", card.ask.as_str());
+    job.set("edited", true);
+    keep(job, &saved.system, saved.transcript);
+    step(job, "Proposal edited. Awaiting a new decision.", "");
+    Ok(())
 }
 
 fn look(ctx: &Ctx, job: &Entry, tool: &Tool, input: &Value) -> Result<Option<Exact>> {
@@ -253,8 +320,20 @@ fn undo(ctx: &Ctx, data: Value) -> Result<Value> {
     Ok(job.view())
 }
 
-pub fn ask_question(ctx: &Ctx, job: &mut Entry, question: &str, system: &str, transcript: Transcript) -> Result<Next> {
+pub fn ask_question(
+    ctx: &Ctx,
+    job: &mut Entry,
+    question: &str,
+    options: &[String],
+    system: &str,
+    transcript: Transcript,
+) -> Result<Next> {
     keep(job, system, transcript);
+    if options.is_empty() {
+        job.remove("options");
+    } else {
+        job.set("options", json!(options));
+    }
     waiting(ctx, job, "question", &clip(question, 2000))?;
     Ok(Next::Rest)
 }

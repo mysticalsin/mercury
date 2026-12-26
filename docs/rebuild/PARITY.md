@@ -305,6 +305,7 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | App108 | #marketplace | WordPress.com · Marketing & email · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
 | App109 | #marketplace | Wrike · Projects & code · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
 | App110 | #marketplace | Zendesk · Customer support · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App111 | #marketplace | Microsoft Teams · Messaging & social · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
 | PlanCheck | #settings/plans | OpenCode checking → free warning, Ollama, Copilot sign in, Zen, Go, model list, browser and disconnect | partly | Free models note, Ollama check and model list. Missing: Copilot sign in, Zen, Go, browser sign in and disconnect. |
 | PlanKey | #settings/plans | Add key → empty field, Get a key, Cancel and disabled Save for OpenAI. Anthropic, Gemini, OpenRouter, xAI, Groq, DeepSeek and Mistral rows | partly | Plans lists the providers; keys are entered under Mind, Models. Missing: per provider row with Get a key. |
 | PlanAccounts | #settings/plans | Signed-out ChatGPT plan, Default, ellipsis, Add account, Disconnect, Codex host and Remove | missing | The sheet says no account is connected. No accounts can be added. |

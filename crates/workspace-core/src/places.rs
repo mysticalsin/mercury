@@ -205,7 +205,13 @@ pub(crate) fn free(root: &Path, dir: &str, stem: &str, claimed: &HashSet<String>
 /// Where a new note goes. When its folder cannot hold it, it goes into `Notes`, where the line
 /// in the file keeps the folder.
 pub fn note_stem(title: &str) -> String {
-    safe_filename(&title.replace(LINK_BREAKERS, " "), "Untitled")
+    let trimmed = title.trim();
+    let without_md = if trimmed.len() > 3 && trimmed[trimmed.len() - 3..].eq_ignore_ascii_case(".md") {
+        trimmed[..trimmed.len() - 3].trim_end()
+    } else {
+        trimmed
+    };
+    safe_filename(&without_md.replace(LINK_BREAKERS, " "), "Untitled")
 }
 
 /// What ends or breaks a link, so that the name of a note's file has none of it.
@@ -313,5 +319,14 @@ mod tests {
         fs::write(dir.path().join("Notes/other.md"), "other").unwrap();
         assert!(rename_new(&dir.path().join("Notes/other.md"), &dir.path().join("Notes/Work/Plan.md")).is_err());
         assert_eq!(fs::read_to_string(dir.path().join("Notes/Work/Plan.md")).unwrap(), "kept");
+    }
+
+    #[test]
+    fn a_title_ending_in_md_never_gets_a_double_extension() {
+        assert_eq!(note_stem("Plan.md"), "Plan");
+        assert_eq!(note_stem("README.MD"), "README");
+        assert_eq!(note_stem("Q4 Notes.md  "), "Q4 Notes");
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(new_note(dir.path(), "Notes", "Plan.md"), "Notes/Plan.md");
     }
 }

@@ -14,12 +14,13 @@ function takeCode(){
 function form(link){
   const owner=link.for==='owner'
   const rooms=(link.workspaces||[]).join(', ')
+  const reset=!owner&&!rooms
   const main=show(`<h1>${owner?'Set up this server':rooms?'Join '+h(rooms):'Choose your password'}</h1>
     <p>${owner?'You are the first here, so you become the owner of this server.':'This link is for '+h(link.address)+'.'}</p>
     <form>${failure}
       ${owner?field('Email address','address','type="email" required maxlength="200" autocomplete="username" autofocus'):
         field('Email address','address','type="email" readonly autocomplete="username"',link.address)}
-      ${field('Your name','name','required maxlength="80" autocomplete="name"',link.name||'')}
+      ${reset?'':field('Your name','name','required maxlength="80" autocomplete="name"',link.name||'')}
       ${field('New password','password','type="password" required minlength="12" maxlength="200" autocomplete="new-password" aria-describedby="rule"'+(owner?'':' autofocus'))}
       <small id="rule">At least 12 characters.</small>
       <label class="check"><input type="checkbox" data-reveal> Show password</label>
@@ -30,7 +31,8 @@ function form(link){
   const box=main.querySelector('form')
   box.querySelector('[data-reveal]').onchange=event=>{box.elements.password.type=event.target.checked?'text':'password'}
   send(box,async({address,name,password})=>{
-    await door('door/join',{code,...(owner?{address}:{}),name,password,device:deviceName()})
+    const finalName=reset?(link.name||''):name
+    await door('door/join',{code,...(owner?{address}:{}),name:finalName,password,device:deviceName()})
     code=''
     enter()
   })

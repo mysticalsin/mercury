@@ -258,6 +258,7 @@ impl WorkspaceVault {
         note.title = TITLE.into();
         note.aliases.clear();
         note.tags.clear();
+        note.properties.clear();
         note.extra.clear();
         note.extra.insert(LOCK_ID.into(), serde_yaml_ng::Value::String(id.clone()));
         note.source_ref = plain.source_ref.as_deref().map(connectors::hidden_ref);
@@ -364,6 +365,7 @@ impl WorkspaceVault {
             open.tags = hidden.tags.clone();
             open.tags.extend(extract_inline_tags(&open.body).into_iter().filter(|t| !hidden.tags.iter().any(|h| h.eq_ignore_ascii_case(t))));
             open.extra = hidden.extra.clone();
+            open.properties = crate::format::visible_properties(&open.extra);
             open.source_ref = hidden.source_ref.clone();
             for file in &mut open.attachments {
                 if let Some((_, was)) = hidden.files.iter().find(|(own, _)| *own == file.id) {

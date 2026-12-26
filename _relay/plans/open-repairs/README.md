@@ -6,11 +6,7 @@ This page holds only what is still open. Take a point from the top, work as `BRI
 
 ## 1. Faults a tester saw and nobody repaired
 
-- **An agent's card for a page, a note, a task or a memory cannot be corrected before the yes** (annoying). Only mail and the drafts of the local tools have Edit. `apps/desktop/src/shell/decisions.js:57`: offer Edit on these cards too and save the changed input before the approved call runs. Test: edit a `save_page` card, approve, the file holds the edited text exactly once.
-- **An agent's question cannot offer choices to click** (annoying). `crates/agent-engine/src/run.rs:35-46`: an optional list of options for `ask_user`, shown as buttons on the card beside the free answer. Test: two options give two buttons, and the pressed one is the answer.
-- **The first round of a folder in step shows only a grey button** (annoying; about 50 seconds for 210 notes). `apps/desktop/src/shell/in-step.js:71-73` waits for the whole round: return at once, say "Sending, N of M" and look again.
-- **Outlook, Salesforce, LinkedIn chosen in the first setup change no suggestion** (annoying), and Teams is not listed. `crates/crew-core/src/catalog.rs:113-324`: templates name single apps; name kinds instead (mail, calendar, customers).
-- Smaller: an import of a folder has no "Select all"; a file whose title ends in `.md` gets the ending twice; the page for a new password also asks for the name; the properties of an Obsidian note are shown nowhere.
+*None remaining (0 open as of 26 Dec 2026 on `tony/join-next`). All four primary items (editable page/note/task/memory approval cards, clickable `ask_user` choice buttons, non-blocking `"Sending, N of M"` first sync progress, and Outlook/Salesforce/LinkedIn/Microsoft Teams setup category matching) plus all four smaller polish items (folder import `Select all`, `.md.md` prevention, password-reset form without redundant Name field, and unlocked Obsidian YAML frontmatter properties) are fixed with automated tests. See `docs/verification/README.md` for the consolidated Codex Mac verification & sign-off pack.*
 
 ## 2. Left by the builders
 

@@ -268,6 +268,8 @@ on('folder-snapshot',()=>{
     <p class="dialog-hint">Import selected files into your private Brain. This browser reads a snapshot when you choose a folder. It does not watch for later changes.</p>
     <label class="field">Choose a folder<input type="file" multiple webkitdirectory></label>
     <p class="dialog-hint">Review every file before importing. Hidden folders, common credential filenames and unsupported types are skipped.</p>
+    <div class="flex wrap folder-actions" hidden><button type="button" class="quiet" name="all">Select all</button>
+      <button type="button" class="quiet" name="none">Select none</button></div>
     <div class="folder-list"></div><small class="folder-progress" role="status"></small>
     ${footer('Import selected','Cancel','disabled')}
     ${existing?'<h3>Previously imported</h3>'+existing:''}`,{width:624,submit:async()=>{
@@ -296,10 +298,16 @@ on('folder-snapshot',()=>{
       if(form.isConnected) navigate('brain/review')
     }})
   const input=$('input[type=file]',form)
+  const syncSubmit=()=>{$('[type=submit]',form).disabled=!$('.folder-list input:checked',form)}
+  const setAll=checked=>{for(const box of $$('.folder-list input:not(:disabled)',form))box.checked=checked;syncSubmit()}
+  $('[name=all]',form).onclick=()=>setAll(true)
+  $('[name=none]',form).onclick=()=>setAll(false)
   input.onchange=()=>{
     files=[...input.files].filter(file=>file.size&&eligible(file))
+    $('.folder-actions',form).hidden=!files.length
     $('.folder-list',form).innerHTML=files.map((f,i)=>`<label class="check"><input type="checkbox" value="${i}">${h(f.webkitRelativePath||f.name)}</label>`).join('')
     $('.folder-progress',form).textContent=`${files.length} available · ${input.files.length-files.length} skipped`
+    syncSubmit()
   }
-  form.onchange=()=>{$('[type=submit]',form).disabled=!$('.folder-list input:checked',form)}
+  form.onchange=syncSubmit
 })

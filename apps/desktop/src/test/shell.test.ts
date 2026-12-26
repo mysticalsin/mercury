@@ -430,6 +430,83 @@ it("asks to allow a model's own tool call once, with no way to edit it", async (
   await refresh();
 });
 
+it("lets the person edit an editable model proposal and click an ask_user choice button", async () => {
+  location.hash = "#agents";
+  // @ts-ignore The shell is plain JavaScript.
+  const { refresh } = await import("../shell/state.js");
+  const real = fetch;
+  const posted: { path: string; body: Record<string, unknown> }[] = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (init?.method === "POST" && url.includes("/action/job.respond")) {
+      posted.push({ path: url, body: JSON.parse(String(init.body)) });
+    }
+    return real(url, init);
+  });
+  const editable = {
+    id: "editcall1",
+    wait: "approval",
+    modelCall: { id: "toolu_edit", name: "save_page" },
+    proposal: {
+      tool: "save_page",
+      name: "Save a page",
+      text: "Original body",
+      editable: true,
+      title: "Draft",
+      body: "Original body",
+      verb: "Save page",
+    },
+    question: "Save Draft?",
+  };
+  try {
+    change(() => entries.push(job("waiting", editable)));
+    await refresh();
+    const card = await screen.findByRole("region", { name: "Approval required" });
+    fireEvent.click(within(card).getByRole("button", { name: "Edit" }));
+    const titleInput = await screen.findByLabelText<HTMLInputElement>("Title");
+    const bodyInput = screen.getByLabelText<HTMLTextAreaElement>("Contents");
+    expect(titleInput.value).toBe("Draft");
+    expect(bodyInput.value).toBe("Original body");
+    fireEvent.input(titleInput, { target: { value: "Final Plan" } });
+    fireEvent.input(bodyInput, { target: { value: "Corrected body" } });
+    fireEvent.submit(titleInput.closest("form")!);
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0].body).toMatchObject({
+      id: "editcall1",
+      choice: "edit",
+      name: "Final Plan",
+      text: "Corrected body",
+    });
+
+    const asked = {
+      id: "askopt1",
+      wait: "question",
+      question: "Which day works best?",
+      options: ["Monday", "Tuesday"],
+    };
+    change(() => entries.splice(entries.findIndex((entry) => entry.id === "editcall1"), 1, job("waiting", asked)));
+    await refresh();
+    const qCard = await screen.findByRole("region", { name: "Question" });
+    expect(within(qCard).getByRole("button", { name: "Monday" })).toBeInTheDocument();
+    expect(within(qCard).getByRole("button", { name: "Answer" })).toBeInTheDocument();
+    fireEvent.click(within(qCard).getByRole("button", { name: "Tuesday" }));
+    await waitFor(() => expect(posted).toHaveLength(2));
+    expect(posted[1].body).toMatchObject({
+      id: "askopt1",
+      choice: "answer",
+      text: "Tuesday",
+    });
+  } finally {
+    vi.stubGlobal("fetch", real);
+    change(() => {
+      for (const id of ["editcall1", "askopt1"]) {
+        const idx = entries.findIndex((entry) => entry.id === id);
+        if (idx >= 0) entries.splice(idx, 1);
+      }
+    });
+    await refresh();
+  }
+});
+
 it("offers to allow a script for a chat or every time, to undo, and to stop a command", async () => {
   const { refresh } = await import("../shell/state.js");
   const call = {

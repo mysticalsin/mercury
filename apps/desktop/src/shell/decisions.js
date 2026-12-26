@@ -53,14 +53,16 @@ export function requestCard(j,full=false,queue=false) {
   const until=j.askUntil?`<small>Expires ${date(j.askUntil)} · ${clock(j.askUntil)}</small>`:''
   const decline=button(queue?'Dismiss':'No','deny',key,'quiet','aria-keyshortcuts="Escape"')
   const other=change?.redirect?button('Change something','request-redirect',key,'btn'):''
+  const choices=!text&&j.wait==='question'&&Array.isArray(j.options)?j.options.filter(o=>typeof o==='string'&&o.trim()):[]
   const buttons=given?decline:change?.stale||c?.secret?decline+other:decline+other+
-    (c&&!j.toolCall&&!j.modelCall&&!change?.locked?button('Edit','edit-request',key,'btn'):'')+
+    (c&&!j.toolCall&&(!j.modelCall||c.editable)&&!change?.locked?button('Edit','edit-request',key,'btn'):'')+
     (text?button('Show all','show-request',key,'primary','hidden')+
           (c?.chat?button('Allow in this chat','approve-chat',key,'btn','data-also disabled'):'')+
           (c?.always?button('Always for this script','approve-always',key,'btn','data-also disabled'):'')+
           (c?.stop?button('Don’t ask again for this','approve-always',key,'btn','data-also disabled'):'')+
           button(h(submit),'approve',key,'primary','disabled aria-keyshortcuts="Meta+Enter Control+Enter"')
-      :button('Answer','answer',key,'primary'))
+      :choices.map(opt=>button(h(opt),'answer-choice',key,'btn',`data-choice="${h(opt)}"`)).join('')+
+        button('Answer','answer',key,choices.length?'quiet':'primary'))
   return `<section class="request${full?' full-request':''}" tabindex="-1" aria-label="${label}" data-decision="${key}">
     <div class="line"><div class="flex">${icon(c||room?'Shield':'MessageCircle',18)}<strong>${h(j.question)}</strong></div>${more}</div>
     ${extra}${prompt}${change?.extra||''}
@@ -180,8 +182,11 @@ on('edit-request',key=>{
   if(!j)return
   if(review(j))return editReplacement(j,key)
   if(j.wait==='draft')return fire('mail-edit',key)
-  dialog('Edit proposal',field('name','Title',j.proposal.name,'required maxlength="180"')+
-    area('text','Contents',j.proposal.text,'rows="8" required maxlength="50000"')+footer('Save edits'),
+  const title=j.modelCall&&j.proposal?.editable?j.proposal.title??'':j.proposal.name
+  const body=j.modelCall&&j.proposal?.editable?j.proposal.body??'':j.proposal.text
+  const needBody=j.proposal?.tool==='add_task'?'':' required'
+  dialog('Edit proposal',field('name','Title',title,'required maxlength="180"')+
+    area('text','Contents',body,`rows="8"${needBody} maxlength="50000"`)+footer('Save edits'),
     {submit:values=>action('job.respond',{...rev(j),choice:'edit',...values})})
 })
 on('answer',key=>{
@@ -189,6 +194,22 @@ on('answer',key=>{
   if(!j)return
   dialog('Answer '+j.agentName,area('text',j.question,'','autofocus required rows="5" maxlength="50000"')+
     footer('Continue'),{submit:values=>action('job.respond',{...rev(j),choice:'answer',...values})})
+})
+on('answer-choice',async(key,el)=>{
+  const j=current(key),card=el.closest('.request')
+  const text=(el.dataset.choice||'').trim()
+  if(!j||!card||!text||card.dataset.sending)return
+  const container=card.closest('dialog')
+  card.dataset.sending='true'
+  el.disabled=true
+  try{
+    await action('job.respond',{...rev(j),choice:'answer',text})
+    if(container && card.isConnected)dismiss()
+    document.dispatchEvent(new CustomEvent('sent'))
+  }finally{
+    delete card.dataset.sending
+    el.disabled=false
+  }
 })
 
 on('request-menu',(key,el)=>{

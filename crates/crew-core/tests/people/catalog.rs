@@ -54,3 +54,36 @@ fn every_built_in_skill_says_when_how_and_what_never() {
         }
     }
 }
+
+#[test]
+fn outlook_salesforce_linkedin_and_teams_match_specialist_kinds() {
+    assert!(is_app("Microsoft Teams"));
+    let apps = CATALOG["apps"].as_array().unwrap();
+    let kinds_of = |name: &str| -> Vec<String> {
+        apps.iter()
+            .find(|a| a["name"] == name)
+            .unwrap_or_else(|| panic!("missing app {name}"))["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect()
+    };
+    for (app, expected_agent) in [
+        ("Outlook", "Inbox triage"),
+        ("Outlook", "Meeting prep"),
+        ("Salesforce", "Pricing desk"),
+        ("Salesforce", "Customer success"),
+        ("LinkedIn", "Social"),
+        ("Microsoft Teams", "Ops runner"),
+    ] {
+        let app_kinds = kinds_of(app);
+        let spec = specialist_named(expected_agent).unwrap();
+        assert!(
+            app_kinds.iter().any(|k| spec.kinds.contains(k)),
+            "{app} ({app_kinds:?}) should match {expected_agent} ({:?})",
+            spec.kinds
+        );
+    }
+}
+

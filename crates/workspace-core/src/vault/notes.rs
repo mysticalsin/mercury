@@ -160,6 +160,7 @@ impl WorkspaceVault {
                 outgoing_links: Vec::new(),
                 findings: Default::default(),
                 version: String::new(),
+                properties: Default::default(),
                 extra: Extra::new(),
             },
         };

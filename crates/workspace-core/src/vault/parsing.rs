@@ -43,6 +43,11 @@ pub(crate) fn parse_note(rel: &str, stem: &str, raw: &str, times: impl Fn() -> (
     }
     let place = rel.rsplit_once('/').map_or("Notes", |p| p.0);
     let memory = place == "Memory" || place.starts_with("Memory/");
+    let properties = if locked {
+        std::collections::BTreeMap::new()
+    } else {
+        crate::format::visible_properties(&extra)
+    };
     NoteItem {
         id: fm_str(&fm, "id").unwrap_or_else(|| Some(crate::slugify(stem)).filter(|s| !s.is_empty()).unwrap_or_else(|| version_of(rel.as_bytes()))),
         path: rel.into(),
@@ -71,6 +76,7 @@ pub(crate) fn parse_note(rel: &str, stem: &str, raw: &str, times: impl Fn() -> (
         raw_markdown: if locked { String::new() } else { raw.into() },
         body: if locked { LOCKED_BODY.into() } else { body },
         version: version_of(raw.as_bytes()),
+        properties,
         extra,
     }
 }

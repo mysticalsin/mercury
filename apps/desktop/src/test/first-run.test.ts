@@ -13,15 +13,18 @@ class Stream extends EventTarget {
 const { workspace } = structuredClone(fixture) as any;
 const entries = workspace.entries as Record<string, any>[];
 const session = structuredClone(fixture.session) as any;
-const specialist = (name: string, group: string, apps: string[] = []) =>
-  ({ name, group, face: "star", title: "Specialist", purpose: name + " work.", apps });
+const specialist = (name: string, group: string, apps: string[] = [], kinds: string[] = []) =>
+  ({ name, group, face: "star", title: "Specialist", purpose: name + " work.", apps, kinds });
 const catalog = {
   discoveryRules: [],
   agents: [specialist("Research partner", "Operations"), specialist("Recruiter", "People and support"),
-    specialist("Collections", "Money", ["Gmail"])],
+    specialist("Collections", "Money", ["Gmail"], ["mail"])],
   teams: [],
   skills: [],
-  apps: [{ name: "Gmail", category: "Email" }, { name: "Slack", category: "Messaging & social" }],
+  apps: [
+    { name: "Gmail", category: "Email", kinds: ["mail"] },
+    { name: "Slack", category: "Messaging & social", kinds: ["chat"] },
+  ] as { name: string; category: string; kinds?: string[] }[],
   areas: {},
   kinds: [],
   faces: ["star"],
@@ -571,12 +574,54 @@ it("does not interrupt Enterprise governance onboarding with the personal first-
   escape();
   await waitFor(() => expect(dialog().open).toBe(false));
   const { navigate, applyRoute, s, draw } = await import("../shell/state.js" as string);
-  navigate("mind/enterprise");
-  s.ws.personal.setup = false;
-  draw();
-  expect(dialog().open).toBe(false);
-  applyRoute();
-  draw();
-  expect(dialog().open).toBe(false);
+  try {
+    navigate("mind/enterprise");
+    s.ws.personal.setup = false;
+    draw();
+    expect(dialog().open).toBe(false);
+    applyRoute();
+    draw();
+    expect(dialog().open).toBe(false);
+  } finally {
+    s.ws.personal.setup = true;
+    navigate("agents");
+    applyRoute();
+  }
 });
+
+it("suggests matching agents when Outlook, Salesforce, LinkedIn or Microsoft Teams are picked in setup", async () => {
+  const { s } = await import("../shell/state.js" as string);
+  s.catalog.apps.push(
+    { name: "Outlook", category: "Email & calendar", kinds: ["mail", "calendar"] },
+    { name: "Salesforce", category: "CRM, sales & calls", kinds: ["customers"] },
+    { name: "LinkedIn", category: "Messaging & social", kinds: ["social"] },
+    { name: "Microsoft Teams", category: "Messaging & social", kinds: ["chat"] },
+  );
+  s.catalog.agents.push(
+    specialist("Inbox triage", "People and support", ["Gmail"], ["mail"]),
+    specialist("Pricing desk", "Sales and growth", ["HubSpot"], ["customers"]),
+    specialist("Social", "Making things", ["Slack"], ["chat", "social"]),
+  );
+  try {
+    await firstVisit();
+    await skipTo("Apps");
+    tick("Outlook");
+    tick("Salesforce");
+    tick("LinkedIn");
+    tick("Microsoft Teams");
+    next();
+    await step("Your first agents");
+    const text = dialog().textContent || "";
+    expect(text).toContain("Agents that work with your apps appear first.");
+    expect(text).toContain("Uses Outlook");
+    expect(text).toContain("Uses Salesforce");
+    expect(text).toContain("Uses LinkedIn, Microsoft Teams");
+    escape();
+    await waitFor(() => expect(dialog().open).toBe(false));
+  } finally {
+    s.catalog.apps.splice(-4, 4);
+    s.catalog.agents.splice(-3, 3);
+  }
+});
+
 

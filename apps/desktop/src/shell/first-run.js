@@ -226,10 +226,15 @@ function apps(){
     </div><small role="status" data-count></small>`
 }
 function recommendations(){
-  // Use declared catalog associations. Do not infer anything from device data.
+  // Use declared catalog associations (direct app names and shared app kinds). Do not infer anything from device data.
   const available=s.catalog.agents.filter(a=>!agents().some(b=>b.template===a.name||b.name.toLowerCase()===a.name.toLowerCase()))
-  const choices=available.map(spec=>({spec,uses:spec.apps.filter(app=>visit.apps.has(app)),fits:visit.work.has(spec.group)}))
-    .sort((a,b)=>b.fits-a.fits||b.uses.length-a.uses.length)
+  const appKinds=new Map(s.catalog.apps.map(a=>[a.name,Array.isArray(a.kinds)?a.kinds:[]]))
+  const chosen=[...visit.apps]
+  const choices=available.map(spec=>{
+    const kinds=new Set(Array.isArray(spec.kinds)?spec.kinds:[])
+    const uses=chosen.filter(app=>spec.apps.includes(app)||(appKinds.get(app)||[]).some(k=>kinds.has(k)))
+    return {spec,uses,fits:visit.work.has(spec.group)}
+  }).sort((a,b)=>b.fits-a.fits||b.uses.length-a.uses.length)
   return `<p>${choices.some(x=>x.fits)?'Agents for your kinds of work appear first.':choices.some(x=>x.uses.length)?'Agents that work with your apps appear first.':'These are starting points from Marketplace.'}
     Choose up to five private agents to join you. They can use ${offered('folders')?'your local files and Brain':'your Brain'}. They cannot use your apps until you allow it.</p>
     ${kindsOfWork()}

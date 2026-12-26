@@ -23,6 +23,28 @@ pub fn unknown(tool: &str, schema: &Value, input: &Value) -> Option<String> {
     })
 }
 
+/// Title and body input keys for Mercury's own page, note, task and memory cards that the person
+/// may correct before approving.
+pub fn editable_keys(tool: &str) -> Option<(&'static str, &'static str)> {
+    match tool {
+        "save_page" | "save_draft" => Some(("name", "text")),
+        "remember" => Some(("title", "text")),
+        "add_note" => Some(("title", "text")),
+        "add_task" => Some(("title", "details")),
+        _ => None,
+    }
+}
+
+/// Raw title and body strings for pre-filling the edit dialog on an editable card.
+pub fn editable_values(tool: &str, input: &Value) -> Option<(String, String)> {
+    let (title_key, body_key) = editable_keys(tool)?;
+    let fields = input.as_object()?;
+    let plain = |value: &Value| value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+    let title = fields.get(title_key).map(plain).unwrap_or_default();
+    let body = fields.get(body_key).map(plain).unwrap_or_default();
+    Some((title, body))
+}
+
 /// `input` is what will be shown, with secrets already hidden. `None` for a tool that is not one of these.
 pub fn card(tool: &str, input: &Value) -> Option<Card> {
     let (title, body, before, after): (&str, &str, &str, &str) = match tool {

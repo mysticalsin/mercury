@@ -44,6 +44,8 @@ export interface NoteItem {
   raw_markdown: string;
   word_count: number;
   outgoing_links: string[];
+  /** Custom frontmatter properties (for example Obsidian YAML properties) on unlocked notes. */
+  properties?: Record<string, string>;
   /** Goes up with every change. A save that names an older one is refused with 409. */
   version?: number;
 }

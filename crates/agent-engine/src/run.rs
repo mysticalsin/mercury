@@ -36,10 +36,17 @@ impl Default for Limits {
 pub fn ask_user_tool() -> ToolSpec {
     ToolSpec {
         name: ASK_USER.into(),
-        description: "Ask the person one question and wait for the answer. Use it only when you cannot go on without it.".into(),
+        description: "Ask the person one question and wait for the answer. Use it only when you cannot go on without it. Pass options when a few short choices fit.".into(),
         input_schema: json!({
             "type": "object",
-            "properties": { "question": { "type": "string" } },
+            "properties": {
+                "question": { "type": "string" },
+                "options": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Optional short choices the person can click instead of typing an answer."
+                }
+            },
             "required": ["question"],
         }),
         risk: Risk::Read,

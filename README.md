@@ -16,6 +16,7 @@ Mercury.
 | manage it on many Macs | [Managing Mercury](docs/admin.md) |
 | judge its security | [Security](docs/security.md) and [every address it can contact](docs/outbound.md) |
 | check the licenses of its parts | [Open source parts](THIRD_PARTY_NOTICES.md) |
+| verify everything remaining on Mac (Codex & release sign-off) | [Verification & Codex Sign-Off Pack](docs/verification/README.md) |
 
 ## Build it on a Mac
 

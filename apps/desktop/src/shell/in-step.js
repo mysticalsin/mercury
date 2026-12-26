@@ -4,14 +4,37 @@ import {api} from './api.js'
 import {block,setting} from './settings-ui.js'
 import {$,button,clock,confirmAction,date,dialog,h,on,toast} from './ui.js'
 
-let company='',page=null
+let company='',page=null,pollTimer=0
 
 const address=(more='')=>'company/'+encodeURIComponent(company)+'/step'+more
 const when=stamp=>date(Date.parse(stamp))+' at '+clock(Date.parse(stamp))
 const names=list=>list.slice(0,10).map(h).join(', ')+(list.length>10?` and ${list.length-10} more`:'')
 const every=list=>names(list)+(list.length>10?`<details><summary>Show all ${list.length}</summary>${list.map(h).join(', ')}</details>`:'')
 
+function stopPolling() {
+  if(pollTimer){clearTimeout(pollTimer);pollTimer=0}
+}
+
+function schedulePoll() {
+  stopPolling()
+  if(!page?.folders?.some(f=>f.running||f.progress))return
+  const activeCompany=company
+  pollTimer=setTimeout(async()=>{
+    pollTimer=0
+    if(company!==activeCompany||!$('#dialog[open]'))return
+    try{
+      page=await api(address())
+      if(company===activeCompany&&$('#dialog[open]'))draw()
+    }catch{}
+  },600)
+}
+
 function status(folder) {
+  if(folder.progress){
+    const {done=0,total=0}=folder.progress
+    return total>0?`Sending, ${done} of ${total}`:'Sending…'
+  }
+  if(folder.running)return 'Sending…'
   if(folder.problem)return folder.problem
   const {here,there,locked=[]}=folder.waiting
   if(here.length||there.length||locked.length)return 'Waiting for your answer'
@@ -46,6 +69,7 @@ function draw() {
   const folders=page.folders.map(chosen).join('')
   const kept=page.keep.map(path=>setting(path,'Stays on this Mac. What is on the server already stays there as it is.',
     button('Remove','step-unkeep',path,'quiet',`aria-label="Send ${h(path)} again"`))).join('')
+  const busy=page.folders.some(f=>f.running||f.progress)
   dialog('Notes in step with '+page.name,`<p class="dialog-hint">A folder you choose here is kept the same on this Mac, on ${h(page.name)} and on your other Macs that choose it. Nothing is sent for a folder until you choose it. Locked notes travel locked. When a note is locked on another computer, this Mac asks before it removes the open copy here.</p>
     ${folders?block('Kept in step',folders):''}
     ${page.there_problem?`<p class="dialog-hint">The folders on ${h(page.name)} are not listed: ${h(page.there_problem)}</p>`:''}
@@ -54,17 +78,21 @@ function draw() {
     ${page.folders.length?`${kept?block('Kept on this Mac',kept):''}
     <div class="flex"><label class="field fill">Note or folder to keep on this Mac<input name="keep" list="step-keepable" autocomplete="off" spellcheck="false"></label>
       <datalist id="step-keepable">${options(page.keepable)}</datalist>${button('Keep on this Mac','step-keep','','btn')}</div>`:''}
-    <div class="form-end">${button('Close','dismiss','','quiet')}${page.folders.length?button('Check now','step-now','','primary'):''}</div>`,
+    <div class="form-end">${button('Close','dismiss','','quiet')}${page.folders.length?button(busy?'Checking…':'Check now','step-now','','primary',busy?'disabled':''):''}</div>`,
     {form:false,width:600})
+  $('#dialog')?.addEventListener('close',stopPolling,{once:true})
+  schedulePoll()
 }
 
 /** Sends one change and shows the page as it is then. */
 async function send(more,body) {
+  stopPolling()
   page=await api(address(more),body)
   draw()
 }
 
 on('in-step',async id=>{
+  stopPolling()
   company=id
   page=await api(address())
   draw()
@@ -74,7 +102,7 @@ on('step-choose',()=>{
   if(!folder)return toast('Choose a folder first.',true)
   confirmAction('Keep “'+folder+'” in step?',
     'Its files are sent to '+page.name+' and kept the same from now on: a change or a deletion on one side happens on the other. Deleted files go to the trash. You can stop at any time.',
-    'Keep in step',()=>send('',{folder,on:true}))
+    'Keep in step',()=>send('',{folder,on:true,background:true}))
 })
 on('step-stop',folder=>confirmAction('Stop keeping “'+folder+'” in step?',
   'Nothing is deleted. This Mac and '+page.name+' keep the files they have now.','Stop',()=>send('',{folder,on:false})))
@@ -102,4 +130,4 @@ on('step-keep',()=>{
   return send('/keep',{path,on:true})
 })
 on('step-unkeep',path=>send('/keep',{path,on:false}))
-on('step-now',()=>send('/now',{}))
+on('step-now',()=>send('/now',{background:true}))

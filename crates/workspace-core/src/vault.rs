@@ -2257,4 +2257,26 @@ pub(crate) mod tests {
         }
         assert!(vault.task(&made.id).unwrap().title.contains("Salary letter"), "the file keeps its words");
     }
+
+    #[test]
+    fn obsidian_frontmatter_properties_show_unlocked_and_hide_when_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
+        fs::write(
+            dir.path().join("Notes/Client Brief.md"),
+            "---\ntitle: Client Brief\nclient: Maison Horizon\nstatus: review\nreviewers:\n  - Alice\n  - Bob\n---\n\nBody text.\n",
+        )
+        .unwrap();
+        let loaded = vault.load_notes();
+        let brief = loaded.iter().find(|n| n.title == "Client Brief").expect("brief note");
+        assert_eq!(brief.properties.get("client").map(String::as_str), Some("Maison Horizon"));
+        assert_eq!(brief.properties.get("status").map(String::as_str), Some("review"));
+        assert_eq!(brief.properties.get("reviewers").map(String::as_str), Some("Alice, Bob"));
+        let locked = vault.lock_note(&brief.id, "strong-passphrase-2026").unwrap();
+        assert!(locked.properties.is_empty(), "locked note must never expose frontmatter properties");
+        let reloaded = vault.note(&locked.id).unwrap();
+        assert!(reloaded.properties.is_empty(), "reloaded locked note must keep properties empty");
+        let unlocked = vault.unlock_note(&locked.id, "strong-passphrase-2026", false).unwrap();
+        assert_eq!(unlocked.properties.get("client").map(String::as_str), Some("Maison Horizon"));
+    }
 }

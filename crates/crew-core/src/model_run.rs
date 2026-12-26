@@ -583,9 +583,23 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
             job.set("usage", usage).set("usageAt", now());
             return agent_run::sleep(ctx, job, &call.input, &system, transcript);
         }
-        Outcome::NeedsAnswer { question, .. } => {
+        Outcome::NeedsAnswer { call, question } => {
             job.set("usage", usage).set("usageAt", now());
-            return agent_run::ask_question(ctx, job, &question, &system, transcript);
+            let mut options = Vec::new();
+            if let Some(items) = call.input["options"].as_array() {
+                for item in items {
+                    if let Some(text) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        let clipped = clip(text, 120);
+                        if !options.contains(&clipped) {
+                            options.push(clipped);
+                        }
+                        if options.len() >= 8 {
+                            break;
+                        }
+                    }
+                }
+            }
+            return agent_run::ask_question(ctx, job, &question, &options, &system, transcript);
         }
         Outcome::Failed(EngineError::Provider { .. }) if matches!(last, Some(Last { stop: Stop::Refused, .. })) => {
             return Err(Error::new(422, "The model declined to answer this request."));

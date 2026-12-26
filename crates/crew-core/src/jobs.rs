@@ -601,6 +601,7 @@ fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
     if job.text("wait") == "question" {
         valid(p.choice == "answer" && !p.text.is_empty(), "Answer the question before continuing.")?;
         let asked = job.text("question").to_string();
+        job.remove("options");
         job.set("answer", p.text).set("answerAt", now()).set("asked", asked).set("phase", "plan");
         step(&mut job, "Answer received", "");
     } else {
@@ -664,6 +665,10 @@ pub(crate) fn decide(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
         validate_job(ctx, job)?;
     }
     if p.choice == "edit" {
+        if job.has("modelCall") {
+            crate::agent_run::edit(ctx, job, p)?;
+            return ctx.save(job);
+        }
         valid(!p.text.is_empty() && !p.name.is_empty(), "Review the title and contents.")?;
         let page = job.has("pageTarget");
         let tool = proposed(job).to_string();

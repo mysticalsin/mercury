@@ -533,6 +533,18 @@ pub fn run(
     asked: &Asked,
     before: &mut dyn FnMut(&Plan) -> Result<(), Cut>,
 ) -> Result<Report, Cut> {
+    run_with_progress(here, there, memory, asked, before, &mut |_, _| {})
+}
+
+/// Same as [`run`], calling `on_progress(done, total)` before the first change and after each one.
+pub fn run_with_progress(
+    here: &mut dyn Side,
+    there: &mut dyn Side,
+    memory: &mut dyn Memory,
+    asked: &Asked,
+    before: &mut dyn FnMut(&Plan) -> Result<(), Cut>,
+    on_progress: &mut dyn FnMut(usize, usize),
+) -> Result<Report, Cut> {
     let base = memory.base()?;
     let (mut mine, mut theirs) = (here.list(asked.folder)?, within(there.list(asked.folder)?, asked.folder));
     here.leave_others_files(&mut theirs, asked.folder);
@@ -576,8 +588,11 @@ pub fn run(
     let listed = Listed { theirs: &theirs, doomed, unasked: &plan.unasked, locking: locking(&plan).0 };
     // Keys of files that are on both sides by now.
     let mut arrived = BTreeSet::new();
-    for change in &plan.changes {
+    let total = plan.changes.len();
+    on_progress(0, total);
+    for (done, change) in plan.changes.iter().enumerate() {
         apply(here, there, memory, asked, &listed, &closing, change, &mut arrived, &mut report)?;
+        on_progress(done + 1, total);
     }
     Ok(report)
 }

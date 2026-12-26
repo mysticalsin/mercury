@@ -3,7 +3,7 @@
 //! the connection's own address and key, and what this Mac remembers, kept with the vault's state
 //! and never in the vault.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use workspace_core::WorkspaceVault;
 use workspace_core::sync::folder::{Folder, MOST_BYTES, folders};
-use workspace_core::sync::{Asked, Base, Cut, Deletions, Done, Had, Listing, Memory, Report, Side, Step, key, run};
+use workspace_core::sync::{Asked, Base, Cut, Deletions, Done, Had, Listing, Memory, Report, Side, Step, key, run_with_progress};
 
 use super::{Companies, Result, Stored, look, may_contact, name, permitted, record, refuse, request, said, send};
 use crate::AppState;
@@ -283,6 +283,48 @@ fn stamp() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
+#[derive(Clone, Copy, Default)]
+struct RoundProgress {
+    done: usize,
+    total: usize,
+}
+
+static PROGRESS: LazyLock<Mutex<HashMap<(String, String), RoundProgress>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn set_progress(company_id: &str, folder: &str, done: usize, total: usize) {
+    let mut map = PROGRESS.lock().unwrap_or_else(PoisonError::into_inner);
+    map.insert((company_id.to_string(), folder.to_string()), RoundProgress { done, total });
+}
+
+fn clear_progress(company_id: &str, folder: &str) {
+    let mut map = PROGRESS.lock().unwrap_or_else(PoisonError::into_inner);
+    map.remove(&(company_id.to_string(), folder.to_string()));
+}
+
+fn get_progress(company_id: &str, folder: &str) -> Option<RoundProgress> {
+    let map = PROGRESS.lock().unwrap_or_else(PoisonError::into_inner);
+    map.get(&(company_id.to_string(), folder.to_string())).copied()
+}
+
+struct ProgressGuard {
+    company_id: String,
+    folder: String,
+}
+
+impl ProgressGuard {
+    fn new(company_id: &str, folder: &str) -> Self {
+        set_progress(company_id, folder, 0, 0);
+        Self { company_id: company_id.to_string(), folder: folder.to_string() }
+    }
+}
+
+impl Drop for ProgressGuard {
+    fn drop(&mut self) {
+        clear_progress(&self.company_id, &self.folder);
+    }
+}
+
 /// One round of one folder, away from the threads that answer requests.
 struct One {
     vault: WorkspaceVault,
@@ -295,6 +337,7 @@ struct One {
 impl One {
     fn run(&self, folder: &str, linked: &Linked, runtime: Handle) -> std::result::Result<Report, Cut> {
         let Some(known) = linked.folders.get(folder) else { return Ok(Report::default()) };
+        let _guard = ProgressGuard::new(&self.company.id, folder);
         let kept: BTreeSet<String> = linked.keep.iter().chain(&known.stays).map(|path| key(path)).collect();
         // What an earlier Mercury wrote down, under the names' keys of today.
         let base = known.base.values().map(|had| (key(&had.path), Had { of: had.of.as_deref().map(key), ..had.clone() })).collect();
@@ -303,16 +346,24 @@ impl One {
         let mut there = Far { address: self.company.address.clone(), token: self.token.clone(), folder: String::new(), runtime, changed: false };
         let date = Local::now().format("%Y-%m-%d").to_string();
         let asked = Asked { folder, kept: &kept, yes: &known.yes, date: &date, from: &self.from };
-        let report = run(&mut here, &mut there, &mut memory, &asked, &mut |plan| {
-            let sends = plan.count(Step::Send) + plan.count(Step::Both) + plan.renamed_there();
-            let deletions = plan.count(Step::TrashThere);
-            if sends + deletions == 0 {
-                return Ok(());
-            }
-            // Written down before anything leaves.
-            let outcome = format!("Keeping {folder} in step: sending {sends} changed files and {deletions} deletions");
-            record(&self.settings, "sync", &self.company.address, &outcome).map_err(|fault| Cut(fault.message))
-        });
+        let company_id = self.company.id.clone();
+        let report = run_with_progress(
+            &mut here,
+            &mut there,
+            &mut memory,
+            &asked,
+            &mut |plan| {
+                let sends = plan.count(Step::Send) + plan.count(Step::Both) + plan.renamed_there();
+                let deletions = plan.count(Step::TrashThere);
+                if sends + deletions == 0 {
+                    return Ok(());
+                }
+                // Written down before anything leaves.
+                let outcome = format!("Keeping {folder} in step: sending {sends} changed files and {deletions} deletions");
+                record(&self.settings, "sync", &self.company.address, &outcome).map_err(|fault| Cut(fault.message))
+            },
+            &mut |done, total| set_progress(&company_id, folder, done, total),
+        );
         let saved = memory.save();
         if there.changed {
             let _ = there.ask(Method::POST, "/api/step/settle", &[], |r| r.json(&json!({})));
@@ -469,11 +520,17 @@ impl Companies {
                     let had = kept.base.get(at).map(|had| &had.path);
                     had.or_else(|| kept.copies.iter().find(|copy| key(copy) == *at)).unwrap_or(at).clone()
                 };
-                json!({
+                let progress = get_progress(id, folder);
+                let mut item = json!({
                     "folder": folder, "since": kept.since, "last": kept.last, "problem": kept.problem,
                     "waiting": kept.waiting, "copies": kept.copies, "skipped": kept.skipped, "files": kept.base.len(),
                     "stays": kept.stays.iter().map(spelled).collect::<Vec<_>>(),
-                })
+                    "running": progress.is_some(),
+                });
+                if let Some(p) = progress {
+                    item["progress"] = json!({"done": p.done, "total": p.total});
+                }
+                item
             })
             .collect();
         let here = folders(vault);
@@ -532,6 +589,7 @@ impl Companies {
             Ok(token) => token,
             Err(why) => {
                 for folder in linked.folders.keys() {
+                    clear_progress(id, folder);
                     in_folder(vault, id, folder, |kept| note_down(kept, Err(Cut(why.message.clone()))))?;
                 }
                 return Err(why);
@@ -596,6 +654,15 @@ pub(crate) async fn tick(app: &AppState) {
 struct Choice {
     folder: String,
     on: bool,
+    #[serde(default)]
+    background: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Now {
+    #[serde(default)]
+    background: bool,
 }
 
 #[derive(Deserialize)]
@@ -633,12 +700,31 @@ async fn open_page(State(app): App, Part(id): Part<String>) -> Answer {
     shown(app, id).await
 }
 
+fn spawn_round(app: AppState, settings: PathBuf, vault: WorkspaceVault, id: String, folders: Vec<String>) {
+    for folder in &folders {
+        set_progress(&id, folder, 0, 0);
+    }
+    tokio::spawn(async move {
+        let _ = Companies::here().step_now(&settings, &vault, &id, true).await;
+        for folder in &folders {
+            clear_progress(&id, folder);
+        }
+        if let Err(why) = app.note_locks_changed() {
+            tracing::warn!("Runs that read locked notes could not be checked: {why}");
+        }
+    });
+}
+
 async fn choose(State(app): App, Part(id): Part<String>, Json(asked): Json<Choice>) -> Answer {
     let (vault, settings) = (app.current_vault(), app.settings_root(&app.current_vault()));
     Companies::here().choose_folder(&settings, &vault, &id, &asked.folder, asked.on)?;
     if asked.on {
-        // What goes wrong is kept with the folder and shown on the page.
-        let _ = Companies::here().step_now(&settings, &vault, &id, true).await;
+        if asked.background {
+            spawn_round(app.clone(), settings, vault, id.clone(), vec![asked.folder]);
+        } else {
+            // What goes wrong is kept with the folder and shown on the page.
+            let _ = Companies::here().step_now(&settings, &vault, &id, true).await;
+        }
     }
     shown(app, id).await
 }
@@ -662,8 +748,15 @@ async fn send_held(State(app): App, Part(id): Part<String>, Json(asked): Json<Ag
     shown(app, id).await
 }
 
-async fn now(State(app): App, Part(id): Part<String>) -> Answer {
+async fn now(State(app): App, Part(id): Part<String>, body: Option<Json<Now>>) -> Answer {
     let (vault, settings) = (app.current_vault(), app.settings_root(&app.current_vault()));
+    if body.is_some_and(|Json(n)| n.background) {
+        let folders: Vec<String> = Companies::here().in_step(&vault, &id)?.folders.into_keys().collect();
+        if !folders.is_empty() {
+            spawn_round(app.clone(), settings, vault, id.clone(), folders);
+        }
+        return shown(app, id).await;
+    }
     Companies::here().step_now(&settings, &vault, &id, true).await?;
     if let Err(why) = app.note_locks_changed() {
         tracing::warn!("Runs that read locked notes could not be checked: {why}");
