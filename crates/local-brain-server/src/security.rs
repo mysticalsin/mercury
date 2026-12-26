@@ -14,54 +14,134 @@ use serde_json::json;
 
 pub use guard::net::validate_outbound_url_ssrf;
 
-/// Returns true iff the HTTP `Host` header strictly targets local loopback.
-pub fn is_allowed_host(host: &str) -> bool {
-    let trimmed = host.trim().to_ascii_lowercase();
-    if trimmed.is_empty() {
-        return false;
-    }
-    // Strip optional :port (handling IPv6 [::1]:port)
-    let hostname = if let Some(rest) = trimmed.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
-    } else {
-        trimmed.split(':').next().unwrap_or("")
-    };
-    matches!(hostname, "localhost" | "127.0.0.1" | "::1")
+fn extra_allowed_hosts() -> Vec<String> {
+    std::env::var("MERCURY_ALLOWED_HOSTS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
-/// Returns true iff a browser `Origin` header is an authorized local Tauri or loopback origin.
+fn extra_allowed_origins() -> Vec<String> {
+    std::env::var("MERCURY_ALLOWED_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().trim_end_matches('/').to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn parse_host_header(raw: &str) -> Option<(String, Option<u16>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.bytes().any(|b| {
+            b.is_ascii_control()
+                || b.is_ascii_whitespace()
+                || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#' | b',')
+        })
+    {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix('[') {
+        let (addr, after) = rest.split_once(']')?;
+        if addr.is_empty() {
+            return None;
+        }
+        let port = if after.is_empty() {
+            None
+        } else {
+            let p = after.strip_prefix(':')?;
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let parsed = p.parse::<u16>().ok()?;
+            if parsed == 0 {
+                return None;
+            }
+            Some(parsed)
+        };
+        return Some((addr.to_string(), port));
+    }
+
+    let mut parts = lower.split(':');
+    let hostname = parts.next()?;
+    let port_part = parts.next();
+    if parts.next().is_some() || hostname.is_empty() {
+        return None;
+    }
+    let port = match port_part {
+        None => None,
+        Some(p) => {
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let parsed = p.parse::<u16>().ok()?;
+            if parsed == 0 {
+                return None;
+            }
+            Some(parsed)
+        }
+    };
+    Some((hostname.to_string(), port))
+}
+
+/// Returns true iff the HTTP `Host` header strictly targets local loopback
+/// (or an operator-pinned host in `MERCURY_ALLOWED_HOSTS` for On-Prem/SaaS).
+/// Rejects userinfo (`localhost:80@evil.com`), paths, multiple colons, and invalid ports.
+pub fn is_allowed_host(host: &str) -> bool {
+    let Some((hostname, _port)) = parse_host_header(host) else {
+        return false;
+    };
+    if matches!(hostname.as_str(), "localhost" | "127.0.0.1" | "::1") {
+        return true;
+    }
+    extra_allowed_hosts().iter().any(|allowed| allowed == &hostname)
+}
+
+/// Returns true iff a browser `Origin` header is an authorized local Tauri, loopback,
+/// or operator-pinned origin (`MERCURY_ALLOWED_ORIGINS`).
 pub fn is_allowed_origin(origin: &str) -> bool {
-    let lower = origin.trim().to_ascii_lowercase();
+    let trimmed = origin.trim();
+    if trimmed.is_empty()
+        || trimmed.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b'@')
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
     if lower == "tauri://localhost" || lower == "https://tauri.localhost" {
         return true;
     }
     if let Some(rest) = lower.strip_prefix("http://") {
-        return is_allowed_host(rest.split('/').next().unwrap_or(""));
+        if rest.contains(['/', '?', '#', '\\', '@']) {
+            return false;
+        }
+        return is_allowed_host(rest);
     }
-    false
+    extra_allowed_origins().iter().any(|allowed| allowed == &lower)
 }
 
 /// Axum middleware enforcing DNS-rebinding defense, strict Origin/CSRF isolation,
 /// loopback-only CORS reflection, and hardened security headers on every response.
 pub async fn local_security_middleware(req: Request<Body>, next: Next) -> Response {
-    // 1. DNS Rebinding defense: every request has to name this computer as its host
+    // 1. DNS Rebinding defense: every request MUST present a valid allowlisted Host header.
     if !req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).is_some_and(is_allowed_host) {
-        return refused("forbidden_host", "Blocked non-loopback Host header (DNS rebinding protection).");
+        return refused("forbidden_host", "Blocked non-allowlisted Host header (DNS rebinding protection).");
     }
 
-    // 2. Cross-Origin CSRF / Browser Isolation defense
-    let origin = req
-        .headers()
-        .get(header::ORIGIN)
-        .and_then(|v| v.to_str().ok())
-        .map(String::from);
-    if let Some(ref orig) = origin
-        && !is_allowed_origin(orig)
-    {
-        return refused("forbidden_origin", "Blocked cross-origin browser access to local Rain Mind.");
-    }
+    // 2. Cross-Origin CSRF / Browser Isolation defense (fail closed on non-UTF-8 Origin).
+    let origin = match req.headers().get(header::ORIGIN) {
+        None => None,
+        Some(raw) => match raw.to_str() {
+            Ok(orig) if is_allowed_origin(orig) => Some(orig.to_string()),
+            _ => {
+                return refused("forbidden_origin", "Blocked cross-origin browser access to Mercury.");
+            }
+        },
+    };
 
-    // Handle preflight cleanly only for verified local origins
+    // Handle preflight cleanly only for verified origins
     if req.method() == axum::http::Method::OPTIONS {
         let mut resp = StatusCode::NO_CONTENT.into_response();
         apply_cors_and_headers(resp.headers_mut(), origin.as_deref());
@@ -88,21 +168,21 @@ fn apply_cors_and_headers(headers: &mut axum::http::HeaderMap, origin: Option<&s
         headers.insert(header::VARY, HeaderValue::from_static("Origin"));
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_METHODS,
-            HeaderValue::from_static("GET, POST, PATCH, DELETE, OPTIONS"),
+            HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE, OPTIONS"),
         );
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("Content-Type, Authorization, X-Rain-Local-Token, X-Mercury"),
+            HeaderValue::from_static(
+                "Content-Type, Authorization, X-Rain-Local-Token, X-Mercury, X-Request-Id, X-Tenant-Id",
+            ),
         );
     }
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     headers.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
     );
 }
 
@@ -117,6 +197,13 @@ mod tests {
         assert!(is_allowed_host("[::1]:47200"));
         assert!(!is_allowed_host("evil.attacker.com"));
         assert!(!is_allowed_host("localhost.evil.com"));
+        assert!(!is_allowed_host("localhost:80@evil.com"));
+        assert!(!is_allowed_host("127.0.0.1:47200@evil.com"));
+        assert!(!is_allowed_host("[::1]@evil.com"));
+        assert!(!is_allowed_host("localhost:0"));
+        assert!(!is_allowed_host("localhost:99999"));
+        assert!(!is_allowed_host("localhost:80:80"));
+        assert!(!is_allowed_host("localhost/path"));
 
         assert!(is_allowed_origin("http://localhost:8788"));
         assert!(is_allowed_origin("http://127.0.0.1:47200"));
@@ -124,5 +211,7 @@ mod tests {
         assert!(is_allowed_origin("https://tauri.localhost"));
         assert!(!is_allowed_origin("https://evil.com"));
         assert!(!is_allowed_origin("http://evil-localhost.com"));
+        assert!(!is_allowed_origin("http://localhost:80@evil.com"));
+        assert!(!is_allowed_origin("http://localhost:8788/path"));
     }
 }

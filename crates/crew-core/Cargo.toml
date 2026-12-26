@@ -10,6 +10,7 @@ autotests = false
 oracle-worker = []
 oracle-exports = []
 oracle-search = []
+sim = []
 
 [[example]]
 name = "oracle"
@@ -21,6 +22,11 @@ name = "all"
 [[test]]
 name = "computer"
 path = "tests/computer.rs"
+
+[[test]]
+name = "deterministic_sim"
+path = "tests/deterministic_sim.rs"
+required-features = ["sim"]
 
 [[test]]
 name = "floor"
@@ -41,6 +47,10 @@ path = "tests/people/main.rs"
 [[test]]
 name = "rooms"
 path = "tests/rooms/main.rs"
+
+[[test]]
+name = "sql_query_plans"
+path = "tests/sql_query_plans.rs"
 
 [[test]]
 name = "web"

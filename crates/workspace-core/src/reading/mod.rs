@@ -99,8 +99,14 @@ fn program() -> Option<PathBuf> {
         return Some(own);
     }
     // A test program of Cargo does not answer: `local-brain`, built beside it, does.
-    let deps = own.parent().filter(|folder| folder.ends_with("deps"))?;
-    Some(deps.parent()?.join("local-brain"))
+    if let Some(deps) = own.parent().filter(|folder| folder.ends_with("deps")) {
+        return Some(deps.parent()?.join("local-brain"));
+    }
+    own.ancestors()
+        .skip(1)
+        .take(6)
+        .map(|folder| folder.join("local-brain"))
+        .find(|path| path.is_file())
 }
 
 struct Worker {

@@ -37,6 +37,7 @@ pub mod sensitive;
 pub mod state;
 pub mod sync;
 mod templates;
+pub mod tenant;
 mod tidy;
 pub mod transcript;
 mod trash;
@@ -59,10 +60,10 @@ pub use connectors::{
 pub use archive::{Export, ZipImportReport};
 pub use brain_folder::{BRAIN_KEYS, BRAIN_MARK, BrainFolder, brain_keep, stamp_text};
 pub use closed::{Closed, Read, Readers};
-pub use crypto::{decrypt_note_body, encrypt_note_body};
+pub use crypto::{build_aad, decrypt_hkdf_with_aad, decrypt_note_body, encrypt_hkdf_with_aad, encrypt_note_body};
 pub use defense::{
     DefenseResult, ExcludedPassage, LocalFirewallPreview, ThreatFinding, count_invisible_smuggling, preview_privacy_firewall,
-    scan_prompt_threats, scrub_secrets,
+    scan_prompt_threats, scrub_financial_dlp, scrub_secrets,
 };
 pub use files::Problem;
 pub use forget::{Mark, Marks, Place, Term};

@@ -309,7 +309,18 @@ async function checkWelcome(generation) {
   }
   offline(false)
 }
-let nextHiddenCheck=0
+let nextHiddenCheck=0, pollBackoffMs=1500
+async function refreshPosture(){
+  try{
+    const res=await api('enterprise/posture')
+    if(res&&res.ok){
+      s.posture=res
+      draw()
+    }
+  }catch{
+    // Standalone/mock tests without enterprise posture endpoint stay clean.
+  }
+}
 async function check() {
   if(settingUp||checking||s.closed||s.ending)return
   if(document.hidden){
@@ -324,6 +335,7 @@ async function check() {
     const last=s.archive
     const res=await api(path()+'/revision')
     if (generation!==epoch) return
+    pollBackoffMs=1500
     if(res.archive && s.archive===last && (last?.state!==res.archive.state || last?.id!==res.archive.id)){
       s.archive=res.archive
       window.dispatchEvent(new Event('export-status'))
@@ -335,7 +347,8 @@ async function check() {
     if(generation===epoch)offline(false)
   } catch (err) {
     if (generation!==epoch) return
-    if (err.status===404) await switchWorkspace()
+    pollBackoffMs=Math.min(30000, pollBackoffMs*2)
+    if (err.status===404) await switchWorkspace(null, true)
     else if (err.status===0) offline(true)
     else fail(err)
   } finally {
@@ -345,8 +358,8 @@ async function check() {
 }
 // Polling covers a missing stream, and changes made by another local server.
 function poll() {
-  if(s.streaming && performance.now()<nextPoll)return
-  nextPoll=performance.now()+1500
+  if(performance.now()<nextPoll)return
+  nextPoll=performance.now()+(s.streaming?1500:pollBackoffMs)
   check()
 }
 export async function start(view) {
@@ -354,9 +367,10 @@ export async function start(view) {
   try {
     s.catalog=await api('catalog')
     await switchWorkspace(null,true)
+    void refreshPosture()
   } catch (err) {s.error=err.message;draw()}
 }
-on('retry',()=>s.ws?check():start(renderer))
+on('retry',()=>{pollBackoffMs=1500;return s.ws?check():start(renderer)})
 on('go',navigate)
 on('workspace',id=>switchWorkspace(id))
 on('job',id=>openJob(get(id)))
@@ -370,7 +384,32 @@ window.addEventListener('hashchange',applyRoute)
 window.addEventListener('storage',event=>{
   if(floats && s.session && event.key===localKey() && event.newValue!==s.ws?.id)switchWorkspace(event.newValue)
 })
-window.addEventListener('online',()=>s.ws?check():start(renderer))
+async function reloadTenantSession() {
+  const generation = ++epoch
+  try {
+    const session = await api('session')
+    if (generation !== epoch) return
+    s.session = session
+    s.archive = session.archive
+    lastUser = session.user.revision
+    const nextWid = session.workspaces[0]?.id
+    if (nextWid) {
+      const data = await api(root(nextWid))
+      if (generation !== epoch) return
+      s.ws = data
+      useZone(data.personal.zone)
+      s.objects = new Map(data.entries.map(o => [o.id, o]))
+      s.offline = false
+      s.error = ''
+      draw(false)
+    }
+  } catch {
+    // Fallback cleanly if tenant has no workspaces yet.
+  }
+}
+window.addEventListener('online',()=>{pollBackoffMs=1500;return s.ws?check():start(renderer)})
 window.addEventListener('offline',()=>offline(true))
+window.addEventListener('mercury-posture-changed',()=>{void refreshPosture()})
+window.addEventListener('mercury-tenant-switched',()=>{void reloadTenantSession();void refreshPosture()})
 document.addEventListener('visibilitychange',check)
-setInterval(poll,380)
+setInterval(poll,500)

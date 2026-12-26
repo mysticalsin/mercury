@@ -79,6 +79,12 @@ impl Returns {
         let cookie = cookie(secure, &attempt.state, &secret, OPEN_FOR / 1000);
         let mut open = self.lock();
         open.retain(|_, kept| kept.until > now);
+        // Bound open in-flight OAuth return states to prevent memory exhaustion.
+        if open.len() >= 1024
+            && let Some(oldest_key) = open.iter().min_by_key(|(_, kept)| kept.until).map(|(k, _)| k.clone())
+        {
+            open.remove(&oldest_key);
+        }
         open.insert(attempt.state, Open { secret, session: session.into(), until: now + OPEN_FOR, finish });
         cookie
     }
@@ -87,7 +93,9 @@ impl Returns {
     fn take(&self, state: &str, held: &[&str], now: i64) -> Option<Open> {
         let mut open = self.lock();
         open.retain(|_, kept| kept.until > now);
-        let fits = open.get(state).is_some_and(|kept| held.contains(&kept.secret.as_str()));
+        let fits = open.get(state).is_some_and(|kept| {
+            held.iter().any(|candidate| ::guard::ct_eq(candidate.as_bytes(), kept.secret.as_bytes()))
+        });
         fits.then(|| open.remove(state)).flatten()
     }
 }

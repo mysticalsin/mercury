@@ -473,8 +473,11 @@ pub fn take_in(store: &Store, person: &str, data: &[u8]) -> Result<Counts> {
             if !exists(db, ours, [&entry, &id])? {
                 continue;
             }
+            let stored: Vec<u8> = row.get(1)?;
+            let plain = crate::dek::decrypt_blob(&from, &id, &entry, &stored).unwrap_or(stored);
+            let rewrapped = crate::dek::encrypt_blob(db, &id, &entry, &plain)?;
             db.prepare_cached("INSERT OR IGNORE INTO binaries VALUES(?,?)")?
-                .execute(params![entry, row.get::<_, Vec<u8>>(1)?])?;
+                .execute(params![entry, rewrapped])?;
             here.files += 1;
         }
         let names = content::columns(db, "forgotten_contacts")?;

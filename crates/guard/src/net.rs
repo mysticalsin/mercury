@@ -191,9 +191,259 @@ fn literal(ip: IpAddr, allow_loopback: bool, url: &str) -> Result<String, String
     Ok(url.to_string())
 }
 
+/// Unconditionally blocked cloud metadata & link-local addresses (IMDSv1/v2, AWS/GCP/Azure/Alibaba).
+pub fn is_metadata_or_link_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            v4.is_link_local() || v4.is_broadcast() || oct[0] == 0 || oct == [100, 100, 100, 200]
+        }
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() {
+                return false;
+            }
+            if let Some(inner) = inner_ipv4(v6)
+                && is_metadata_or_link_local(IpAddr::V4(inner))
+            {
+                return true;
+            }
+            let seg = v6.segments();
+            (seg[0] & 0xffc0) == 0xfe80 || seg == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
+        }
+    }
+}
+
+fn ip_in_cidr(ip: IpAddr, cidr: &str) -> bool {
+    let Some((net_str, prefix_str)) = cidr.trim().split_once('/') else {
+        return false;
+    };
+    let Ok(prefix) = prefix_str.parse::<u32>() else {
+        return false;
+    };
+    match (ip, net_str.parse::<IpAddr>()) {
+        (IpAddr::V4(addr), Ok(IpAddr::V4(net))) if prefix <= 32 => {
+            if prefix == 0 {
+                return true;
+            }
+            let mask = !0u32 << (32 - prefix);
+            (u32::from(addr) & mask) == (u32::from(net) & mask)
+        }
+        (IpAddr::V6(addr), Ok(IpAddr::V6(net))) if prefix <= 128 => {
+            if prefix == 0 {
+                return true;
+            }
+            let mask = !0u128 << (128 - prefix);
+            (u128::from(addr) & mask) == (u128::from(net) & mask)
+        }
+        _ => false,
+    }
+}
+
+/// Evaluates whether a resolved IP is permitted under an enterprise `EgressPolicy`.
+pub fn is_ip_allowed_by_policy(ip: IpAddr, host: &str, policy: &workspace_core::tenant::EgressPolicy) -> bool {
+    use workspace_core::tenant::EgressPolicy;
+    if is_metadata_or_link_local(ip) {
+        return false;
+    }
+    match policy {
+        EgressPolicy::AirGapped => false,
+        EgressPolicy::SaasStrict => !is_blocked_ssrf_ip(ip, false),
+        EgressPolicy::LocalLoopback => {
+            let allow_loopback = host.eq_ignore_ascii_case("localhost")
+                || host == "127.0.0.1"
+                || host == "::1"
+                || host == "[::1]";
+            !is_blocked_ssrf_ip(ip, allow_loopback)
+        }
+        EgressPolicy::OnPremAllowlist { allowed_cidrs, allowed_hosts } => {
+            if ip.is_multicast() || ip.is_unspecified() {
+                return false;
+            }
+            if allowed_cidrs.iter().any(|c| ip_in_cidr(ip, c)) {
+                return true;
+            }
+            allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) && !is_blocked_ssrf_ip(ip, false)
+        }
+    }
+}
+
+static DEFAULT_EGRESS_POLICY: std::sync::LazyLock<std::sync::RwLock<workspace_core::tenant::EgressPolicy>> =
+    std::sync::LazyLock::new(|| std::sync::RwLock::new(workspace_core::tenant::EgressPolicy::LocalLoopback));
+
+static TENANT_EGRESS_POLICIES: std::sync::LazyLock<
+    std::sync::RwLock<std::collections::HashMap<String, workspace_core::tenant::EgressPolicy>>,
+> = std::sync::LazyLock::new(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+
+pub fn egress_policy_for(
+    mode: workspace_core::tenant::DeploymentMode,
+    air_gapped: bool,
+) -> workspace_core::tenant::EgressPolicy {
+    use workspace_core::tenant::{DeploymentMode, EgressPolicy};
+    if air_gapped {
+        return EgressPolicy::AirGapped;
+    }
+    match mode {
+        DeploymentMode::LocalDesktop => EgressPolicy::LocalLoopback,
+        DeploymentMode::SaasMultiTenant => EgressPolicy::SaasStrict,
+        DeploymentMode::OnPremSilo => {
+            let cidrs: Vec<String> = std::env::var("MERCURY_EGRESS_ALLOW_CIDRS")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect();
+            let hosts: Vec<String> = std::env::var("MERCURY_EGRESS_ALLOW_HOSTS")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect();
+            if cidrs.is_empty() && hosts.is_empty() {
+                EgressPolicy::SaasStrict
+            } else {
+                EgressPolicy::OnPremAllowlist { allowed_cidrs: cidrs, allowed_hosts: hosts }
+            }
+        }
+    }
+}
+
+pub fn set_default_egress_policy(policy: workspace_core::tenant::EgressPolicy) {
+    *DEFAULT_EGRESS_POLICY.write().unwrap_or_else(|e| e.into_inner()) = policy;
+}
+
+pub fn active_default_egress_policy() -> workspace_core::tenant::EgressPolicy {
+    DEFAULT_EGRESS_POLICY.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub fn set_tenant_egress_policy(tenant_id: &str, policy: workspace_core::tenant::EgressPolicy) {
+    TENANT_EGRESS_POLICIES
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(tenant_id.to_string(), policy);
+}
+
+pub fn active_egress_policy_for_tenant(tenant_id: &str) -> workspace_core::tenant::EgressPolicy {
+    TENANT_EGRESS_POLICIES
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(tenant_id)
+        .cloned()
+        .unwrap_or_else(active_default_egress_policy)
+}
+
+struct PolicyGuardedDns {
+    policy: workspace_core::tenant::EgressPolicy,
+}
+
+impl Resolve for PolicyGuardedDns {
+    fn resolve(&self, name: Name) -> Resolving {
+        let policy = self.policy.clone();
+        Box::pin(async move {
+            let host = name.as_str();
+            if matches!(policy, workspace_core::tenant::EgressPolicy::AirGapped) {
+                return Err(format!("Air-gapped egress policy blocked outbound host '{host}'").into());
+            }
+            let found: Vec<SocketAddr> = tokio::net::lookup_host((host, 0)).await?.collect();
+            if found.is_empty() || found.iter().any(|addr| !is_ip_allowed_by_policy(addr.ip(), host, &policy)) {
+                return Err(format!("SSRF guard blocked host '{host}'").into());
+            }
+            Ok(Box::new(found.into_iter()) as Addrs)
+        })
+    }
+}
+
+pub fn client_builder_with_policy(policy: workspace_core::tenant::EgressPolicy) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(Arc::new(PolicyGuardedDns { policy }))
+}
+
+pub fn client_builder_for_tenant(tenant_id: &str) -> reqwest::ClientBuilder {
+    client_builder_with_policy(active_egress_policy_for_tenant(tenant_id))
+}
+
+pub async fn validate_outbound_url_for_tenant(raw_url: &str, tenant_id: &str) -> Result<String, String> {
+    validate_outbound_url_with_policy(raw_url, &active_egress_policy_for_tenant(tenant_id)).await
+}
+
+pub async fn validate_outbound_url_with_policy(
+    raw_url: &str,
+    policy: &workspace_core::tenant::EgressPolicy,
+) -> Result<String, String> {
+    use workspace_core::tenant::EgressPolicy;
+    if matches!(policy, EgressPolicy::AirGapped) {
+        return Err("Air-gapped deployment policy blocks all outbound network requests.".into());
+    }
+    let trimmed = raw_url.trim().trim_end_matches('/');
+    let allow_http_loopback = matches!(policy, EgressPolicy::LocalLoopback);
+    let url = url::Url::parse(trimmed)
+        .map_err(|_| "Outbound URL must use https:// (or http://localhost in local desktop mode).".to_string())?;
+    if url.scheme() != "https" && !(allow_http_loopback && url.scheme() == "http") {
+        return Err("Outbound URL must use https://.".into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("Malformed URL authority (userinfo '@' is forbidden).".into());
+    }
+    let host = url.host().ok_or("Malformed URL authority (no host).")?;
+    let host_str = url.host_str().unwrap_or("");
+    if url.scheme() == "http" {
+        let is_loopback = match host {
+            url::Host::Domain(name) => name.eq_ignore_ascii_case("localhost"),
+            url::Host::Ipv4(ip) => ip == Ipv4Addr::LOCALHOST,
+            url::Host::Ipv6(ip) => ip == Ipv6Addr::LOCALHOST,
+        };
+        if !is_loopback {
+            return Err("Plaintext http:// is only allowed for localhost / 127.0.0.1.".into());
+        }
+    }
+    match host {
+        url::Host::Ipv4(ip) => {
+            if !is_ip_allowed_by_policy(IpAddr::V4(ip), host_str, policy) {
+                return Err(format!("Egress policy blocked IP: {ip}"));
+            }
+        }
+        url::Host::Ipv6(ip) => {
+            if !is_ip_allowed_by_policy(IpAddr::V6(ip), host_str, policy) {
+                return Err(format!("Egress policy blocked IP: {ip}"));
+            }
+        }
+        url::Host::Domain(name) => {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((name, 0))
+                .await
+                .map_err(|_| format!("DNS resolution failed for host '{name}' (fail-closed)."))?
+                .collect();
+            if addrs.is_empty() {
+                return Err(format!("DNS returned no addresses for host '{name}' (fail-closed)."));
+            }
+            for sock in addrs {
+                if !is_ip_allowed_by_policy(sock.ip(), name, policy) {
+                    return Err(format!("Egress policy blocked host '{name}' resolving to {}", sock.ip()));
+                }
+            }
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn egress_policy_enforces_airgap_onprem_allowlist_and_imds_hard_deny() {
+        use workspace_core::tenant::EgressPolicy;
+        assert!(!is_ip_allowed_by_policy("1.1.1.1".parse().unwrap(), "one.one.one.one", &EgressPolicy::AirGapped));
+        let onprem = EgressPolicy::OnPremAllowlist {
+            allowed_cidrs: vec!["10.20.0.0/16".into()],
+            allowed_hosts: vec!["llm.internal".into()],
+        };
+        assert!(is_ip_allowed_by_policy("10.20.4.5".parse().unwrap(), "llm.internal", &onprem));
+        assert!(!is_ip_allowed_by_policy("169.254.169.254".parse().unwrap(), "llm.internal", &onprem));
+        assert!(!is_ip_allowed_by_policy("10.99.1.1".parse().unwrap(), "other.internal", &onprem));
+    }
 
     #[tokio::test]
     async fn ssrf_guard_blocks_aws_metadata_rfc1918_and_ipv4_mapped_ipv6() {

@@ -91,6 +91,10 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# Compile proc-macros and build scripts with optimizations so clean CI builds spend less time in macro/C codegen.
+[profile.dev.build-override]
+opt-level = 2
+
 # The key of a locked note is derived in 100,000 rounds, which unoptimised take most of a second.
 [profile.dev.package.ring]
 opt-level = 2

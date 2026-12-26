@@ -74,5 +74,36 @@ struct Locked {
 }
 
 async fn save_locked(State(app): App, Path(id): Path<String>, Json(with): Json<Locked>) -> Answer {
-    app.work(move |v| Ok(Json(json!({ "ok": true, "note": v.save_locked(&id, &with.passphrase, with.edit).map_err(refused)? })))).await
+    let vault_key = app.try_current_vault()?.root().display().to_string();
+    if let Err(retry_after) = app.unlock_lockout.check_allowed(&vault_key, &id) {
+        app.audit("note.save_locked", "note", id.clone(), "DENY", json!({ "reason": "lockout", "retryAfterSeconds": retry_after }));
+        return Err(Fault::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("Too many failed unlock attempts for this note. Try again in {retry_after} seconds."),
+        )
+        .with("retryAfterSeconds", retry_after));
+    }
+    let note_id = id.clone();
+    let res = app
+        .work(move |v| Ok(Json(json!({ "ok": true, "note": v.save_locked(&note_id, &with.passphrase, with.edit).map_err(refused)? }))))
+        .await;
+    match res {
+        Ok(ok) => {
+            app.unlock_lockout.record_success(&vault_key, &id);
+            Ok(ok)
+        }
+        Err(err) => {
+            if err.status == StatusCode::UNAUTHORIZED {
+                app.metrics.inc_unlock_failure();
+                if let Some(retry_after) = app.unlock_lockout.record_failure(&vault_key, &id) {
+                    return Err(Fault::new(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        format!("Too many failed unlock attempts for this note. Locked for {retry_after} seconds."),
+                    )
+                    .with("retryAfterSeconds", retry_after));
+                }
+            }
+            Err(err)
+        }
+    }
 }

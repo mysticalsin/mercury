@@ -95,10 +95,20 @@ function navigation() {
 export function working() {
   return runs().filter(j=>['running','queued'].includes(j.status))
 }
+function postureBadge() {
+  const p=s.posture
+  const modeLabel=p?.deploymentMode==='on-prem'?'On-Prem Silo':p?.deploymentMode==='saas'?'SaaS Isolated':'Local · Air-Gapped'
+  const tid=p?.tenant?.slug||p?.tenant?.id||'local'
+  const chainValid=p?Boolean(p.auditChain?.valid):true
+  const holds=p?.activeLegalHoldsCount||0
+  const stateTag=holds>0?`<span class="warn">${holds} Hold${holds===1?'':'s'}</span>`:
+    `<span class="${chainValid?'ok':'warn'}">${chainValid?'Audit ✓':'Audit !'}</span>`
+  return button(`${icon('ShieldCheck',12)}<span>${h(modeLabel)}</span><span>·</span><span>${h(tid)}</span><span>·</span>${stateTag}`,'go','mind/enterprise','posture-pill','data-testid="shell-posture-badge" title="Open Enterprise Governance & WORM Compliance Audit Trail"')
+}
 function statusBar() {
   // Agents, not tasks: one agent with two tasks is one agent at work.
   const work=working(), wait=waiting(), count=new Set(work.map(j=>j.agent)).size+Number(!!reading())+Number(codingReading())
-  return `<footer class="statusbar">${button(`<i class="dot ${count?'busy':''}"></i>${count} working`,'status','','quiet')}${wait.length?button(wait.length+(wait.length===1?' needs you':' need you'),'go','canvas','quiet'):''}<span class="fill"></span>${s.detached?button('Return dock','attach-dock','','quiet'):''}</footer>`
+  return `<footer class="statusbar">${button(`<i class="dot ${count?'busy':''}"></i>${count} working`,'status','','quiet')}${wait.length?button(wait.length+(wait.length===1?' needs you':' need you'),'go','canvas','quiet'):''}<span class="fill"></span>${postureBadge()}${s.detached?button('Return dock','attach-dock','','quiet'):''}</footer>`
 }
 export const frame=(list,main,cls='')=>`${list?`<aside class="side-list ${cls}-list">${list}</aside>`:''}<main class="frame ${cls}" tabindex="-1" id="page">${main}</main>`
 export function shell(page,dock='') {

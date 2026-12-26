@@ -136,8 +136,17 @@ pub fn handle_with(vault: &WorkspaceVault, company: Option<&dyn Company>, client
     }
 }
 
+const MAX_BATCH_SIZE: usize = limit::PER_MINUTE;
+const MAX_STDIO_LINE_BYTES: usize = 128 * 1024;
+
 /// Answers the messages of a list in turn with `one`, until it gives none.
 fn batch(list: &[Value], mut one: impl FnMut(&Value) -> Option<Reply>) -> Reply {
+    if list.len() > MAX_BATCH_SIZE {
+        return Reply::failed(
+            &Value::Null,
+            failure(REQUEST, 400, format!("A list can hold at most {MAX_BATCH_SIZE} messages. Send fewer at a time.")),
+        );
+    }
     let replies = list.iter().map_while(|m| match m {
         // A list inside a list would hold requests that the pace does not count.
         Value::Array(_) => Some(Reply::failed(&Value::Null, failure(REQUEST, 400, "A list cannot hold another list."))),
@@ -428,10 +437,47 @@ pub fn serve_lines(vault: &WorkspaceVault, token: &str, input: impl BufRead, out
 }
 
 /// [`serve_lines`] with the company Brain at hand.
-pub fn serve_lines_with(vault: &WorkspaceVault, company: Option<&dyn Company>, token: &str, input: impl BufRead, mut output: impl Write) -> io::Result<()> {
-    // Bytes, because a line that is not UTF-8 must not end the program.
-    for line in input.split(b'\n') {
-        let line = line?;
+pub fn serve_lines_with(vault: &WorkspaceVault, company: Option<&dyn Company>, token: &str, mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+    // Bounded byte reader so a malicious/corrupted non-UTF-8 or multi-GB line cannot OOM the server.
+    let mut line = Vec::with_capacity(4096);
+    loop {
+        line.clear();
+        let mut oversized = false;
+        let mut eof = false;
+        loop {
+            let chunk = input.fill_buf()?;
+            if chunk.is_empty() {
+                eof = true;
+                break;
+            }
+            if let Some(nl) = chunk.iter().position(|&b| b == b'\n') {
+                if !oversized && line.len() + nl <= MAX_STDIO_LINE_BYTES {
+                    line.extend_from_slice(&chunk[..nl]);
+                } else {
+                    oversized = true;
+                }
+                input.consume(nl + 1);
+                break;
+            }
+            if !oversized && line.len() + chunk.len() <= MAX_STDIO_LINE_BYTES {
+                line.extend_from_slice(chunk);
+            } else {
+                oversized = true;
+            }
+            let len = chunk.len();
+            input.consume(len);
+        }
+        if eof && line.is_empty() && !oversized {
+            break;
+        }
+        if oversized {
+            let reply = Reply::failed(&Value::Null, failure(REQUEST, 413, "The request exceeds the 128 KiB stdio line limit."));
+            if let Some(body) = reply.body {
+                writeln!(output, "{body}")?;
+                output.flush()?;
+            }
+            continue;
+        }
         if line.trim_ascii().is_empty() {
             continue;
         }

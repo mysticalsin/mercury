@@ -252,32 +252,36 @@ struct Passphrase {
 
 async fn lock_note(State(app): App, Path(id): Path<String>, Json(with): Json<Passphrase>) -> Answer {
     let runs = app.clone();
-    app.work(move |v| {
-        let before = v.note(&id)?;
-        let locked = v.lock_note(&id, &with.passphrase);
-        // A step after the note was written locked may fail. Its conversations are hidden then too.
-        let happened = locked.is_ok() || v.lock_happened(&before);
-        // Named after the conversations were cleared, so that only what really stays is listed.
-        let mut copies = None;
-        if happened {
-            let hidden = hide_locked(v.root(), &before).and_then(|()| runs.note_locks_changed());
-            copies = v.copies_left(&before);
-            if let Err(why) = hidden {
-                let copies = copies.unwrap_or_default();
-                return Err(Fault::new(StatusCode::INTERNAL_SERVER_ERROR, format!("The note is locked, but {why} {copies}")));
+    let audit_id = id.clone();
+    let res = app
+        .work(move |v| {
+            let before = v.note(&id)?;
+            let locked = v.lock_note(&id, &with.passphrase);
+            // A step after the note was written locked may fail. Its conversations are hidden then too.
+            let happened = locked.is_ok() || v.lock_happened(&before);
+            // Named after the conversations were cleared, so that only what really stays is listed.
+            let mut copies = None;
+            if happened {
+                let hidden = hide_locked(v.root(), &before).and_then(|()| runs.note_locks_changed());
+                copies = v.copies_left(&before);
+                if let Err(why) = hidden {
+                    let copies = copies.unwrap_or_default();
+                    return Err(Fault::new(StatusCode::INTERNAL_SERVER_ERROR, format!("The note is locked, but {why} {copies}")));
+                }
             }
-        }
-        let note = match (locked, &copies) {
-            (Ok(note), _) => note,
-            (Err(error), Some(copies)) => return Err(FormatError::Conflict(format!("{error} {copies}")).into()),
-            (Err(error), None) => return Err(error.into()),
-        };
-        let note_id = json!(id);
-        let act = Act { kind: "lock", arguments: Some(&note_id), outcome: "locked", ..Act::default() };
-        actions::noted(v.root(), &act);
-        Ok(Json(json!({ "ok": true, "note": note, "warning": copies })))
-    })
-    .await
+            let note = match (locked, &copies) {
+                (Ok(note), _) => note,
+                (Err(error), Some(copies)) => return Err(FormatError::Conflict(format!("{error} {copies}")).into()),
+                (Err(error), None) => return Err(error.into()),
+            };
+            let note_id = json!(id);
+            let act = Act { kind: "lock", arguments: Some(&note_id), outcome: "locked", ..Act::default() };
+            actions::noted(v.root(), &act);
+            Ok(Json(json!({ "ok": true, "note": note, "warning": copies })))
+        })
+        .await?;
+    app.audit("note.lock", "note", audit_id, "ALLOW", json!({}));
+    Ok(res)
 }
 
 pub(crate) fn refused(error: FormatError) -> Fault {
@@ -288,31 +292,64 @@ pub(crate) fn refused(error: FormatError) -> Fault {
 }
 
 async fn unlock_note(State(app): App, Path(id): Path<String>, Json(with): Json<Passphrase>) -> Answer {
+    let vault_key = app.try_current_vault()?.root().display().to_string();
+    if let Err(retry_after) = app.unlock_lockout.check_allowed(&vault_key, &id) {
+        app.audit("note.unlock", "note", id.clone(), "DENY", json!({ "reason": "lockout", "retryAfterSeconds": retry_after }));
+        return Err(Fault::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("Too many failed unlock attempts for this note. Try again in {retry_after} seconds."),
+        )
+        .with("retryAfterSeconds", retry_after));
+    }
     let runs = app.clone();
-    app.work(move |v| {
-        // The warning names what is left sealed, or readable where an earlier version's note
-        // could not be sealed, and why.
-        let opened = match &with.give_up {
-            Some(told) if with.persist_unlocked => v.unlock_losing(&id, &with.passphrase, told),
-            _ => v.unlock_saying(&id, &with.passphrase, with.persist_unlocked),
-        };
-        let (note, warning) = opened.map_err(refused)?;
-        let how = if with.persist_unlocked { "lock removed" } else { "shown once" };
-        let note_id = json!(id);
-        let act = Act { kind: "unlock", arguments: Some(&note_id), outcome: how, ..Act::default() };
-        actions::noted(v.root(), &act);
-        // A run shows its text again from the note itself, so a failure here hides nothing.
-        if let Err(why) = runs.note_locks_changed() {
-            tracing::warn!("After an unlock: {why}");
+    let note_id = id.clone();
+    let persist = with.persist_unlocked;
+    let result = app
+        .work(move |v| {
+            // The warning names what is left sealed, or readable where an earlier version's note
+            // could not be sealed, and why.
+            let opened = match &with.give_up {
+                Some(told) if with.persist_unlocked => v.unlock_losing(&note_id, &with.passphrase, told),
+                _ => v.unlock_saying(&note_id, &with.passphrase, with.persist_unlocked),
+            };
+            let (note, warning) = opened.map_err(refused)?;
+            let how = if with.persist_unlocked { "lock removed" } else { "shown once" };
+            let note_id_val = json!(note_id);
+            let act = Act { kind: "unlock", arguments: Some(&note_id_val), outcome: how, ..Act::default() };
+            actions::noted(v.root(), &act);
+            // A run shows its text again from the note itself, so a failure here hides nothing.
+            if let Err(why) = runs.note_locks_changed() {
+                tracing::warn!("After an unlock: {why}");
+            }
+            // Opening a note of an earlier version seals it, which is a lock for its conversations.
+            let warning = match hide_now_locked(v) {
+                Ok(()) => warning,
+                Err(why) => Some([warning.unwrap_or_default(), why].join(" ").trim().to_string()),
+            };
+            Ok(Json(json!({ "ok": true, "note": note, "warning": warning })))
+        })
+        .await;
+    match result {
+        Ok(res) => {
+            app.unlock_lockout.record_success(&vault_key, &id);
+            app.audit("note.unlock", "note", id, "ALLOW", json!({ "persistUnlocked": persist }));
+            Ok(res)
         }
-        // Opening a note of an earlier version seals it, which is a lock for its conversations.
-        let warning = match hide_now_locked(v) {
-            Ok(()) => warning,
-            Err(why) => Some([warning.unwrap_or_default(), why].join(" ").trim().to_string()),
-        };
-        Ok(Json(json!({ "ok": true, "note": note, "warning": warning })))
-    })
-    .await
+        Err(err) => {
+            if err.status == StatusCode::UNAUTHORIZED {
+                app.metrics.inc_unlock_failure();
+                app.audit("note.unlock", "note", id.clone(), "DENY", json!({ "reason": "invalid_passphrase" }));
+                if let Some(retry_after) = app.unlock_lockout.record_failure(&vault_key, &id) {
+                    return Err(Fault::new(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        format!("Too many failed unlock attempts for this note. Locked for {retry_after} seconds."),
+                    )
+                    .with("retryAfterSeconds", retry_after));
+                }
+            }
+            Err(err)
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -349,7 +386,33 @@ async fn add_attachment(State(app): App, Path(id): Path<String>, Json(new): Json
 
 async fn attachment(app: AppState, id: String, name: String, passphrase: Option<String>) -> Reply {
     let locked = passphrase.is_some();
-    let (about, content) = app.work(move |v| v.read_attachment(&id, &name, passphrase.as_deref()).map_err(|e| if locked { refused(e) } else { e.into() })).await?;
+    let vault_key = app.try_current_vault()?.root().display().to_string();
+    if locked && let Err(retry_after) = app.unlock_lockout.check_allowed(&vault_key, &id) {
+        return Err(Fault::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("Too many failed unlock attempts for this note. Try again in {retry_after} seconds."),
+        )
+        .with("retryAfterSeconds", retry_after));
+    }
+    let note_id = id.clone();
+    let res = app
+        .work(move |v| v.read_attachment(&note_id, &name, passphrase.as_deref()).map_err(|e| if locked { refused(e) } else { e.into() }))
+        .await;
+    let (about, content) = match res {
+        Ok(pair) => {
+            if locked {
+                app.unlock_lockout.record_success(&vault_key, &id);
+            }
+            pair
+        }
+        Err(err) => {
+            if locked && err.status == StatusCode::UNAUTHORIZED {
+                app.metrics.inc_unlock_failure();
+                let _ = app.unlock_lockout.record_failure(&vault_key, &id);
+            }
+            return Err(err);
+        }
+    };
     // Only plain pictures are shown in the window. Anything else could run as a page.
     let picture = matches!(about.mime.as_str(), "image/png" | "image/jpeg" | "image/webp" | "image/gif");
     Ok(file(&about.name, if picture { &about.mime } else { "application/octet-stream" }, picture, content))

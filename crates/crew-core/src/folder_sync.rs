@@ -271,7 +271,8 @@ fn replace(ctx: &Ctx, folder: &Entry, record: &Value, path: &str, (details, raw)
         note.set("title", name);
     }
     if changed {
-        ctx.db.execute("UPDATE binaries SET content=? WHERE entry=?", params![raw, file.id])?;
+        let sealed = crate::dek::encrypt_blob(ctx.db, &ctx.wid, &file.id, raw)?;
+        ctx.db.execute("UPDATE binaries SET content=? WHERE entry=?", params![sealed, file.id])?;
         file.update(details.fields()).update(json!({"maker": "", "thread": "", "job": ""}));
         source.update(json!({"original": details.text, "notice": details.notice, "checked": crate::now()}));
         for key in ["transcribed", "transcriber", "attempts"] {

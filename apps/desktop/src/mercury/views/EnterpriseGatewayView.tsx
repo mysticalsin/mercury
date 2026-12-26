@@ -5,10 +5,13 @@ import {
   Cloud,
   Download,
   ExternalLink,
+  FileSpreadsheet,
   Lock,
   LogOut,
   Plus,
+  RefreshCw,
   Route,
+  Scale,
   Send,
   Shield,
   ShieldCheck,
@@ -17,15 +20,24 @@ import {
 import { useEffect, useRef, useState } from "react";
 import {
   client,
+  getActiveTenantId,
+  notifyPostureChanged,
+  setActiveTenantId,
+  type AuditChainVerification,
   type BatchPushOutcome,
   type DepartmentRoutingRule,
+  type EnterpriseAuditEvent,
+  type EnterpriseLegalHold,
+  type EnterprisePosture,
   type EnterpriseStatus,
+  type EnterpriseTenantRecord,
   type LocalFirewallPreview,
   type RoutingSuggestion,
   type VaultOverview,
 } from "../api/client";
 import { canConnectCompany, connectCompany, hasDepartmentServer } from "../department";
 import { count, plain } from "../words";
+import { EnterpriseTenantControlPlane, type GovernanceTab } from "./EnterpriseTenantControlPlane";
 
 interface EnterpriseGatewayViewProps {
   overview: VaultOverview;
@@ -77,6 +89,110 @@ export function EnterpriseGatewayView({
   const [simText, setSimText] = useState(SAMPLE_FIREWALL_NOTE);
   const [simResult, setSimResult] = useState<LocalFirewallPreview | null>(null);
   const [simBusy, setSimBusy] = useState(false);
+
+  // Enterprise Governance, Multi-Tenant Posture, Legal Holds & Tamper-Evident WORM Audit Trail
+  const [posture, setPosture] = useState<EnterprisePosture | null>(null);
+  const [tenants, setTenants] = useState<EnterpriseTenantRecord[]>([]);
+  const [govTab, setGovTab] = useState<GovernanceTab>("audit");
+  const [auditEvents, setAuditEvents] = useState<EnterpriseAuditEvent[]>([]);
+  const [auditChain, setAuditChain] = useState<AuditChainVerification | null>(null);
+  const [auditActionFilter, setAuditActionFilter] = useState("");
+  const [auditDecisionFilter, setAuditDecisionFilter] = useState("");
+  const [verifyingChain, setVerifyingChain] = useState(false);
+  const [legalHolds, setLegalHolds] = useState<EnterpriseLegalHold[]>([]);
+  const [holdReason, setHoldReason] = useState("");
+  const [holdBusy, setHoldBusy] = useState(false);
+
+  const loadGovernance = async (
+    actionFilter = auditActionFilter,
+    decisionFilter = auditDecisionFilter,
+    overrideTenantId?: string,
+  ) => {
+    try {
+      const requestedTid = overrideTenantId ?? getActiveTenantId();
+      const [p, tRes] = await Promise.all([
+        client.enterprisePosture(requestedTid),
+        client.enterpriseTenants().catch(() => ({ ok: true, tenants: [] as EnterpriseTenantRecord[] })),
+      ]);
+      if (!p?.ok || !p?.tenant?.id) return;
+      setPosture(p);
+      setTenants(tRes?.tenants?.length ? tRes.tenants : [p.tenant]);
+      setAuditChain(p.auditChain ?? null);
+      const [aud, holds] = await Promise.all([
+        client.enterpriseAudit({
+          tenantId: p.tenant.id,
+          action: actionFilter.trim() || undefined,
+          decision: decisionFilter || undefined,
+          limit: 50,
+        }),
+        client.enterpriseLegalHolds(p.tenant.id),
+      ]);
+      if (aud?.ok) {
+        setAuditEvents(aud.events ?? []);
+        if (aud.chain) setAuditChain(aud.chain);
+      }
+      if (holds?.ok) {
+        setLegalHolds(holds.legalHolds ?? []);
+      }
+    } catch {
+      // Governance routes require the unified Crew + Vault server; fail cleanly in isolated mocks.
+    }
+  };
+
+  const switchTenant = async (nextTid: string) => {
+    setActiveTenantId(nextTid);
+    await loadGovernance(auditActionFilter, auditDecisionFilter, nextTid);
+    notifyPostureChanged();
+    onRefresh();
+  };
+
+  const verifyAuditChainNow = async () => {
+    setVerifyingChain(true);
+    try {
+      const res = await client.enterpriseVerifyAudit(posture?.tenant.id);
+      setAuditChain(res.verification);
+      say(
+        res.verification.valid
+          ? `WORM Audit Chain cryptographically verified (${res.verification.totalEvents} event${res.verification.totalEvents === 1 ? "" : "s"}, head #${res.verification.headSeq}).`
+          : `AUDIT CHAIN INTEGRITY FAILURE at seq #${res.verification.firstBrokenSeq}: ${res.verification.failureReason}`,
+      );
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Could not verify audit chain");
+    } finally {
+      setVerifyingChain(false);
+    }
+  };
+
+  const createLegalHold = async () => {
+    if (!posture || !holdReason.trim() || holdBusy) return;
+    setHoldBusy(true);
+    try {
+      await client.placeLegalHold(posture.tenant.id, holdReason.trim());
+      setHoldReason("");
+      notifyPostureChanged();
+      say("Placed compliance Legal Hold (workspace deletion & tenant offboarding are now blocked).");
+      await loadGovernance();
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Could not place legal hold");
+    } finally {
+      setHoldBusy(false);
+    }
+  };
+
+  const releaseHold = async (holdId: string) => {
+    if (!posture || holdBusy) return;
+    setHoldBusy(true);
+    try {
+      await client.releaseLegalHold(posture.tenant.id, holdId);
+      notifyPostureChanged();
+      say("Released Legal Hold and recorded immutable audit receipt.");
+      await loadGovernance();
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Could not release legal hold");
+    } finally {
+      setHoldBusy(false);
+    }
+  };
 
   const runFirewallSim = async (text = simText) => {
     if (!text.trim()) return;
@@ -131,6 +247,7 @@ export function EnterpriseGatewayView({
       .finally(() => setPolicyRead(true));
     void loadGateway();
     void runFirewallSim(SAMPLE_FIREWALL_NOTE);
+    void loadGovernance();
   }, []);
 
   const address = useRef<HTMLInputElement>(null);
@@ -266,6 +383,268 @@ export function EnterpriseGatewayView({
   const syncedEnterpriseSkills = overview.skills.filter((s) => s.status === "enterprise-synced");
   const deviceLabel = overview.device_name || "This Mac";
 
+  const governanceCard = posture ? (
+    <section className="panel-card" data-testid="lb-enterprise-governance-card">
+      <div className="panel-head">
+        <h2 className="panel-title">
+          <ShieldCheck size={15} /> Governance, Multi-Tenant Posture &amp; WORM Compliance Audit Trail
+        </h2>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+          <span className="chip pousse" data-testid="lb-posture-mode-chip">
+            {posture.deploymentMode} · {posture.isolationModel}
+          </span>
+          <span className={`chip ${auditChain?.valid ? "pousse" : "danger"}`} data-testid="lb-audit-chain-status">
+            {auditChain?.valid
+              ? `Chain Verified · ${auditChain.totalEvents} event${auditChain.totalEvents === 1 ? "" : "s"}`
+              : "Audit Chain Broken"}
+          </span>
+          <button
+            type="button"
+            className="btn sm"
+            disabled={verifyingChain}
+            onClick={() => void verifyAuditChainNow()}
+            data-testid="lb-verify-audit-btn"
+          >
+            <RefreshCw size={12} /> {verifyingChain ? "Verifying…" : "Verify Chain"}
+          </button>
+          <a
+            className="btn sm"
+            href={client.enterpriseAuditExportUrl("jsonl", posture.tenant.id)}
+            download="mercury-audit.jsonl"
+            data-testid="lb-export-audit-jsonl"
+          >
+            <Download size={12} /> NDJSON
+          </a>
+          <a
+            className="btn sm"
+            href={client.enterpriseAuditExportUrl("csv", posture.tenant.id)}
+            download="mercury-audit.csv"
+            data-testid="lb-export-audit-csv"
+          >
+            <FileSpreadsheet size={12} /> CSV
+          </a>
+        </div>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 8 }}>
+        <div className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
+          <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>Active Tenant</span>
+          <strong style={{ fontSize: 13 }}>{posture.tenant.name}</strong>
+          <span style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}>
+            {posture.tenant.id} · {posture.tenant.dataResidency}
+          </span>
+        </div>
+        <div className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
+          <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>Retention &amp; Financial DLP</span>
+          <strong className="tabular-num" style={{ fontSize: 13 }}>
+            {posture.tenant.config.retentionDays} days ·{" "}
+            {posture.tenant.config.enforceFinancialDlp ? "DLP Enforced" : "DLP Off"}
+          </strong>
+          <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>
+            {posture.tenant.config.airGapped ? "Air-Gapped Egress Lock" : "SSRF + Review Guarded"}
+          </span>
+        </div>
+        <div className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
+          <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>Ledger Head Hash (SHA-256)</span>
+          <strong className="audit-seq" style={{ fontSize: 13 }}>
+            Seq #{auditChain?.headSeq ?? 0}
+          </strong>
+          <span style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}>
+            {(auditChain?.headHash ?? "").slice(0, 18)}…
+          </span>
+        </div>
+        <div className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
+          <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>Compliance Legal Holds</span>
+          <strong className="tabular-num" style={{ fontSize: 13 }}>
+            {legalHolds.filter((h) => h.releasedAt === 0).length} Active
+          </strong>
+          <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>
+            Key v{posture.tenant.keyVersion} · Role: {posture.role}
+          </span>
+        </div>
+      </div>
+
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }} role="tablist" aria-label="Enterprise governance sections">
+          {(
+            [
+              ["audit", "Audit & Legal Holds"],
+              ["policy", "Policy & Quotas"],
+              ["access", "Members & API Tokens"],
+              ["lifecycle", "Backup & Lifecycle"],
+              ["onboard", "+ Onboard Tenant"],
+            ] as const
+          ).map(([tabId, label]) => (
+            <button
+              key={tabId}
+              type="button"
+              role="tab"
+              aria-selected={govTab === tabId}
+              className={`btn sm ${govTab === tabId ? "primary" : "ghost"}`}
+              onClick={() => setGovTab(tabId)}
+              data-testid={`lb-gov-tab-${tabId}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+          <span style={{ color: "var(--ink-muted)" }}>Tenant:</span>
+          <select
+            className="select"
+            value={posture.tenant.id}
+            onChange={(e) => void switchTenant(e.target.value)}
+            data-testid="lb-tenant-switcher"
+          >
+            {tenants.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name} ({t.id} · {t.isolationMode})
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <EnterpriseTenantControlPlane
+        posture={posture}
+        tenants={tenants}
+        activeTab={govTab}
+        activeLegalHoldsCount={legalHolds.filter((h) => h.releasedAt === 0).length}
+        onTenantSwitched={async (nextTid) => {
+          await loadGovernance(auditActionFilter, auditDecisionFilter, nextTid);
+          setGovTab("policy");
+          onRefresh();
+        }}
+        onRefreshGovernance={async () => {
+          await loadGovernance();
+        }}
+        say={say}
+      />
+
+      {govTab === "audit" ? (
+        <div className="split" style={{ gridTemplateColumns: "minmax(0, 1.4fr) minmax(260px, 0.85fr)", alignItems: "start" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <input
+                type="text"
+                className="input"
+                style={{ flex: 1, minWidth: 160 }}
+                placeholder="Filter by action (e.g. legal_hold.place, tenant.onboard)"
+                value={auditActionFilter}
+                onChange={(e) => setAuditActionFilter(e.target.value)}
+              />
+              <select
+                className="select"
+                value={auditDecisionFilter}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setAuditDecisionFilter(next);
+                  void loadGovernance(auditActionFilter, next);
+                }}
+              >
+                <option value="">All decisions</option>
+                <option value="ALLOW">ALLOW</option>
+                <option value="DENY">DENY</option>
+              </select>
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => void loadGovernance(auditActionFilter, auditDecisionFilter)}
+              >
+                Filter
+              </button>
+            </div>
+            {auditEvents.length === 0 ? (
+              <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
+                No tamper-evident WORM audit events recorded for this filter yet.
+              </p>
+            ) : (
+              <ul className="item-list" style={{ maxHeight: 240, overflowY: "auto" }} data-testid="lb-audit-events-list">
+                {auditEvents.map((ev) => (
+                  <li key={`${ev.tenantId}-${ev.seq}`} className="item-row" style={{ fontSize: 12 }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div>
+                        <span className="audit-seq" style={{ fontFamily: "var(--font-mono)", marginRight: 6 }}>
+                          #{ev.seq}
+                        </span>
+                        <strong>{ev.action}</strong>{" "}
+                        <span style={{ color: "var(--ink-muted)" }}>
+                          ({ev.resourceKind}:{ev.resourceId || "—"})
+                        </span>
+                      </div>
+                      <div className="audit-ts" style={{ fontSize: 11, color: "var(--ink-muted)", fontFamily: "var(--font-mono)" }}>
+                        {new Date(ev.tsMs).toISOString().slice(0, 19).replace("T", " ")}Z · caller={ev.callerId} · hash={ev.entryHash.slice(0, 12)}…
+                      </div>
+                    </div>
+                    <span className={`chip ${ev.decision === "DENY" ? "danger" : "pousse"}`}>
+                      {ev.decision}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <strong style={{ fontSize: 12.5, display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <Scale size={13} /> Legal Holds (Blocks Deletion &amp; Offboarding)
+            </strong>
+            <div style={{ display: "flex", gap: 6 }}>
+              <input
+                type="text"
+                className="input"
+                style={{ flex: 1 }}
+                placeholder="Matter / regulatory hold reason…"
+                value={holdReason}
+                onChange={(e) => setHoldReason(e.target.value)}
+                data-testid="lb-legal-hold-input"
+              />
+              <button
+                type="button"
+                className="btn sm"
+                disabled={holdBusy || !holdReason.trim()}
+                onClick={() => void createLegalHold()}
+                data-testid="lb-legal-hold-place-btn"
+              >
+                Place Hold
+              </button>
+            </div>
+            {legalHolds.length === 0 ? (
+              <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
+                No compliance legal holds placed on this tenant.
+              </p>
+            ) : (
+              <ul className="item-list" style={{ maxHeight: 190, overflowY: "auto" }}>
+                {legalHolds.map((hold) => (
+                  <li key={hold.id} className="item-row" style={{ fontSize: 12 }}>
+                    <div style={{ minWidth: 0 }}>
+                      <strong>{hold.reason}</strong>
+                      <div style={{ fontSize: 11, color: "var(--ink-muted)", fontFamily: "var(--font-mono)" }}>
+                        {hold.releasedAt === 0 ? "ACTIVE" : "RELEASED"} · by {hold.placedBy}
+                      </div>
+                    </div>
+                    {hold.releasedAt === 0 ? (
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        disabled={holdBusy}
+                        onClick={() => void releaseHold(hold.id)}
+                      >
+                        Release
+                      </button>
+                    ) : (
+                      <span className="chip">Released</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      ) : null}
+    </section>
+  ) : null;
+
   // Without an address there is no department server to show: a company is connected to instead.
   if (!hasDepartmentServer(enterprise) && !managedUrl) {
     if (!policyRead) return null;
@@ -287,6 +666,7 @@ export function EnterpriseGatewayView({
             <span className="chip">Done in Mercury on a Mac, in the list of workspaces</span>
           )}
         </header>
+        {governanceCard}
       </div>
     );
   }
@@ -318,6 +698,7 @@ export function EnterpriseGatewayView({
           )}
         </div>
       </header>
+      {governanceCard}
 
       {/* Sign-In / Connected Principal Card */}
       <section className="panel-card" data-testid="lb-enterprise-cloud-card">

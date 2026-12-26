@@ -127,6 +127,9 @@ async fn upload(State(state): State<CrewState>, Path(wid): Path<String>, form: M
     drop(reading);
     // A document that was not read is kept, and the window says so at once.
     let unread = details.unreadable.map(|why| why.sentence());
+    let upload_bytes = data.len() as i64;
+    let tid = state.request_tenant_id();
+    let wid_for_usage = wid.clone();
     let saved = state
         .edit(wid, move |ctx| {
             let audience =
@@ -164,6 +167,22 @@ async fn upload(State(state): State<CrewState>, Path(wid): Path<String>, form: M
             Ok(json!({"id": file.id, "knowledge": brain::add(ctx, entry, None)?.id, "unread": unread}))
         })
         .await?;
+    if saved.get("existing") != Some(&Value::Bool(true))
+        && let Some(artifact_id) = saved["id"].as_str()
+    {
+        let store = state.store.clone();
+        let idem = format!("upload:{artifact_id}");
+        tokio::task::spawn_blocking(move || {
+            let _ = crew_core::tenancy::record_usage(
+                &store,
+                &tid,
+                &idem,
+                "storage_upload_bytes",
+                upload_bytes,
+                json!({ "workspace": wid_for_usage }),
+            );
+        });
+    }
     Ok(Json(saved))
 }
 
@@ -225,9 +244,16 @@ fn part(range: &str, size: usize) -> Option<(usize, usize)> {
 }
 
 fn answer(file: Export, range: Option<&str>, inline: bool) -> Response {
-    let media = ["image/", "audio/", "video/"].iter().any(|kind| file.mime.starts_with(kind));
-    // Everything else could run in the window, so it is only ever saved.
-    let mode = if inline && media { "inline" } else { "attachment" };
+    let mime_lower = file.mime.to_ascii_lowercase();
+    let safe_image = matches!(
+        mime_lower.as_str(),
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "image/avif" | "image/bmp" | "image/x-icon"
+    );
+    let safe_av = (mime_lower.starts_with("audio/") || mime_lower.starts_with("video/"))
+        && !mime_lower.contains("xml")
+        && !mime_lower.contains("html");
+    // Everything else (including image/svg+xml, text/html, application/xhtml+xml) could run in the window, so it is only ever saved.
+    let mode = if inline && (safe_image || safe_av) { "inline" } else { "attachment" };
     let name: String = file
         .name
         .bytes()
