@@ -228,9 +228,7 @@ fn derive_hkdf_key(master_key: &[u8; 32], salt: &[u8], info: &[u8]) -> Result<Le
         .map_err(|_| "HKDF fill failed".to_string())?;
     let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes)
         .map_err(|_| "Failed to initialize AES-256-GCM key".to_string())?;
-    for b in &mut key_bytes {
-        *b = 0;
-    }
+    key_bytes.fill(0);
     std::hint::black_box(&key_bytes);
     Ok(LessSafeKey::new(unbound))
 }

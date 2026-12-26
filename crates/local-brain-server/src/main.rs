@@ -176,6 +176,7 @@ fn plain(why: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
 #[tokio::main]
 async fn program() -> launch::Outcome {
     let cli = Cli::parse();
+    #[cfg(feature = "desk")]
     let vault = cli.vault.clone();
     let vault_dir = cli.vault.unwrap_or_else(launch::default_vault);
     let log_format = cli.log_format.clone();

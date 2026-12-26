@@ -23,6 +23,25 @@ pub fn routes() -> Router<CrewState> {
 }
 
 async fn read(state: &CrewState, address: &str) -> std::result::Result<Page, Refusal> {
+    let tid = state.request_tenant_id();
+    let policy = guard::net::active_egress_policy_for_tenant(&tid);
+    if matches!(policy, workspace_core::tenant::EgressPolicy::AirGapped) {
+        return Err(Refusal(crew_core::Error::new(
+            403,
+            "Air-gapped deployment policy blocks all outbound network requests.",
+        )));
+    }
+    let test_site_loopback = cfg!(any(test, debug_assertions))
+        && state.deployment_mode != workspace_core::tenant::DeploymentMode::SaasMultiTenant
+        && url::Url::parse(address).ok().is_some_and(|u| {
+            let origin = u.origin().ascii_serialization();
+            state.store.config.sites.contains(&origin)
+        });
+    if !test_site_loopback {
+        guard::net::validate_outbound_url_with_policy(address, &policy)
+            .await
+            .map_err(|why| Refusal(crew_core::Error::new(403, why)))?;
+    }
     web::fetch_by_hand(&state.store.config, address).await.map_err(|failure| Refusal(failure.into()))
 }
 

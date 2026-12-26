@@ -44,6 +44,10 @@ required-features = ["desk"]
 name = "saas_live_isolation"
 path = "tests/saas_live_isolation.rs"
 
+[[test]]
+name = "security_pentest"
+path = "tests/security_pentest.rs"
+
 [dependencies]
 agent-engine.workspace = true
 anyhow = "1"

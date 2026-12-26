@@ -144,6 +144,7 @@ impl TenantStorePool {
                 "INSERT OR IGNORE INTO members(workspace, address, role, prefs) VALUES(?, ?, 'owner', '{}')",
                 params![ws_id, owner],
             )?;
+            crate::agents::lead(&crate::store::Ctx::new(db, ws_id, owner, &store.config)?)?;
             Ok(())
         })
     }

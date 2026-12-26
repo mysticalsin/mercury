@@ -466,7 +466,10 @@ pub fn resolve_principal(
     entering_via_launch: bool,
 ) -> Result<Option<AuthenticatedPrincipal>> {
     if entering_via_launch {
-        let tid = header_tenant.unwrap_or(LOCAL_TENANT_ID).to_string();
+        let tid = match header_tenant {
+            Some(raw) => TenantId::parse(raw).map_err(|e| Error::new(400, e))?.as_str().to_string(),
+            None => LOCAL_TENANT_ID.to_string(),
+        };
         return Ok(Some(AuthenticatedPrincipal {
             actor: default_actor.to_string(),
             tenant_id: tid,
@@ -482,7 +485,10 @@ pub fn resolve_principal(
 
     // 1. Launch token / bootstrap cookie
     if launch_matches(token) {
-        let tid = header_tenant.unwrap_or(LOCAL_TENANT_ID).to_string();
+        let tid = match header_tenant {
+            Some(raw) => TenantId::parse(raw).map_err(|e| Error::new(400, e))?.as_str().to_string(),
+            None => LOCAL_TENANT_ID.to_string(),
+        };
         return Ok(Some(AuthenticatedPrincipal {
             actor: default_actor.to_string(),
             tenant_id: tid,

@@ -2,7 +2,8 @@
 //! Scoped Principal API Tokens, Selective Single-Tenant Backup/Restore, Usage Metering,
 //! and WORM Audit Trail HTTP API.
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -51,30 +52,54 @@ struct RequestIdentity {
     trace_id: String,
 }
 
-fn capture_identity(state: &CrewState, headers: &HeaderMap) -> RequestIdentity {
-    let trace_id = headers
-        .get("x-request-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 128)
-        .map(String::from)
-        .unwrap_or_else(|| state.request_trace_id());
-    if let Some(p) = crate::auth::current_principal() {
-        RequestIdentity {
-            actor: p.actor,
-            is_launch_token: p.is_launch_token,
-            bound_tenant_id: (!p.is_launch_token).then_some(p.tenant_id),
-            auth_method: p.auth_method,
-            trace_id,
+impl FromRequestParts<CrewState> for RequestIdentity {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &CrewState,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        let trace_id = parts
+            .headers
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .map(String::from)
+            .unwrap_or_else(|| state.request_trace_id());
+
+        if let Some(p) = crate::auth::current_principal()
+            .or_else(|| parts.extensions.get::<crate::auth::AuthenticatedPrincipal>().cloned())
+        {
+            return Ok(RequestIdentity {
+                actor: p.actor,
+                is_launch_token: p.is_launch_token,
+                bound_tenant_id: (!p.is_launch_token).then_some(p.tenant_id),
+                auth_method: p.auth_method,
+                trace_id,
+            });
         }
-    } else {
-        RequestIdentity {
+
+        // Behind Opus's hosted `door`, only the server owner holds platform-admin onboarding privilege.
+        if let Some(visit) = parts.extensions.get::<crate::door::Visit>() {
+            return Ok(RequestIdentity {
+                actor: state.request_actor(),
+                is_launch_token: visit.owner,
+                bound_tenant_id: (!visit.owner).then(|| state.request_tenant_id()),
+                auth_method: "door_session".into(),
+                trace_id,
+            });
+        }
+
+        // Fail closed when neither `AuthenticatedPrincipal` nor `Visit` is present in server modes.
+        let local_desktop = state.deployment_mode == DeploymentMode::LocalDesktop;
+        Ok(RequestIdentity {
             actor: state.request_actor(),
-            is_launch_token: true,
-            bound_tenant_id: None,
+            is_launch_token: local_desktop,
+            bound_tenant_id: (!local_desktop).then(|| state.request_tenant_id()),
             auth_method: state.request_auth_method(),
             trace_id,
-        }
+        })
     }
 }
 
@@ -119,8 +144,7 @@ fn resolve_admin_context(s: &Inner, tid: &str, id: &RequestIdentity) -> Result<T
 }
 
 /// Governance & Compliance Posture summary surfaced in the persistent operator status chrome.
-async fn posture(State(state): State<CrewState>, headers: HeaderMap) -> Reply {
-    let id = capture_identity(&state, &headers);
+async fn posture(State(state): State<CrewState>, id: RequestIdentity, headers: HeaderMap) -> Reply {
     let tid = target_tenant(&id, &headers, None);
     state
         .run(move |s| {
@@ -150,8 +174,7 @@ async fn posture(State(state): State<CrewState>, headers: HeaderMap) -> Reply {
         .await
 }
 
-async fn list_tenants(State(state): State<CrewState>, headers: HeaderMap) -> Reply {
-    let id = capture_identity(&state, &headers);
+async fn list_tenants(State(state): State<CrewState>, id: RequestIdentity) -> Reply {
     state
         .run(move |s| {
             let tenants = tenancy::list_tenants_for_actor(&s.store, &id.actor, s.deployment_mode)?;
@@ -162,10 +185,9 @@ async fn list_tenants(State(state): State<CrewState>, headers: HeaderMap) -> Rep
 
 async fn onboard_tenant(
     State(state): State<CrewState>,
-    headers: HeaderMap,
+    id: RequestIdentity,
     Body(input): Body<OnboardTenantInput>,
 ) -> Reply<Response> {
-    let id = capture_identity(&state, &headers);
     let owner_addr = input.owner_address.trim().to_ascii_lowercase();
     let ws_name = input
         .initial_workspace_name
@@ -221,6 +243,7 @@ async fn onboard_tenant(
     };
     Ok((
         status,
+        [(header::CACHE_CONTROL, "no-store")],
         Json(json!({
             "ok": true,
             "result": result,
@@ -233,9 +256,8 @@ async fn onboard_tenant(
 async fn get_tenant(
     State(state): State<CrewState>,
     Path(tid): Path<String>,
-    headers: HeaderMap,
+    id: RequestIdentity,
 ) -> Reply {
-    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
@@ -249,9 +271,8 @@ async fn get_tenant(
 async fn get_config(
     State(state): State<CrewState>,
     Path(tid): Path<String>,
-    headers: HeaderMap,
+    id: RequestIdentity,
 ) -> Reply {
-    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
@@ -264,14 +285,16 @@ async fn get_config(
 async fn update_config(
     State(state): State<CrewState>,
     Path(tid): Path<String>,
-    headers: HeaderMap,
+    id: RequestIdentity,
     Body(config): Body<TenantConfig>,
 ) -> Reply {
-    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
             let tenant = tenancy::update_tenant_config(&s.store, &ctx, config)?;
+            // Propagate live Air-Gap / egress policy updates immediately without restart (Finding #9).
+            let policy = guard::net::egress_policy_for(s.deployment_mode, tenant.config.air_gapped);
+            guard::net::set_tenant_egress_policy(&tenant.id, policy);
             Ok(Json(json!({ "ok": true, "tenant": tenant })))
         })
         .await
@@ -280,9 +303,8 @@ async fn update_config(
 async fn get_quotas(
     State(state): State<CrewState>,
     Path(tid): Path<String>,
-    headers: HeaderMap,
+    id: RequestIdentity,
 ) -> Reply {
-    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
@@ -295,10 +317,9 @@ async fn get_quotas(
 async fn update_quotas(
     State(state): State<CrewState>,
     Path(tid): Path<String>,
-    headers: HeaderMap,
+    id: RequestIdentity,
     Body(quotas): Body<TenantQuotaPolicy>,
 ) -> Reply {
-    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
@@ -313,9 +334,8 @@ async fn update_quotas(
 async fn list_members(
     State(state): State<CrewState>,
     Path(tid): Path<String>,
-    headers: HeaderMap,
+    id: RequestIdentity,
 ) -> Reply {
-    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
@@ -335,10 +355,9 @@ struct SetMemberReq {
 async fn set_member(
     State(state): State<CrewState>,
     Path(tid): Path<String>,
-    headers: HeaderMap,
+    id: RequestIdentity,
     Body(req): Body<SetMemberReq>,
 ) -> Reply {
-    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
@@ -351,9 +370,8 @@ async fn set_member(
 async fn list_tokens(
     State(state): State<CrewState>,
     Path(tid): Path<String>,
-    headers: HeaderMap,
+    id: RequestIdentity,
 ) -> Reply {
-    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
@@ -375,25 +393,28 @@ struct CreateTokenReq {
 async fn create_token(
     State(state): State<CrewState>,
     Path(tid): Path<String>,
-    headers: HeaderMap,
+    id: RequestIdentity,
     Body(req): Body<CreateTokenReq>,
 ) -> Reply<Response> {
-    let id = capture_identity(&state, &headers);
     let created = state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
             tenancy::create_principal_token(&s.store, &ctx, &req.actor, &req.label, req.expires_in_secs)
         })
         .await?;
-    Ok((StatusCode::CREATED, Json(json!({ "ok": true, "created": created }))).into_response())
+    Ok((
+        StatusCode::CREATED,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "ok": true, "created": created })),
+    )
+        .into_response())
 }
 
 async fn revoke_token(
     State(state): State<CrewState>,
     Path((tid, token_id)): Path<(String, String)>,
-    headers: HeaderMap,
+    id: RequestIdentity,
 ) -> Reply {
-    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
@@ -412,10 +433,9 @@ struct CreateTenantWorkspaceReq {
 async fn create_workspace(
     State(state): State<CrewState>,
     Path(tid): Path<String>,
-    headers: HeaderMap,
+    id: RequestIdentity,
     Body(req): Body<CreateTenantWorkspaceReq>,
 ) -> Reply<Response> {
-    let id = capture_identity(&state, &headers);
     let wid = state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
@@ -465,10 +485,9 @@ struct ReasonReq {
 async fn suspend_tenant(
     State(state): State<CrewState>,
     Path(tid): Path<String>,
-    headers: HeaderMap,
+    id: RequestIdentity,
     Body(req): Body<ReasonReq>,
 ) -> Reply {
-    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
@@ -481,10 +500,9 @@ async fn suspend_tenant(
 async fn offboard_tenant(
     State(state): State<CrewState>,
     Path(tid): Path<String>,
-    headers: HeaderMap,
+    id: RequestIdentity,
     Body(req): Body<ReasonReq>,
 ) -> Reply {
-    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
@@ -503,9 +521,8 @@ async fn offboard_tenant(
 async fn list_legal_holds(
     State(state): State<CrewState>,
     Path(tid): Path<String>,
-    headers: HeaderMap,
+    id: RequestIdentity,
 ) -> Reply {
-    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
@@ -526,10 +543,9 @@ struct PlaceLegalHoldReq {
 async fn place_legal_hold(
     State(state): State<CrewState>,
     Path(tid): Path<String>,
-    headers: HeaderMap,
+    id: RequestIdentity,
     Body(req): Body<PlaceLegalHoldReq>,
 ) -> Reply<Response> {
-    let id = capture_identity(&state, &headers);
     let hold = state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
@@ -542,9 +558,8 @@ async fn place_legal_hold(
 async fn release_legal_hold(
     State(state): State<CrewState>,
     Path((tid, hold_id)): Path<(String, String)>,
-    headers: HeaderMap,
+    id: RequestIdentity,
 ) -> Reply {
-    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
@@ -557,16 +572,13 @@ async fn release_legal_hold(
 async fn backup_tenant(
     State(state): State<CrewState>,
     Path(tid): Path<String>,
-    headers: HeaderMap,
+    id: RequestIdentity,
 ) -> Reply {
-    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
-            let data_store = s
-                .tenant_pool
-                .store_for_tenant(ctx.tenant_id().as_str())
-                .unwrap_or_else(|_| s.store.clone());
+            // Fail closed: never silently fall back to control-plane DB if Bridged DB fails to open (Finding #7).
+            let data_store = s.tenant_pool.store_for_tenant(ctx.tenant_id().as_str())?;
             let snapshot = tenancy::export_tenant_snapshot_with_data_store(&s.store, &data_store, &ctx)?;
             Ok(Json(json!({ "ok": true, "snapshot": snapshot })))
         })
@@ -576,17 +588,14 @@ async fn backup_tenant(
 async fn restore_tenant(
     State(state): State<CrewState>,
     Path(tid): Path<String>,
-    headers: HeaderMap,
+    id: RequestIdentity,
     Body(snapshot): Body<TenantSnapshot>,
 ) -> Reply {
-    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
-            let data_store = s
-                .tenant_pool
-                .store_for_tenant(ctx.tenant_id().as_str())
-                .unwrap_or_else(|_| s.store.clone());
+            // Fail closed: never silently restore into control-plane DB if Bridged DB fails to open (Finding #7).
+            let data_store = s.tenant_pool.store_for_tenant(ctx.tenant_id().as_str())?;
             let restored =
                 tenancy::restore_tenant_snapshot_with_data_store(&s.store, &data_store, &ctx, &snapshot)?;
             Ok(Json(json!({ "ok": true, "restoredEntries": restored })))
@@ -608,17 +617,14 @@ fn default_true() -> bool {
 async fn rotate_key(
     State(state): State<CrewState>,
     Path(tid): Path<String>,
-    headers: HeaderMap,
+    id: RequestIdentity,
     Body(req): Body<RotateKeyReq>,
 ) -> Reply {
-    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
-            let data_store = s
-                .tenant_pool
-                .store_for_tenant(ctx.tenant_id().as_str())
-                .unwrap_or_else(|_| s.store.clone());
+            // Fail closed: never silently rotate/rewrap control-plane DB if Bridged DB fails to open (Finding #7).
+            let data_store = s.tenant_pool.store_for_tenant(ctx.tenant_id().as_str())?;
             let report = tenancy::rotate_tenant_key(&s.store, &data_store, &ctx, req.rewrap_existing)?;
             Ok(Json(json!({ "ok": true, "rotation": report })))
         })
@@ -628,17 +634,15 @@ async fn rotate_key(
 async fn tenant_usage(
     State(state): State<CrewState>,
     Path(tid): Path<String>,
-    headers: HeaderMap,
+    id: RequestIdentity,
 ) -> Reply {
-    let id = capture_identity(&state, &headers);
     state
         .run(move |s| {
             let ctx = resolve_admin_context(s, &tid, &id)?;
             let mut summary = tenancy::usage_summary(&s.store, ctx.tenant_id().as_str())?;
-            if let Ok(data_store) = s.tenant_pool.store_for_tenant(ctx.tenant_id().as_str())
-                && data_store.path() != s.store.path()
-                && let Ok(extra) = tenancy::usage_summary(&data_store, ctx.tenant_id().as_str())
-            {
+            let data_store = s.tenant_pool.store_for_tenant(ctx.tenant_id().as_str())?;
+            if data_store.path() != s.store.path() {
+                let extra = tenancy::usage_summary(&data_store, ctx.tenant_id().as_str())?;
                 for (metric, units) in extra.totals_by_metric {
                     *summary.totals_by_metric.entry(metric).or_insert(0) += units;
                 }
@@ -651,10 +655,10 @@ async fn tenant_usage(
 
 async fn list_audit(
     State(state): State<CrewState>,
+    id: RequestIdentity,
     headers: HeaderMap,
     Query(mut query): Query<AuditQuery>,
 ) -> Reply {
-    let id = capture_identity(&state, &headers);
     let tid = target_tenant(&id, &headers, query.tenant_id.as_deref());
     query.tenant_id = Some(tid.clone());
     state
@@ -677,10 +681,10 @@ struct TenantQuery {
 
 async fn verify_audit(
     State(state): State<CrewState>,
+    id: RequestIdentity,
     headers: HeaderMap,
     Query(q): Query<TenantQuery>,
 ) -> Reply {
-    let id = capture_identity(&state, &headers);
     let tid = target_tenant(&id, &headers, q.tenant_id.as_deref());
     state
         .run(move |s| {
@@ -694,10 +698,10 @@ async fn verify_audit(
 
 async fn export_audit(
     State(state): State<CrewState>,
+    id: RequestIdentity,
     headers: HeaderMap,
     Query(q): Query<TenantQuery>,
 ) -> Reply<Response> {
-    let id = capture_identity(&state, &headers);
     let tid = target_tenant(&id, &headers, q.tenant_id.as_deref());
     let fmt = q.format.unwrap_or_else(|| "jsonl".into()).to_ascii_lowercase();
     let (content_type, ext, body) = state
@@ -722,6 +726,7 @@ async fn export_audit(
     let headers = [
         (header::CONTENT_TYPE, content_type.to_string()),
         (header::CONTENT_DISPOSITION, disp),
+        (header::CACHE_CONTROL, "no-store".to_string()),
     ];
     Ok((headers, body).into_response())
 }

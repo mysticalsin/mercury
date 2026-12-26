@@ -321,6 +321,8 @@ async fn nobody_reaches_what_is_somebody_elses() {
                     let expected = match (who, name) {
                         // AI tools post here with a key; a session is not one.
                         _ if rule.path == "/mcp" => status == if method == Method::POST { 401 } else { 405 },
+                        // Liveness probe answered directly by the outer door on GET.
+                        _ if rule.path == "/healthz" => status == if method == Method::GET { 200 } else { 405 },
                         // A page of the interface folder, not a route.
                         _ if !rule.path.starts_with("/api/") && rule.path != "/mcp" => status == 404,
                         (Who::Never, _) => status == 404,

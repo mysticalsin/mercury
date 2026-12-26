@@ -514,10 +514,16 @@ pub fn export_audit_csv(store: &Store, tenant_id: &str) -> Result<String> {
         },
     )?;
     let esc = |s: &str| {
-        if s.contains([',', '"', '\n', '\r']) {
-            format!("\"{}\"", s.replace('"', "\"\""))
+        // OWASP CSV Formula Injection defense: neutralize spreadsheet formula prefixes.
+        let safe = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+            format!("'{s}")
         } else {
             s.to_string()
+        };
+        if safe.contains([',', '"', '\n', '\r']) {
+            format!("\"{}\"", safe.replace('"', "\"\""))
+        } else {
+            safe
         }
     };
     let mut out = String::from(

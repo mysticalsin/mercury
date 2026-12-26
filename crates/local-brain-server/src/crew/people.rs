@@ -552,11 +552,7 @@ async fn org_history(State(state): State<CrewState>, Path(wid): Path<String>) ->
 
 async fn storage_usage(State(state): State<CrewState>, Path(wid): Path<String>) -> Reply {
     let tid = state.request_tenant_id();
-    let database = state
-        .tenant_pool
-        .store_for_tenant(&tid)
-        .map(|s| s.path().to_path_buf())
-        .unwrap_or_else(|_| state.store.path().to_path_buf());
+    let database = state.tenant_pool.store_for_tenant(&tid)?.path().to_path_buf();
     state.view(wid, move |ctx| storage::measure(ctx, &database).map(Json)).await
 }
 
@@ -655,8 +651,22 @@ async fn ask_outside(
     let (agent, folder) =
         state.view(wid.clone(), move |ctx| Ok((ctx.own(&id, "outside")?, data_folder(ctx)))).await?;
     let access = outside::access(&folder, &agent.view())?;
-    let (store, actor) = (state.store.clone(), state.actor.clone());
+    let (actor, tid) = (state.request_actor(), state.request_tenant_id());
     let (endpoint, name) = (agent.text("endpoint").to_string(), agent.text("name").to_string());
+    // Enforce per-tenant Air-Gap / egress policy before contacting external agents (Finding #13).
+    let policy = guard::net::active_egress_policy_for_tenant(&tid);
+    if matches!(policy, workspace_core::tenant::EgressPolicy::AirGapped) {
+        return Err(super::Refusal(Error::new(
+            403,
+            "Air-gapped deployment policy blocks outbound requests to outside agents.",
+        )));
+    }
+    if state.deployment_mode == workspace_core::tenant::DeploymentMode::SaasMultiTenant {
+        guard::net::validate_outbound_url_with_policy(&endpoint, &policy)
+            .await
+            .map_err(|why| super::Refusal(Error::new(403, why)))?;
+    }
+    let store = state.tenant_pool.store_for_tenant(&tid)?;
     let words = json!(&*p.prompt);
     let act = Act { kind: "send", agent: &name, destination: &endpoint, ..Act::default() };
     let note = |act: Act| store.write(|db| actions::append(db, &actor, &act));

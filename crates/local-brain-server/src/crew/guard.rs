@@ -323,6 +323,36 @@ pub(crate) async fn sized(request: Request, next: Next) -> Response {
     }
 }
 
+enum Entered {
+    Launch(Response),
+    Principal(Response),
+}
+
+impl Entered {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Launch(r) | Self::Principal(r) => r,
+        }
+    }
+
+    fn is_launch(&self) -> bool {
+        matches!(self, Self::Launch(_))
+    }
+}
+
+fn cookie_secure_attr(request: &Request) -> &'static str {
+    if request
+        .headers()
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
+    {
+        "; Secure"
+    } else {
+        ""
+    }
+}
+
 /// `GET /?k=<token>` trades the token for a cookie, so it leaves the address bar.
 pub(super) fn enter(expected: &Token, port: u16, request: &Request) -> Option<Response> {
     let query = request.uri().query().filter(|_| request.uri().path() == "/" && request.method() == Method::GET)?;
@@ -330,21 +360,24 @@ pub(super) fn enter(expected: &Token, port: u16, request: &Request) -> Option<Re
     if !expected.matches(token) {
         return None;
     }
-    let cookie = format!("{}={token}; HttpOnly; SameSite=Strict; Path=/", cookie_name(port));
+    let secure = cookie_secure_attr(request);
+    let cookie = format!("{}={token}; HttpOnly; SameSite=Strict; Path=/{secure}", cookie_name(port));
     Some((StatusCode::SEE_OTHER, [(header::LOCATION, "/"), (header::SET_COOKIE, &cookie)]).into_response())
 }
 
-fn enter_with_store(state: &CrewState, request: &Request) -> Option<Response> {
+fn enter_with_store(state: &CrewState, request: &Request) -> Option<Entered> {
     if let Some(resp) = enter(&state.token, state.client.port, request) {
-        return Some(resp);
+        return Some(Entered::Launch(resp));
     }
     let query = request.uri().query().filter(|_| request.uri().path() == "/" && request.method() == Method::GET)?;
     let token = query.split('&').find_map(|pair| pair.strip_prefix("k="))?;
     if token.starts_with("merc_pat_")
         && tenancy::authenticate_principal_token(&state.store, token).ok().flatten().is_some()
     {
-        let cookie = format!("{}={token}; HttpOnly; SameSite=Strict; Path=/", cookie_name(state.client.port));
-        return Some((StatusCode::SEE_OTHER, [(header::LOCATION, "/"), (header::SET_COOKIE, &cookie)]).into_response());
+        let secure = cookie_secure_attr(request);
+        let cookie = format!("{}={token}; HttpOnly; SameSite=Strict; Path=/{secure}", cookie_name(state.client.port));
+        let resp = (StatusCode::SEE_OTHER, [(header::LOCATION, "/"), (header::SET_COOKIE, &cookie)]).into_response();
+        return Some(Entered::Principal(resp));
     }
     None
 }
@@ -361,13 +394,21 @@ pub async fn check(State(state): State<CrewState>, mut request: Request, next: N
         auth::refresh_jwks_if_needed().await;
     }
     let entering = enter_with_store(&state, &request);
-    let admitted = admit(&state, &request, entering.is_some()).and_then(|principal| {
-        fits(&request)?;
-        Ok(principal)
-    });
+    let entering_via_launch = entering.as_ref().is_some_and(Entered::is_launch);
+    let admitted = if matches!(entering, Some(Entered::Principal(_))) {
+        // Principal entry already verified the merc_pat_ token and only checks Host/Origin/size.
+        addressed_mode(request.headers(), state.deployment_mode)
+            .and_then(|()| fits(&request))
+            .map(|()| None)
+    } else {
+        admit(&state, &request, entering_via_launch).and_then(|principal| {
+            fits(&request)?;
+            Ok(principal)
+        })
+    };
     let mut response = match (admitted, entering) {
         (Err(refusal), _) => refusal.into_response(),
-        (Ok(_), Some(response)) => response,
+        (Ok(_), Some(entered)) => entered.into_response(),
         (Ok(Some(principal)), None) => {
             if let Some(throttled) = check_rate_limit(&state, &principal, &path) {
                 throttled
