@@ -677,6 +677,7 @@ export function EnterpriseTenantControlPlane({
               <input
                 type="email"
                 className="input"
+                style={{ minWidth: 0 }}
                 placeholder="Active member email"
                 value={tokenActor}
                 onChange={(e) => setTokenActor(e.target.value)}
@@ -685,7 +686,8 @@ export function EnterpriseTenantControlPlane({
               <input
                 type="text"
                 className="input"
-                placeholder="Token label (e.g. Risk Desk CI)"
+                style={{ minWidth: 0 }}
+                placeholder="Token label (e.g. Risk CI)"
                 value={tokenLabel}
                 onChange={(e) => setTokenLabel(e.target.value)}
                 data-testid="lb-token-label-input"

@@ -565,3 +565,18 @@ it("puts a first task from Run setup again under the words already in the chat",
   await waitFor(() => expect(dialog().open).toBe(false));
   await waitFor(() => expect(box().value).toBe("half written message\nPlan the launch"));
 });
+
+it("does not interrupt Enterprise governance onboarding with the personal first-run dialog", async () => {
+  await firstVisit();
+  escape();
+  await waitFor(() => expect(dialog().open).toBe(false));
+  const { navigate, applyRoute, s, draw } = await import("../shell/state.js" as string);
+  navigate("mind/enterprise");
+  s.ws.personal.setup = false;
+  draw();
+  expect(dialog().open).toBe(false);
+  applyRoute();
+  draw();
+  expect(dialog().open).toBe(false);
+});
+

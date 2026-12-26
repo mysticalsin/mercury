@@ -593,8 +593,8 @@ export function EnterpriseGatewayView({
               <input
                 type="text"
                 className="input"
-                style={{ flex: 1 }}
-                placeholder="Matter / regulatory hold reason…"
+                style={{ flex: 1, minWidth: 0 }}
+                placeholder="Hold reason (e.g. FINMA Audit)"
                 value={holdReason}
                 onChange={(e) => setHoldReason(e.target.value)}
                 data-testid="lb-legal-hold-input"

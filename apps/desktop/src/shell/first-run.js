@@ -80,7 +80,8 @@ function keep(step,box){
 on('setup-again',()=>begin(true))
 window.addEventListener('workspace-changing',()=>{visit=null})
 afterDraw(()=>{
-  if(!s.ws||s.busy||window.mercuryCompanion)return
+  const onEnterprise=(s.page==='mind'&&s.id==='enterprise')||/^#mind\/enterprise(\/|$)/.test(location.hash)
+  if(!s.ws||s.busy||window.mercuryCompanion||onEnterprise)return
   // The coding chats have the dialog for a moment. Setup comes back when it closes.
   if(visit?.aside&&$('#dialog[open]'))return
   // Asked for again from Settings: it ends when its dialog closes, and nothing reopens it.
