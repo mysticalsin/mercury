@@ -1,0 +1,37 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mercury-enterprise-strict
+  namespace: mercury
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mercury
+      app.kubernetes.io/component: server
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Permit traffic ONLY from the cluster ingress gateway and Prometheus scraper namespace.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-gateway
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 47200
+  egress:
+    # Default-deny all outbound traffic (including 169.254.169.254 IMDS).
+    # Allow ONLY in-cluster DNS resolution; operators explicitly add approved corporate LLM / bridge CIDRs.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

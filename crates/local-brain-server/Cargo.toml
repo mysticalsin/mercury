@@ -16,7 +16,15 @@ name = "local-brain"
 path = "src/main.rs"
 
 [[test]]
+name = "adversarial_swarm"
+path = "tests/adversarial_swarm.rs"
+
+[[test]]
 name = "all"
+
+[[test]]
+name = "architecture_boundaries"
+path = "tests/architecture_boundaries.rs"
 
 [[test]]
 name = "crew"
@@ -31,6 +39,10 @@ path = "tests/door/main.rs"
 name = "floor"
 path = "tests/floor.rs"
 required-features = ["desk"]
+
+[[test]]
+name = "saas_live_isolation"
+path = "tests/saas_live_isolation.rs"
 
 [dependencies]
 agent-engine.workspace = true

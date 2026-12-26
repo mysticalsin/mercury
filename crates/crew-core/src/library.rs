@@ -62,6 +62,7 @@ pub fn store_upload(
 ) -> Result<Entry> {
     check_audience(ctx, audience)?;
     crate::headroom::ask(ctx.db, ctx.config, &ctx.actor, data.len() as u64)?;
+    crate::tenancy::enforce_storage_quota(ctx.db, &ctx.wid, data.len() as u64)?;
     let mut fields = details.fields();
     let known = json!({"name": filename(name)?, "room": audience.room, "agent": audience.agent, "maker": "",
         "job": "", "thread": "", "uploaded": true, "working": false});
@@ -71,7 +72,8 @@ pub fn store_upload(
         }
     }
     let item = ctx.create("artifact", fields, &audience.scope)?;
-    ctx.db.execute("INSERT INTO binaries VALUES(?,?)", params![item.id, data])?;
+    let sealed = crate::dek::encrypt_blob(ctx.db, &ctx.wid, &item.id, data)?;
+    ctx.db.execute("INSERT INTO binaries VALUES(?,?)", params![item.id, sealed])?;
     Ok(item)
 }
 
@@ -79,15 +81,27 @@ pub fn store_upload(
 /// on disk is not one of them, as it changes with the folder.
 pub fn same_files(ctx: &Ctx, audience: &Audience, data: &[u8]) -> Result<Vec<Entry>> {
     check_audience(ctx, audience)?;
-    let sql = "SELECT b.entry FROM binaries b JOIN entries e ON e.id=b.entry WHERE e.workspace=?1 AND e.owner=?2 \
-               AND e.kind='artifact' AND length(b.content)=length(?3) AND b.content=?3 ORDER BY e.rowid";
-    let found = ctx
+    // Support both legacy plaintext blobs (`len`) and `MDEK1\0` AES-256-GCM enveloped blobs (`len + 38`).
+    let plain_len = data.len() as i64;
+    let enc_len = plain_len.saturating_add(38);
+    let sql = "SELECT b.entry, b.content FROM binaries b JOIN entries e ON e.id=b.entry \
+               WHERE e.workspace=?1 AND e.owner=?2 AND e.kind='artifact' \
+                 AND (length(b.content)=?3 OR length(b.content)=?4) ORDER BY e.rowid";
+    let candidates = ctx
         .db
         .prepare_cached(sql)?
-        .query_map(params![ctx.wid, ctx.actor, data], |r| r.get::<_, String>(0))?
+        .query_map(params![ctx.wid, ctx.actor, plain_len, enc_len], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut files = vec![];
-    for id in found {
+    for (id, stored) in candidates {
+        let Ok(plain) = crate::dek::decrypt_blob(ctx.db, &ctx.wid, &id, &stored) else {
+            continue;
+        };
+        if plain != data {
+            continue;
+        }
         let file = ctx.find(&id)?;
         let same = file.scope == audience.scope
             && file.text("room") == audience.room
@@ -99,11 +113,15 @@ pub fn same_files(ctx: &Ctx, audience: &Audience, data: &[u8]) -> Result<Vec<Ent
     Ok(files)
 }
 
-/// The bytes of an uploaded file.
+/// The bytes of an uploaded file (transparently decrypted with its tenant DEK).
 pub fn content(ctx: &Ctx, artifact: &str) -> Result<Vec<u8>> {
     let read = "SELECT content FROM binaries WHERE entry=?";
-    let data = ctx.db.query_row(read, [artifact], |r| r.get(0)).optional()?;
-    data.ok_or_else(|| Error::new(422, "The original file is unavailable."))
+    let stored: Vec<u8> = ctx
+        .db
+        .query_row(read, [artifact], |r| r.get(0))
+        .optional()?
+        .ok_or_else(|| Error::new(422, "The original file is unavailable."))?;
+    crate::dek::decrypt_blob(ctx.db, &ctx.wid, artifact, &stored)
 }
 
 #[derive(Clone, Debug, Default)]

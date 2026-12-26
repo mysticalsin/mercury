@@ -1,0 +1,14 @@
+# Standardized cargo-nextest profiles for local runs and CI.
+[profile.default]
+status-level = "pass"
+final-status-level = "slow"
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[profile.ci]
+# Surface all test failures in one CI run instead of stopping at the first failure.
+fail-fast = false
+# Retry transient port/timing flakes once and report them clearly as flaky.
+retries = 1
+status-level = "pass"
+final-status-level = "flaky"
+slow-timeout = { period = "30s", terminate-after = 4 }

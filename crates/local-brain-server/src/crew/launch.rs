@@ -200,18 +200,49 @@ pub struct Mercury {
     voice: Option<Arc<voice::Voice>>,
     /// The open notes folder, which a switch changes.
     notes: Option<Arc<RwLock<WorkspaceVault>>>,
+    app_closing: Option<tokio_util::sync::CancellationToken>,
     token: String,
 }
 
 impl Mercury {
     /// The workspace, the vault and the interface behind one sign-in. `port` is the one already bound.
     pub fn open(vault: WorkspaceVault, program: String, port: u16, ui: Option<PathBuf>) -> Result<Self> {
-        let (db, root) = (workspace_file(vault.root())?, vault.root().to_path_buf());
+        Self::open_with_mode(vault, program, port, ui, workspace_core::tenant::DeploymentMode::LocalDesktop)
+    }
+
+    pub fn open_with_mode(
+        vault: WorkspaceVault,
+        program: String,
+        port: u16,
+        ui: Option<PathBuf>,
+        mode: workspace_core::tenant::DeploymentMode,
+    ) -> Result<Self> {
+        let db = workspace_file(vault.root())?;
+        Self::open_with_mode_and_db(vault, db, program, port, ui, mode)
+    }
+
+    /// Opens Mercury with explicit `DeploymentMode` and SQLite path (hermetic for tests and containers).
+    pub fn open_with_mode_and_db(
+        vault: WorkspaceVault,
+        db: PathBuf,
+        program: String,
+        port: u16,
+        ui: Option<PathBuf>,
+        mode: workspace_core::tenant::DeploymentMode,
+    ) -> Result<Self> {
+        let root = vault.root().to_path_buf();
         let token = token()?;
         if let Some(app) = recovery::router(&db, port, &token)? {
             return Ok(Self::damaged(app, token));
         }
-        let vault = AppState::new(vault, program, format!("http://127.0.0.1:{port}"));
+        let metrics = crate::telemetry::Metrics::new(mode);
+        let app_state = AppState::with_mode_and_metrics(
+            vault,
+            program,
+            format!("http://127.0.0.1:{port}"),
+            mode,
+            metrics.clone(),
+        );
         let config = Config {
             models: RwLock::new(models()),
             meaning: Some(workspace_core::embed::installed),
@@ -219,10 +250,11 @@ impl Mercury {
             user: workspaces::LOCAL.into(),
             vault: Some(root),
             // Shared, so a switch of vaults reaches the agents together with the privacy setting.
-            notebook: Some(vault.vault.clone()),
+            notebook: Some(app_state.vault.clone()),
             ..Config::default()
         };
-        let state = CrewState::open(db, config, port, &token)?;
+        let state = CrewState::open_with_mode(db, config, port, &token, mode, metrics.clone())?;
+        let app_state = app_state.with_audit_store(state.store.clone());
         if let Ok(home) = home() {
             super::coding_chats::look_in(state.store.path(), home);
         }
@@ -232,19 +264,26 @@ impl Mercury {
         if let Err(why) = tell() {
             tracing::warn!("Runs that read locked notes could not be checked: {why}");
         }
-        let _ = vault.note_locks.set(Box::new(tell));
-        vault.share_workspace(state.store.clone(), &state.actor);
+        let _ = app_state.note_locks.set(Box::new(tell));
+        app_state.share_workspace(state.store.clone(), &state.actor);
         // "Today" goes by the time zone chosen in the settings.
         let store = state.store.clone();
-        let _ = vault.chosen_day.set(Box::new(move || store.read(|db| crew_core::settings::chosen_day(db, workspaces::LOCAL)).ok().flatten()));
+        let _ = app_state.chosen_day.set(Box::new(move || store.read(|db| crew_core::settings::chosen_day(db, workspaces::LOCAL)).ok().flatten()));
         let providers = Providers::new({
-            let vault = vault.clone();
+            let vault = app_state.clone();
             move || vault.opened_registry().map(|(open, registry)| (Some(vault_id(open.root())), registry))
         });
         #[cfg(feature = "desk")]
-        let voice = Some(vault.voice.clone());
-        let notes = Some(vault.vault.clone());
-        let app = behind_sign_in(&state, build_router(vault, None)).merge(router(state.clone(), ui));
+        let voice = Some(app_state.voice.clone());
+        let notes = Some(app_state.vault.clone());
+        let app_closing = Some(app_state.closing.clone());
+        let protected = behind_sign_in(&state, build_router(app_state, None)).merge(router(state.clone(), ui));
+        let app = crate::telemetry::probe_routes(metrics.clone(), Some(state.store.clone()))
+            .merge(protected)
+            .layer(axum::middleware::from_fn_with_state(
+                metrics,
+                crate::telemetry::request_trace_middleware,
+            ));
         Ok(Self {
             app,
             state: Some(state),
@@ -252,6 +291,7 @@ impl Mercury {
             #[cfg(feature = "desk")]
             voice,
             notes,
+            app_closing,
             token,
         })
     }
@@ -265,6 +305,7 @@ impl Mercury {
             #[cfg(feature = "desk")]
             voice: None,
             notes: None,
+            app_closing: None,
             token,
         }
     }
@@ -303,11 +344,12 @@ impl Mercury {
         self.state.as_ref().map(|state| state.identity.clone())
     }
 
-    /// Serves until `stop` resolves, then lets the background work end.
+    /// Serves until `stop` resolves, then drains, stops background work, and checkpoints WAL.
     pub async fn serve(self, listener: TcpListener, stop: impl Future<Output = ()> + Send + 'static) -> Outcome {
         #[cfg(feature = "desk")]
         let voice = self.voice.clone();
-        let Self { app, state, providers, .. } = self;
+        let Self { app, state, providers, app_closing, .. } = self;
+        let store_for_checkpoint = state.as_ref().map(|s| s.store.clone());
         let background = state.as_ref().map(|state| {
             providers.first_look(&state.store);
             let background = state.start(providers.clone());
@@ -317,6 +359,12 @@ impl Mercury {
         let (silent, speech) = oneshot::channel();
         let stop = async move {
             stop.await;
+            if let Some(ref state) = state {
+                state.metrics.set_draining(true);
+            }
+            if let Some(closing) = app_closing {
+                closing.cancel();
+            }
             // First, because an answer still being heard would keep the server open.
             #[cfg(feature = "desk")]
             let closing = tokio::task::spawn_blocking(move || voice.inspect(|voice| voice.close()));
@@ -330,7 +378,13 @@ impl Mercury {
         };
         let served = axum::serve(listener, crate::heard_out(app)).with_graceful_shutdown(stop).await;
         if let Some(background) = background {
-            tokio::task::spawn_blocking(move || background.stop()).await?;
+            tokio::task::spawn_blocking(move || {
+                background.stop();
+                if let Some(store) = store_for_checkpoint {
+                    let _ = store.checkpoint_truncate();
+                }
+            })
+            .await?;
         }
         if let Ok(speech) = speech.await {
             speech.await?;
@@ -338,10 +392,30 @@ impl Mercury {
         Ok(served?)
     }
 
-    /// Prints the address to open and serves until the process is asked to stop.
+    /// Prints the address to open (in LocalDesktop mode only — never prints launch tokens in On-Prem/SaaS)
+    /// and serves until the process is asked to stop.
     pub async fn serve_process(self, listener: TcpListener) -> Outcome {
         let port = listener.local_addr()?.port();
-        println!("{}", json!({"url": format!("http://127.0.0.1:{port}/?k={}", self.token)}));
+        let mode = self
+            .state
+            .as_ref()
+            .map(|s| s.deployment_mode)
+            .unwrap_or(workspace_core::tenant::DeploymentMode::LocalDesktop);
+        if mode == workspace_core::tenant::DeploymentMode::LocalDesktop {
+            println!("{}", json!({"url": format!("http://127.0.0.1:{port}/?k={}", self.token)}));
+        } else {
+            println!(
+                "{}",
+                json!({
+                    "status": "listening",
+                    "mode": mode.as_str(),
+                    "port": port,
+                    "healthz": format!("http://127.0.0.1:{port}/healthz"),
+                    "readyz": format!("http://127.0.0.1:{port}/readyz"),
+                    "metrics": format!("http://127.0.0.1:{port}/metrics"),
+                })
+            );
+        }
         self.serve(listener, stopped()).await
     }
 }
@@ -362,11 +436,21 @@ pub async fn run(flags: Flags, vault: Option<PathBuf>) -> Outcome {
     if let Some(app) = recovery::router(&db, port, &token).map_err(|error| error.message)? {
         return Mercury::damaged(app, token).serve_process(listener).await;
     }
-    let state = CrewState::open(db, config, port, &token).map_err(|error| error.message)?;
+    let mode = std::env::var("MERCURY_MODE")
+        .ok()
+        .and_then(|raw| workspace_core::tenant::DeploymentMode::parse(&raw).ok())
+        .unwrap_or(workspace_core::tenant::DeploymentMode::LocalDesktop);
+    let metrics = crate::telemetry::Metrics::new(mode);
+    let state = CrewState::open_with_mode(db, config, port, &token, mode, metrics.clone()).map_err(|error| error.message)?;
     if let Ok(home) = home() {
         super::coding_chats::look_in(state.store.path(), home);
     }
-    let app = router(state.clone(), flags.ui_dir);
+    let app = crate::telemetry::probe_routes(metrics.clone(), Some(state.store.clone()))
+        .merge(router(state.clone(), flags.ui_dir))
+        .layer(axum::middleware::from_fn_with_state(
+            metrics,
+            crate::telemetry::request_trace_middleware,
+        ));
     Mercury {
         app,
         state: Some(state),
@@ -374,6 +458,7 @@ pub async fn run(flags: Flags, vault: Option<PathBuf>) -> Outcome {
         #[cfg(feature = "desk")]
         voice: None,
         notes: None,
+        app_closing: None,
         token,
     }
     .serve_process(listener)
@@ -482,6 +567,7 @@ mod tests {
             providers: Providers::new(|| Err("No models here.".into())),
             voice: Some(speech),
             notes: None,
+            app_closing: None,
             token: "token".into(),
         };
         mercury.serve(listener, async {}).await.unwrap();

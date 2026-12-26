@@ -684,11 +684,49 @@ export class ApiError extends Error {
   }
 }
 
+const ACTIVE_TENANT_STORAGE_KEY = "mercury:active-tenant";
+
+export function getActiveTenantId(): string {
+  try {
+    return window.sessionStorage.getItem(ACTIVE_TENANT_STORAGE_KEY) || "tnt_local";
+  } catch {
+    return "tnt_local";
+  }
+}
+
+export function setActiveTenantId(tenantId: string): void {
+  try {
+    if (!tenantId || tenantId === "tnt_local") {
+      window.sessionStorage.removeItem(ACTIVE_TENANT_STORAGE_KEY);
+    } else {
+      window.sessionStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, tenantId);
+    }
+  } catch {
+    // Ignore storage unavailability.
+  }
+  try {
+    window.dispatchEvent(new Event("mercury-posture-changed"));
+    window.dispatchEvent(new Event("mercury-tenant-switched"));
+  } catch {
+    // Ignore non-browser environments.
+  }
+}
+
+export function notifyPostureChanged(): void {
+  try {
+    window.dispatchEvent(new Event("mercury-posture-changed"));
+  } catch {
+    // Ignore non-browser environments.
+  }
+}
+
 async function apiReq<T>(path: string, init: RequestInit = {}, allowed?: string, proved?: boolean): Promise<T> {
+  const activeTid = getActiveTenantId();
   const res = await fetch(path, {
     ...init,
     headers: {
       "X-Mercury": "local",
+      ...(activeTid && activeTid !== "tnt_local" ? { "X-Tenant-Id": activeTid } : {}),
       ...(init.body && !(init.body instanceof Uint8Array) ? { "Content-Type": "application/json" } : {}),
       ...init.headers,
       ...(allowed ? allowing(allowed) : {}),
@@ -1171,6 +1209,127 @@ export const client = {
     apiReq<{ brains?: { brainId: string; label: string; objectCount?: number; typeCount?: number }[] }>(
       "/api/enterprise/ontologies",
     ),
+  enterprisePosture: (tenantId?: string) =>
+    apiReq<EnterprisePosture>("/api/enterprise/posture", {
+      headers: tenantId ? { "X-Tenant-Id": tenantId } : undefined,
+    }),
+  enterpriseAudit: (params: { tenantId?: string; action?: string; decision?: string; limit?: number } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.tenantId) qs.set("tenantId", params.tenantId);
+    if (params.action) qs.set("action", params.action);
+    if (params.decision) qs.set("decision", params.decision);
+    if (params.limit) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiReq<{ ok: boolean; tenantId: string; events: EnterpriseAuditEvent[]; chain: AuditChainVerification }>(
+      `/api/enterprise/audit${suffix}`,
+    );
+  },
+  enterpriseVerifyAudit: (tenantId?: string) => {
+    const qs = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : "";
+    return apiReq<{ ok: boolean; verification: AuditChainVerification }>(`/api/enterprise/audit/verify${qs}`);
+  },
+  enterpriseAuditExportUrl: (format: "jsonl" | "csv", tenantId?: string) => {
+    const qs = new URLSearchParams({ format });
+    if (tenantId) qs.set("tenantId", tenantId);
+    return `/api/enterprise/audit/export?${qs.toString()}`;
+  },
+  enterpriseLegalHolds: (tenantId: string) =>
+    apiReq<{ ok: boolean; legalHolds: EnterpriseLegalHold[] }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/legal-holds`,
+    ),
+  placeLegalHold: (tenantId: string, reason: string, workspaceId?: string) =>
+    apiReq<{ ok: boolean; legalHold: EnterpriseLegalHold }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/legal-holds`,
+      { method: "POST", body: JSON.stringify({ reason, workspaceId }) },
+    ),
+  releaseLegalHold: (tenantId: string, holdId: string) =>
+    apiReq<{ ok: boolean; legalHold: EnterpriseLegalHold }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/legal-holds/${encodeURIComponent(holdId)}/release`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+  enterpriseTenants: () =>
+    apiReq<{ ok: boolean; tenants: EnterpriseTenantRecord[] }>("/api/enterprise/tenants"),
+  onboardTenant: (input: {
+    id?: string;
+    slug: string;
+    name: string;
+    ownerAddress: string;
+    ownerName?: string;
+    isolationMode?: "pooled" | "bridged" | "silo";
+    dataResidency?: string;
+    initialWorkspaceName?: string;
+    onboardingKey?: string;
+  }) =>
+    apiReq<OnboardTenantResponse>("/api/enterprise/tenants", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateTenantConfig: (tenantId: string, config: EnterpriseTenantConfig) =>
+    apiReq<{ ok: boolean; tenant: EnterpriseTenantRecord }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/config`,
+      { method: "PATCH", body: JSON.stringify(config) },
+    ),
+  getTenantQuotas: (tenantId: string) =>
+    apiReq<{ ok: boolean; quotas: EnterpriseTenantQuotas }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/quotas`,
+    ),
+  updateTenantQuotas: (tenantId: string, quotas: EnterpriseTenantQuotas) =>
+    apiReq<{ ok: boolean; quotas: EnterpriseTenantQuotas }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/quotas`,
+      { method: "PUT", body: JSON.stringify(quotas) },
+    ),
+  tenantMembers: (tenantId: string) =>
+    apiReq<{ ok: boolean; members: EnterpriseTenantMember[] }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/members`,
+    ),
+  setTenantMember: (tenantId: string, address: string, role: EnterpriseTenantRole) =>
+    apiReq<{ ok: boolean; member: EnterpriseTenantMember }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/members`,
+      { method: "POST", body: JSON.stringify({ address, role }) },
+    ),
+  tenantTokens: (tenantId: string) =>
+    apiReq<{ ok: boolean; tokens: EnterprisePrincipalToken[] }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/tokens`,
+    ),
+  createTenantToken: (tenantId: string, actor: string, label: string, expiresInSecs?: number) =>
+    apiReq<{ ok: boolean; created: CreatedPrincipalTokenResponse }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/tokens`,
+      { method: "POST", body: JSON.stringify({ actor, label, expiresInSecs }) },
+    ),
+  revokeTenantToken: (tenantId: string, tokenId: string) =>
+    apiReq<{ ok: boolean; revoked: string }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/tokens/${encodeURIComponent(tokenId)}`,
+      { method: "DELETE" },
+    ),
+  backupTenant: (tenantId: string) =>
+    apiReq<{ ok: boolean; snapshot: EnterpriseTenantSnapshot }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/backup`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+  restoreTenant: (tenantId: string, snapshot: EnterpriseTenantSnapshot) =>
+    apiReq<{ ok: boolean; restoredEntries: number }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/restore`,
+      { method: "POST", body: JSON.stringify(snapshot) },
+    ),
+  suspendTenant: (tenantId: string, reason: string) =>
+    apiReq<{ ok: boolean; tenant: EnterpriseTenantRecord }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/suspend`,
+      { method: "POST", body: JSON.stringify({ reason }) },
+    ),
+  offboardTenant: (tenantId: string, reason: string) =>
+    apiReq<{ ok: boolean; tenant: EnterpriseTenantRecord; purgedBridgedStore?: boolean }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/offboard`,
+      { method: "POST", body: JSON.stringify({ reason }) },
+    ),
+  rotateTenantKey: (tenantId: string, rewrapExisting = true) =>
+    apiReq<{ ok: boolean; rotation: EnterpriseKeyRotationReport }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/rotate-key`,
+      { method: "POST", body: JSON.stringify({ rewrapExisting }) },
+    ),
+  tenantUsage: (tenantId: string) =>
+    apiReq<{ ok: boolean; usage: EnterpriseUsageSummary }>(
+      `/api/enterprise/tenants/${encodeURIComponent(tenantId)}/usage`,
+    ),
   gatewayRules: () => apiReq<{ rules: DepartmentRoutingRule[] }>("/api/gateway/rules"),
   createGatewayRule: (body: {
     name: string;
@@ -1545,4 +1704,153 @@ export interface ProactiveAlertsPayload {
   snoozedCount: number;
   preferences: AlertPreferences;
   evaluatedAt: string;
+}
+
+export interface AuditChainVerification {
+  tenantId: string;
+  valid: boolean;
+  totalEvents: number;
+  headSeq: number;
+  headHash: string;
+  firstBrokenSeq?: number | null;
+  failureReason?: string | null;
+}
+
+export interface EnterpriseAuditEvent {
+  tenantId: string;
+  seq: number;
+  tsMs: number;
+  traceId: string;
+  workspaceId: string;
+  callerId: string;
+  subjectId: string;
+  authMethod: string;
+  action: string;
+  resourceKind: string;
+  resourceId: string;
+  decision: string;
+  payloadSha256: string;
+  detail: unknown;
+  prevHash: string;
+  entryHash: string;
+}
+
+export interface EnterpriseLegalHold {
+  id: string;
+  tenantId: string;
+  workspaceId: string;
+  reason: string;
+  placedBy: string;
+  placedAt: number;
+  releasedAt: number;
+  releasedBy: string;
+}
+
+export interface EnterpriseTenantConfig {
+  dataResidency: string;
+  airGapped: boolean;
+  requireReviewBeforePush: boolean;
+  retentionDays: number;
+  enforceFinancialDlp: boolean;
+  enterpriseBridgeUrl?: string | null;
+  oidcIssuer?: string | null;
+}
+
+export interface EnterpriseTenantRecord {
+  id: string;
+  slug: string;
+  name: string;
+  isolationMode: string;
+  status: string;
+  dataResidency: string;
+  config: EnterpriseTenantConfig;
+  keyVersion: number;
+  created: number;
+  updated: number;
+}
+
+export type EnterpriseTenantRole = "owner" | "admin" | "compliance_auditor" | "member" | "viewer";
+
+export interface EnterpriseTenantQuotas {
+  maxWorkspaces: number;
+  maxConcurrentJobs: number;
+  maxRequestsPerSec: number;
+  maxBurstRequests: number;
+  maxStorageBytes: number;
+  maxTokensPerDay: number;
+}
+
+export interface EnterpriseTenantMember {
+  tenantId: string;
+  address: string;
+  role: EnterpriseTenantRole;
+  status: string;
+  created: number;
+  updated: number;
+}
+
+export interface EnterprisePrincipalToken {
+  id: string;
+  tenantId: string;
+  actor: string;
+  label: string;
+  scopes: string[];
+  expiresAt: number;
+  revokedAt: number;
+  createdBy: string;
+  createdAt: number;
+  lastUsedAt: number;
+}
+
+export interface CreatedPrincipalTokenResponse {
+  record: EnterprisePrincipalToken;
+  token: string;
+}
+
+export interface EnterpriseTenantSnapshot {
+  version: number;
+  exportedAt: number;
+  tenant: EnterpriseTenantRecord;
+  quotas: EnterpriseTenantQuotas;
+  memberships: EnterpriseTenantMember[];
+  workspaces: { id: string; name: string; created: number; entries: unknown[] }[];
+  checksumSha256: string;
+}
+
+export interface OnboardTenantResponse {
+  ok: boolean;
+  result: {
+    tenant: EnterpriseTenantRecord;
+    initialWorkspaceId: string;
+    idempotentReplay: boolean;
+  };
+  initialOwnerToken?: string | null;
+}
+
+export interface EnterpriseKeyRotationReport {
+  tenantId: string;
+  previousVersion: number;
+  newVersion: number;
+  rewrappedBlobs: number;
+}
+
+export interface EnterpriseUsageSummary {
+  tenantId: string;
+  totalsByMetric: Record<string, number>;
+  eventCount: number;
+}
+
+export interface EnterprisePosture {
+  ok: boolean;
+  deploymentMode: "local" | "on-prem" | "saas" | string;
+  isolationModel: "pooled" | "bridged" | "silo" | string;
+  tenant: EnterpriseTenantRecord;
+  quotas?: EnterpriseTenantQuotas;
+  actor: string;
+  authMethod?: string;
+  role: string;
+  tenantsCount: number;
+  activeLegalHoldsCount: number;
+  auditChain: AuditChainVerification;
+  uptimeSeconds: number;
 }

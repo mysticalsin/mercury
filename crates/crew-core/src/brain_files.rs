@@ -609,7 +609,8 @@ impl<'a> Pass<'a> {
         ctx.db.prepare_cached("INSERT INTO entries VALUES (?,?,'artifact',?,?,?,?,?,1)")?.execute(params![
             id, ctx.wid, ctx.actor, scope, serde_json::to_string(&fields)?, now(), now()
         ])?;
-        ctx.db.execute("INSERT INTO binaries VALUES(?,?)", params![id, data])?;
+        let sealed = crate::dek::encrypt_blob(ctx.db, &ctx.wid, &id, &data)?;
+        ctx.db.execute("INSERT INTO binaries VALUES(?,?)", params![id, sealed])?;
         self.open.folder.originals.insert(path.to_string());
         self.open.vault.save_brain_folder(&self.open.folder).map_err(unwritten)?;
         Ok(Some((id, path.to_string())))
@@ -851,8 +852,14 @@ fn write_original(db: &Connection, open: &mut Open, rows: &BTreeMap<String, Row>
     if let Some(row) = rows.values().find(|row| row.artifact == want.artifact && there(&row.original)) {
         return Ok(row.original.clone());
     }
-    let read = "SELECT content FROM binaries WHERE entry=?";
-    let Some(data) = db.query_row(read, [&want.artifact], |r| r.get::<_, Vec<u8>>(0)).optional()? else { return Ok(String::new()) };
+    let read = "SELECT e.workspace, b.content FROM binaries b JOIN entries e ON e.id=b.entry WHERE b.entry=?";
+    let Some((wid, stored)) = db
+        .query_row(read, [&want.artifact], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))
+        .optional()?
+    else {
+        return Ok(String::new());
+    };
+    let data = crate::dek::decrypt_blob(db, &wid, &want.artifact, &stored)?;
     // Already there with these bytes, when a stop came before its record was saved.
     let written = |path: &&String| path.starts_with(&format!("{}/{}/", open.folder.sources, safe_filename(&want.dir, "Folder")))
         && open.vault.brain_bytes(path).is_ok_and(|there| there == data);

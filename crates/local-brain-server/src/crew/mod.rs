@@ -19,8 +19,10 @@ pub mod recovery;
 pub mod skill_drafts;
 pub mod talk;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Request};
@@ -35,6 +37,8 @@ use crew_core::exports::Dispatcher;
 use crew_core::folder_sync::Monitor;
 use crew_core::local_sessions::{self, Client, Contact};
 use crew_core::model_run::Models;
+use crew_core::tenancy;
+use crew_core::tenant_pool::TenantStorePool;
 use crew_core::worker::Worker;
 use crew_core::{Config, Ctx, Error, Result, Store, backup, workspaces};
 use rusqlite::Connection;
@@ -42,6 +46,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 use tower_http::services::ServeDir;
+use workspace_core::tenant::{DeploymentMode, LOCAL_TENANT_ID, TenantQuotaPolicy};
+
+const QUOTA_CACHE_TTL: Duration = Duration::from_secs(5);
 
 /// A sign-in that another part of the server started comes back the same way.
 pub(crate) use apps::began;
@@ -62,12 +69,18 @@ features! {
 
 pub struct Inner {
     pub store: Arc<Store>,
+    /// Multi-tenant SQLite store router (`Pooled` shared DB + `Bridged` isolated per-tenant DBs).
+    pub tenant_pool: TenantStorePool,
     /// The only identity this process answers for.
     pub actor: String,
     pub client: Client,
+    pub deployment_mode: DeploymentMode,
+    pub metrics: Arc<crate::telemetry::Metrics>,
+    pub rate_limiter: crate::tenant_guard::TenantRateLimiter,
+    quota_cache: Mutex<HashMap<String, (Instant, TenantQuotaPolicy)>>,
     /// The saved choice as it was when this server started.
     chosen: computer::Choice,
-    instance: String,
+    pub(crate) instance: String,
     token: guard::Token,
     contact: Contact,
     /// Where agents find their models, once this server runs.
@@ -137,6 +150,8 @@ impl CrewState {
     /// has no local session and no launch token, and nothing here starts or clears any work.
     pub(crate) fn of_person(opened: &Opened, actor: String, instance: String) -> Result<Self> {
         let store = opened.store.clone();
+        let tenant_pool = TenantStorePool::new(store.clone());
+        let deployment_mode = DeploymentMode::OnPremSilo;
         #[cfg(feature = "desk")]
         let data = store.path().parent().map(PathBuf::from).unwrap_or_default();
         // Nothing ever compares with it: the door lets people in by their own sessions.
@@ -147,6 +162,10 @@ impl CrewState {
             chosen: Default::default(),
             actor,
             client: Client { id: 0, port: 0, epoch: 0 },
+            deployment_mode,
+            metrics: crate::telemetry::Metrics::new(deployment_mode),
+            rate_limiter: crate::tenant_guard::TenantRateLimiter::new(),
+            quota_cache: Mutex::new(HashMap::new()),
             instance,
             token: guard::Token::new(&unused)?,
             contact: Contact::default(),
@@ -158,6 +177,7 @@ impl CrewState {
             closing: CancellationToken::new(),
             unsaved: opened.unsaved.clone(),
             identity: Arc::default(),
+            tenant_pool,
             store,
         })))
     }
@@ -170,6 +190,24 @@ impl CrewState {
 
     /// `port` is the one already bound, so a failed launch never touches the running one's session.
     pub fn open(db: PathBuf, config: Config, port: u16, token: &str) -> Result<Self> {
+        Self::open_with_mode(
+            db,
+            config,
+            port,
+            token,
+            DeploymentMode::LocalDesktop,
+            crate::telemetry::Metrics::new(DeploymentMode::LocalDesktop),
+        )
+    }
+
+    pub fn open_with_mode(
+        db: PathBuf,
+        config: Config,
+        port: u16,
+        token: &str,
+        deployment_mode: DeploymentMode,
+        metrics: Arc<crate::telemetry::Metrics>,
+    ) -> Result<Self> {
         let actor = workspaces::address(config.desk_person().unwrap_or_default())?;
         // Agents' commands are kept from reaching Mercury's own server.
         crew_core::computer::guard_port(port);
@@ -178,9 +216,19 @@ impl CrewState {
         #[cfg(feature = "desk")]
         let data = db.parent().map(PathBuf::from).unwrap_or_default();
         let Opened { store, unsaved } = open_database(db, config)?;
+        let _ = tenancy::sync_egress_policies_from_store(&store, deployment_mode);
+        let tenant_pool = TenantStorePool::new(store.clone());
         let (instance, client) = store.write(|db| {
             workspaces::introduce(db, &actor)?;
             crew_core::company::interrupted(db)?;
+            if deployment_mode != DeploymentMode::SaasMultiTenant {
+                let ts = crew_core::now();
+                db.execute(
+                    "INSERT OR IGNORE INTO tenant_memberships(tenant_id, address, role, status, created, updated) \
+                     VALUES(?, ?, 'owner', 'active', ?, ?)",
+                    rusqlite::params![LOCAL_TENANT_ID, &actor, ts, ts],
+                )?;
+            }
             let instance: String =
                 db.query_row("SELECT instance FROM accounts WHERE address=?", [&actor], |r| r.get(0))?;
             Ok((instance, local_sessions::start(db, &actor, port)?))
@@ -195,9 +243,14 @@ impl CrewState {
         let hover = hover::Hover::new(&data, &actor, store.clone());
         Ok(Self(Arc::new(Inner {
             store,
+            tenant_pool,
             chosen,
             actor,
             client,
+            deployment_mode,
+            metrics,
+            rate_limiter: crate::tenant_guard::TenantRateLimiter::new(),
+            quota_cache: Mutex::new(HashMap::new()),
             instance,
             token: guard::Token::new(token)?,
             contact: Contact::default(),
@@ -210,6 +263,46 @@ impl CrewState {
             unsaved,
             identity: Arc::default(),
         })))
+    }
+
+    /// Authoritative authenticated actor for the current async request (falls back to process actor in LocalDesktop/tests).
+    pub fn request_actor(&self) -> String {
+        crate::auth::current_actor().unwrap_or_else(|| self.actor.clone())
+    }
+
+    /// Authoritative verified `TenantId` for the current async request.
+    pub fn request_tenant_id(&self) -> String {
+        crate::auth::current_tenant_id().unwrap_or_else(|| LOCAL_TENANT_ID.to_string())
+    }
+
+    /// Correlation trace ID for the current request.
+    pub fn request_trace_id(&self) -> String {
+        crate::auth::current_trace_id().unwrap_or_else(|| "crew".to_string())
+    }
+
+    pub fn request_auth_method(&self) -> String {
+        crate::auth::current_auth_method().unwrap_or_else(|| "launch_token".to_string())
+    }
+
+    /// Fast 5-second cached lookup of `tenant_quotas` so live rate limiting never hits SQLite on every request.
+    pub fn quotas_cached(&self, tenant_id: &str) -> TenantQuotaPolicy {
+        let now = Instant::now();
+        if let Ok(map) = self.quota_cache.lock()
+            && let Some((ts, cached)) = map.get(tenant_id)
+            && now.saturating_duration_since(*ts) < QUOTA_CACHE_TTL
+        {
+            return cached.clone();
+        }
+        let fresh = tenancy::get_quotas(&self.store, tenant_id).unwrap_or_default();
+        if let Ok(mut map) = self.quota_cache.lock() {
+            map.insert(tenant_id.to_string(), (now, fresh.clone()));
+        }
+        fresh
+    }
+
+    /// Evicts cached quotas immediately after `PUT /api/enterprise/tenants/{tid}/quotas`.
+    pub fn invalidate_quota_cache(&self, tenant_id: &str) {
+        self.0.invalidate_quota_cache(tenant_id);
     }
 
     /// Database work never runs on the threads that serve requests.
@@ -237,30 +330,50 @@ impl CrewState {
         self.run(move |s| s.store.write(|db| f(db, s))).await
     }
 
-    /// One read as this member of the workspace.
+    /// One read as the authenticated member of the workspace (enforcing tenant ownership + Bridged DB routing).
     pub async fn view<T: Send + 'static>(
         &self,
         workspace: String,
         f: impl FnOnce(&Ctx) -> Result<T> + Send + 'static,
     ) -> Reply<T> {
-        self.run(move |s| s.store.view(&workspace, &s.actor, f)).await
+        let actor = self.request_actor();
+        let tid = self.request_tenant_id();
+        self.run(move |s| {
+            let store = s.tenant_pool.store_for_tenant(&tid)?;
+            if s.deployment_mode == DeploymentMode::SaasMultiTenant || tid != LOCAL_TENANT_ID {
+                store.read(|db| tenancy::assert_workspace_in_tenant(db, &tid, &workspace))?;
+            }
+            store.view(&workspace, &actor, f)
+        })
+        .await
     }
 
-    /// One write as this member of the workspace.
+    /// One write as the authenticated member of the workspace (enforcing tenant ownership + Bridged DB routing).
     pub async fn edit<T: Send + 'static>(
         &self,
         workspace: String,
         f: impl FnOnce(&Ctx) -> Result<T> + Send + 'static,
     ) -> Reply<T> {
-        self.run(move |s| s.store.edit(&workspace, &s.actor, f)).await
+        let actor = self.request_actor();
+        let tid = self.request_tenant_id();
+        self.run(move |s| {
+            let store = s.tenant_pool.store_for_tenant(&tid)?;
+            if s.deployment_mode == DeploymentMode::SaasMultiTenant || tid != LOCAL_TENANT_ID {
+                store.read(|db| tenancy::assert_workspace_in_tenant(db, &tid, &workspace))?;
+            }
+            store.edit(&workspace, &actor, f)
+        })
+        .await
     }
 
     /// Records that a window is in contact. Refused once the session is over.
     pub async fn touch(&self) -> Reply<()> {
-        self.run(|s| {
+        let actor = self.request_actor();
+        let is_launch = crate::auth::current_principal().is_none_or(|p| p.is_launch_token);
+        self.run(move |s| {
             // A server has no local sessions, which have an id from 1 on.
-            if s.client.id != 0 {
-                s.contact.touch(&s.store, &s.actor, &s.client)?;
+            if s.client.id != 0 && is_launch {
+                s.contact.touch(&s.store, &actor, &s.client)?;
             }
             s.store.read(|_| Ok(()))
         })
@@ -287,6 +400,14 @@ impl CrewState {
         self.hover.shutdown();
         if let Err(error) = local_sessions::stop(&self.store, &self.client) {
             tracing::error!("closing the session: {error}");
+        }
+    }
+}
+
+impl Inner {
+    pub fn invalidate_quota_cache(&self, tenant_id: &str) {
+        if let Ok(mut map) = self.quota_cache.lock() {
+            map.remove(tenant_id);
         }
     }
 }
@@ -341,6 +462,7 @@ fn workspace_routes() -> Router<CrewState> {
         events::routes(),
         identity::routes(),
         company_limits::routes(),
+        crate::enterprise_admin::routes(),
     ];
     let router = features.into_iter().fold(routes(), Router::merge).route("/api/{*rest}", axum::routing::any(missing));
     router.method_not_allowed_fallback(|| async { Refusal(Error::new(405, "Method Not Allowed")) })

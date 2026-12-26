@@ -7,6 +7,7 @@
 pub use crew_core::office::answer_if_asked as answer_if_reading_files;
 pub mod admin;
 pub mod agent;
+pub mod auth;
 mod meeting_keep;
 mod background;
 mod body;
@@ -20,6 +21,7 @@ pub mod custom_mcp;
 pub mod diagnostics;
 pub mod door;
 pub mod enterprise;
+pub mod enterprise_admin;
 mod hand;
 mod import_routes;
 pub mod llm;
@@ -36,6 +38,8 @@ pub mod shared_tools;
 #[cfg(test)]
 mod secret_tests;
 pub mod security;
+pub mod telemetry;
+pub mod tenant_guard;
 mod note_routes;
 mod vault_routes;
 #[cfg(feature = "desk")]
@@ -49,6 +53,7 @@ pub use crew_core::retrieval::{self, Source, Weights};
 pub use voice::recorder;
 pub use workspace_core::privacy;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Once, OnceLock, RwLock};
 
@@ -63,8 +68,10 @@ use mcp_server::connect::detect_clients;
 use orbs_runtime::{ALLOWED_TOOLS, EVENTS, CreateOrbRequest, RunOrbRequest, UpdateOrbRequest, create_orb, delete_orb, run_orb, update_orb};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use tower_http::services::{ServeDir, ServeFile};
 use workspace_core::WorkspaceVault;
+use workspace_core::tenant::{DeploymentMode, LOCAL_TENANT_ID, TenantId, is_blocked_host_path};
 
 use crate::enterprise::{EnterpriseConnectRequest, EnterprisePushRequest, connect_enterprise, disconnect_enterprise, load_enterprise_status, push_to_enterprise};
 use crate::llm::{LlmConfig, probe_local_llms};
@@ -80,6 +87,10 @@ type OpenRegistry = Arc<Mutex<Option<(PathBuf, Arc<Registry>)>>>;
 #[derive(Clone)]
 pub struct AppState {
     pub vault: Arc<RwLock<WorkspaceVault>>,
+    /// Per-tenant isolated vault pool (`<base_vault>/tenants/<tenant_id>/`) for multi-tenant SaaS & non-local tenants.
+    pub tenant_vaults: Arc<RwLock<HashMap<String, WorkspaceVault>>>,
+    /// Optional shared Crew store receiving WORM `audit_ledger` entries from Vault/Enterprise routes.
+    pub audit_store: Option<Arc<crew_core::Store>>,
     pub binary_path: String,
     pub public_url: String,
     registry: OpenRegistry,
@@ -101,6 +112,10 @@ pub struct AppState {
     pub(crate) asked: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
     /// Held while an archive of this person is sent and unpacked.
     arriving: Arc<tokio::sync::Mutex<()>>,
+    pub deployment_mode: DeploymentMode,
+    pub metrics: Arc<telemetry::Metrics>,
+    pub unlock_lockout: tenant_guard::UnlockLockout,
+    pub closing: CancellationToken,
 }
 
 pub(crate) type ChosenDay = Box<dyn Fn() -> Option<chrono::NaiveDate> + Send + Sync>;
@@ -108,8 +123,26 @@ pub(crate) type NoteLocks = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
 
 impl AppState {
     pub fn new(vault: WorkspaceVault, binary_path: String, public_url: String) -> Self {
+        Self::with_mode_and_metrics(
+            vault,
+            binary_path,
+            public_url,
+            DeploymentMode::LocalDesktop,
+            telemetry::Metrics::new(DeploymentMode::LocalDesktop),
+        )
+    }
+
+    pub fn with_mode_and_metrics(
+        vault: WorkspaceVault,
+        binary_path: String,
+        public_url: String,
+        deployment_mode: DeploymentMode,
+        metrics: Arc<telemetry::Metrics>,
+    ) -> Self {
         Self {
             vault: Arc::new(RwLock::new(vault)),
+            tenant_vaults: Arc::new(RwLock::new(HashMap::new())),
+            audit_store: None,
             binary_path,
             public_url,
             registry: Arc::default(),
@@ -124,7 +157,17 @@ impl AppState {
             arriving: Arc::default(),
             company: Arc::default(),
             person: Arc::default(),
+            deployment_mode,
+            metrics,
+            unlock_lockout: tenant_guard::UnlockLockout::new(),
+            closing: CancellationToken::new(),
         }
+    }
+
+    /// Attaches the Crew SQLite store so Vault/Note/Enterprise routes emit WORM `audit_ledger` receipts.
+    pub fn with_audit_store(mut self, store: Arc<crew_core::Store>) -> Self {
+        self.audit_store = Some(store);
+        self
     }
 
     /// Uses these providers for the open vault instead of reading its own: a server has the company's.
@@ -193,8 +236,114 @@ impl AppState {
         }
     }
 
+    /// Resolves the isolated `WorkspaceVault` for the active request's `TenantId` fail-closed.
+    /// Never falls back to the primary root vault for a non-local tenant if tenant vault open fails.
+    pub(crate) fn try_current_vault(&self) -> Result<WorkspaceVault, Fault> {
+        if let Some(tid_raw) = auth::current_tenant_id()
+            && (self.deployment_mode == DeploymentMode::SaasMultiTenant || tid_raw != LOCAL_TENANT_ID)
+        {
+            let tid = TenantId::parse(&tid_raw).map_err(|why| Fault::new(StatusCode::BAD_REQUEST, why))?;
+            return self.try_vault_for_tenant(&tid);
+        }
+        Ok(self.vault.read().expect("vault lock").clone())
+    }
+
     pub(crate) fn current_vault(&self) -> WorkspaceVault {
+        if let Some(tid_raw) = auth::current_tenant_id()
+            && (self.deployment_mode == DeploymentMode::SaasMultiTenant || tid_raw != LOCAL_TENANT_ID)
+            && let Ok(tid) = TenantId::parse(&tid_raw)
+            && let Ok(v) = self.try_vault_for_tenant(&tid)
+        {
+            return v;
+        }
         self.vault.read().expect("vault lock").clone()
+    }
+
+    pub fn try_vault_for_tenant(&self, tid: &TenantId) -> Result<WorkspaceVault, Fault> {
+        if tid.is_local() && self.deployment_mode != DeploymentMode::SaasMultiTenant {
+            return Ok(self.vault.read().expect("vault lock").clone());
+        }
+        if let Some(existing) = self
+            .tenant_vaults
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(tid.as_str())
+            .cloned()
+        {
+            return Ok(existing);
+        }
+        let base_root = self.vault.read().expect("vault lock").root().to_path_buf();
+        let tenant_dir = base_root.join("tenants").join(tid.as_str());
+        let label = format!("Mercury ({})", tid.as_str());
+        let opened = WorkspaceVault::open_or_init(&tenant_dir, &label).map_err(|err| {
+            tracing::error!(tenant_id = %tid.as_str(), error = %err, "Failed to open per-tenant vault");
+            Fault::new(StatusCode::SERVICE_UNAVAILABLE, "Tenant vault could not be opened.")
+        })?;
+        let mut map = self.tenant_vaults.write().unwrap_or_else(|e| e.into_inner());
+        Ok(map.entry(tid.as_str().to_string()).or_insert_with(|| opened.clone()).clone())
+    }
+
+    pub fn vault_for_tenant(&self, tid: &TenantId) -> WorkspaceVault {
+        self.try_vault_for_tenant(tid)
+            .expect("tenant vault initialization failed")
+    }
+
+    /// Records a tamper-evident WORM audit receipt into `audit_ledger` (no-op when standalone without Crew store).
+    pub(crate) fn audit(
+        &self,
+        action: &'static str,
+        resource_kind: &'static str,
+        resource_id: impl Into<String>,
+        decision: &'static str,
+        detail: Value,
+    ) {
+        if self.audit_store.is_none() {
+            return;
+        }
+        let tid = auth::current_tenant_id().unwrap_or_else(|| LOCAL_TENANT_ID.to_string());
+        let actor = auth::current_actor().unwrap_or_else(|| crew_core::workspaces::LOCAL.to_string());
+        let auth_method = auth::current_auth_method().unwrap_or_else(|| "session".to_string());
+        self.audit_for_tenant(&tid, &actor, &auth_method, action, resource_kind, resource_id, decision, detail);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn audit_for_tenant(
+        &self,
+        tenant_id: &str,
+        actor: &str,
+        auth_method: &str,
+        action: &'static str,
+        resource_kind: &'static str,
+        resource_id: impl Into<String>,
+        decision: &'static str,
+        detail: Value,
+    ) {
+        let Some(store) = self.audit_store.clone() else {
+            return;
+        };
+        let tid = tenant_id.to_string();
+        let actor = actor.to_string();
+        let trace = auth::current_trace_id().unwrap_or_else(|| "vault".to_string());
+        let auth_method = auth_method.to_string();
+        let resource_id = resource_id.into();
+        tokio::task::spawn_blocking(move || {
+            crew_core::tenancy::record_audit_best_effort(
+                &store,
+                crew_core::tenancy::AuditEventInput {
+                    tenant_id: &tid,
+                    trace_id: &trace,
+                    workspace_id: "",
+                    caller_id: &actor,
+                    subject_id: &actor,
+                    auth_method: &auth_method,
+                    action,
+                    resource_kind,
+                    resource_id: &resource_id,
+                    decision,
+                    detail,
+                },
+            );
+        });
     }
 
     /// The same vault with the person's day. It reads their settings, so not on a thread that
@@ -211,7 +360,7 @@ impl AppState {
     /// The open vault and its own providers. Taken together, so a switch in between cannot pair
     /// the notes of one vault with the privacy setting of another.
     pub(crate) fn opened_registry(&self) -> Result<(WorkspaceVault, Arc<Registry>), String> {
-        let vault = self.current_vault();
+        let vault = self.try_current_vault().map_err(|f| f.message)?;
         let registry = self.registry_of(vault.root())?;
         Ok((vault, registry))
     }
@@ -237,7 +386,7 @@ impl AppState {
 
     /// Works on the vault's files away from the threads that answer requests.
     pub(crate) async fn work<T: Send + 'static>(&self, work: impl FnOnce(&WorkspaceVault) -> Result<T, Fault> + Send + 'static) -> Result<T, Fault> {
-        let (app, vault) = (self.clone(), self.current_vault());
+        let (app, vault) = (self.clone(), self.try_current_vault()?);
         let done = tokio::task::spawn_blocking(move || work(&app.dated(vault))).await;
         done.unwrap_or_else(|_| Err(Fault::new(StatusCode::INTERNAL_SERVER_ERROR, "Mercury could not finish this because of an error of its own.")))
     }
@@ -328,14 +477,18 @@ async fn only_with_the_vault(State(app): State<AppState>, request: axum::extract
 async fn api_health(State(st): State<AppState>) -> Json<Value> {
     let vault = st.current_vault();
     let manifest = vault.load_manifest();
-    Json(json!({
+    let mut out = json!({
         "ok": true,
         "app": "mercury",
         "version": env!("CARGO_PKG_VERSION"),
+        "mode": st.deployment_mode.as_str(),
         "workspace": manifest.name,
-        "workspacePath": vault.root().display().to_string(),
         "mcpEndpoint": format!("{}/mcp", st.public_url)
-    }))
+    });
+    if st.deployment_mode.allows_host_desktop_caps() {
+        out["workspacePath"] = json!(vault.root().display().to_string());
+    }
+    Json(out)
 }
 
 fn overview(vault: &WorkspaceVault) -> workspace_core::VaultOverview {
@@ -373,6 +526,12 @@ fn take_over(open: &RwLock<WorkspaceVault>, vault: WorkspaceVault, remember: imp
 }
 
 async fn api_switch_vault(State(st): State<AppState>, Json(req): Json<SwitchVaultReq>) -> Answer {
+    if !st.deployment_mode.allows_host_desktop_caps() {
+        return Err(Fault::new(
+            StatusCode::FORBIDDEN,
+            "Switching arbitrary host vault directories is disabled in On-Prem and SaaS deployments.",
+        ));
+    }
     let app = st.clone();
     let overview = st
         .work(move |old| {
@@ -385,6 +544,12 @@ async fn api_switch_vault(State(st): State<AppState>, Json(req): Json<SwitchVaul
             };
             if !path.is_absolute() {
                 return Err(Fault::new(StatusCode::UNPROCESSABLE_ENTITY, "Write the whole path of the folder, starting with / or ~/."));
+            }
+            if let Some(why) = is_blocked_host_path(&path) {
+                return Err(Fault::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    format!("That system or credential directory cannot be opened as a Mercury vault ({why})."),
+                ));
             }
             // One folder under one name, whatever was typed: its state and its sign-ins go by it.
             let path = workspace_core::state::settled(&path);
@@ -571,7 +736,30 @@ async fn api_enterprise_disconnect(State(st): State<AppState>) -> Answer {
 }
 
 async fn api_enterprise_push(State(st): State<AppState>, Json(req): Json<EnterprisePushRequest>) -> Answer {
-    Ok(Json(push_to_enterprise(&st.current_vault(), req).await?))
+    let target = req.target_brain_id.clone();
+    let dry_run = req.dry_run;
+    match push_to_enterprise(&st.try_current_vault()?, req).await {
+        Ok(res) => {
+            st.audit(
+                "enterprise.push",
+                "department_brain",
+                target,
+                "ALLOW",
+                json!({ "dryRun": dry_run }),
+            );
+            Ok(Json(res))
+        }
+        Err(err) => {
+            st.audit(
+                "enterprise.push",
+                "department_brain",
+                target,
+                "DENY",
+                json!({ "dryRun": dry_run, "status": err.status.as_u16() }),
+            );
+            Err(err)
+        }
+    }
 }
 
 #[cfg(test)]

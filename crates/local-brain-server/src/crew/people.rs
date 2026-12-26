@@ -63,54 +63,78 @@ fn add_offers(config: &Config, into: &mut Value) {
 
 async fn session(State(state): State<CrewState>, visit: Option<Extension<Visit>>) -> Reply {
     state.touch().await?;
-    let session = state.read(move |db, s| {
-        let config = &s.store.config;
-        let mut result = workspaces::session(db, &s.actor)?;
-        result.insert("local".into(), serde_json::to_value(&s.client)?);
-        let mut capabilities = json!({
-            "models": config.listed_models(), "sites": config.sites, "anySite": config.sites.is_empty(),
-            "saveFolders": config.save_folders, "folders": config.folders.keys().collect::<Vec<_>>(),
-            "localTools": !config.tool_addresses().is_empty(),
-            "meaningSearch": crew_core::recall::model(config).is_some(),
-            "pictureModels": crew_core::pictures::models(config),
-            // Whether what needs the person's own computer is there.
-            "desk": config.at_desk(&s.actor),
-        });
-        add_offers(config, &mut capabilities);
-        result.insert("capabilities".into(), capabilities);
-        result.insert("archive".into(), exports::status(db, &s.actor, now())?);
-        // Through a server's door the window belongs to a sign-in, not to a process on this computer.
-        if let Some(Extension(visit)) = visit {
-            result.insert("server".into(), json!({"name": visit.server, "owner": visit.owner}));
-            result.insert("local".into(), json!({"id": visit.session, "epoch": visit.session, "port": null}));
-        }
-        Ok(Json(result.into()))
+    let actor = state.request_actor();
+    let tid = state.request_tenant_id();
+    let session = state.run(move |s| {
+        let store = s.tenant_pool.store_for_tenant(&tid)?;
+        store.read(|db| {
+            let config = &s.store.config;
+            let mut result = workspaces::session(db, &actor)?;
+            if tid != workspace_core::tenant::LOCAL_TENANT_ID {
+                if let Some(ws) = result.get_mut("workspaces").and_then(Value::as_array_mut) {
+                    ws.retain(|w| {
+                        w.get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|wid| crew_core::tenancy::assert_workspace_in_tenant(db, &tid, wid).is_ok())
+                    });
+                }
+                // Align Bridged DB account instance with primary session so frontend doesn't receive 410.
+                if let Some(user) = result.get_mut("user").and_then(Value::as_object_mut) {
+                    user.insert("instance".into(), json!(s.instance));
+                }
+            }
+            result.insert("tenantId".into(), json!(tid));
+            result.insert("local".into(), serde_json::to_value(&s.client)?);
+            let mut capabilities = json!({
+                "models": config.listed_models(), "sites": config.sites, "anySite": config.sites.is_empty(),
+                "saveFolders": config.save_folders, "folders": config.folders.keys().collect::<Vec<_>>(),
+                "localTools": !config.tool_addresses().is_empty(),
+                "meaningSearch": crew_core::recall::model(config).is_some(),
+                "pictureModels": crew_core::pictures::models(config),
+                // Whether what needs the person's own computer is there.
+                "desk": config.at_desk(&actor),
+            });
+            add_offers(config, &mut capabilities);
+            result.insert("capabilities".into(), capabilities);
+            result.insert("archive".into(), exports::status(db, &actor, now())?);
+            // Through a server's door the window belongs to a sign-in, not to a process on this computer.
+            if let Some(Extension(visit)) = visit {
+                result.insert("server".into(), json!({"name": visit.server, "owner": visit.owner}));
+                result.insert("local".into(), json!({"id": visit.session, "epoch": visit.session, "port": null}));
+            }
+            Ok(Json(result.into()))
+        })
     });
     session.await
 }
 
 async fn sessions(State(state): State<CrewState>) -> Reply<Json<Vec<Value>>> {
-    state.read(|db, s| local_sessions::listing(db, &s.actor, s.client.id).map(Json)).await
+    let actor = state.request_actor();
+    state.read(move |db, s| local_sessions::listing(db, &actor, s.client.id).map(Json)).await
 }
 
 async fn sign_out(State(state): State<CrewState>, Body(request): Body<local_sessions::End>) -> Reply {
-    state.write(move |db, s| local_sessions::end(db, &s.actor, s.client.id, &request).map(Json)).await
+    let actor = state.request_actor();
+    state.write(move |db, s| local_sessions::end(db, &actor, s.client.id, &request).map(Json)).await
 }
 
 async fn removal_preview(State(state): State<CrewState>) -> Reply {
-    state.read(|db, s| account_removal::preview(db, &s.actor).map(Json)).await
+    let actor = state.request_actor();
+    state.read(move |db, _| account_removal::preview(db, &actor).map(Json)).await
 }
 
 async fn remove_account(State(state): State<CrewState>, Body(request): Body<Confirmation>) -> Reply {
+    let actor = state.request_actor();
+    let actor_write = actor.clone();
     let removed = state
         .write(move |db, s| {
-            let removed = account_removal::remove(db, &s.store.config, &s.actor, &request)?;
+            let removed = account_removal::remove(db, &s.store.config, &actor_write, &request)?;
             // Noted before the commit, so that a quit can't leave copies of what is being deleted.
             backup::forget_later(s.store.path(), &s.instance)?;
             #[cfg(feature = "desk")]
             s.hover.erase()?;
             // The folders and tool addresses chosen for agents are kept by address too.
-            computer::forget(s.store.path(), &s.actor)?;
+            computer::forget(s.store.path(), &actor_write)?;
             Ok(Json(removed))
         })
         .await?;
@@ -129,7 +153,7 @@ async fn remove_account(State(state): State<CrewState>, Body(request): Body<Conf
         .await;
     // The account is gone, so are its sign-ins and keys.
     if let Some(hub) = state.store.config.apps.get() {
-        hub.disconnect_all(&state.actor).await;
+        hub.disconnect_all(&actor).await;
     }
     cleared?;
     Ok(removed)
@@ -181,11 +205,17 @@ struct NewWorkspace {
 }
 
 async fn create_workspace(State(state): State<CrewState>, Body(p): Body<NewWorkspace>) -> Reply {
-    let create = move |db: &_, s: &super::Inner| {
-        let id = workspaces::create_workspace(db, &s.store.config, &s.actor, &p.name)?;
-        Ok(Json(json!({"id": id})))
+    let actor = state.request_actor();
+    let tid = state.request_tenant_id();
+    let create = move |s: &super::Inner| {
+        let store = s.tenant_pool.store_for_tenant(&tid)?;
+        store.write(|db| {
+            workspaces::introduce(db, &actor)?;
+            let id = workspaces::create_workspace_for_tenant(db, &s.store.config, &actor, &tid, &p.name)?;
+            Ok(Json(json!({"id": id})))
+        })
     };
-    state.write(create).await
+    state.run(create).await
 }
 
 #[derive(Deserialize)]
@@ -195,15 +225,26 @@ struct Answer {
 }
 
 async fn answer_invite(State(state): State<CrewState>, Path(wid): Path<String>, Body(p): Body<Answer>) -> Reply {
-    let answer = move |db: &_, s: &super::Inner| {
-        workspaces::answer_invite(db, &s.store.config, &s.actor, &wid, p.accept)?;
-        Ok(Json(json!({"accepted": p.accept})))
+    let actor = state.request_actor();
+    let tid = state.request_tenant_id();
+    let answer = move |s: &super::Inner| {
+        let store = s.tenant_pool.store_for_tenant(&tid)?;
+        store.write(|db| {
+            if s.deployment_mode == workspace_core::tenant::DeploymentMode::SaasMultiTenant
+                || tid != workspace_core::tenant::LOCAL_TENANT_ID
+            {
+                crew_core::tenancy::assert_workspace_in_tenant(db, &tid, &wid)?;
+            }
+            workspaces::answer_invite(db, &s.store.config, &actor, &wid, p.accept)?;
+            Ok(Json(json!({"accepted": p.accept})))
+        })
     };
-    state.write(answer).await
+    state.run(answer).await
 }
 
 async fn export_status(State(state): State<CrewState>) -> Reply {
-    state.read(|db, s| exports::status(db, &s.actor, now()).map(Json)).await
+    let actor = state.request_actor();
+    state.read(move |db, _| exports::status(db, &actor, now()).map(Json)).await
 }
 
 #[derive(Deserialize)]
@@ -214,28 +255,56 @@ struct ExportRequest {
 }
 
 async fn request_export(State(state): State<CrewState>, Body(p): Body<ExportRequest>) -> Reply {
-    state.write(move |db, s| exports::request(db, &s.actor, &p.previous).map(Json)).await
+    let actor = state.request_actor();
+    state.write(move |db, _| exports::request(db, &actor, &p.previous).map(Json)).await
 }
 
 async fn remove_export(State(state): State<CrewState>, Path(key): Path<String>) -> Reply {
-    let remove = move |db: &_, s: &super::Inner| {
-        exports::remove(db, &s.actor, &key)?;
-        exports::status(db, &s.actor, now()).map(Json)
+    let actor = state.request_actor();
+    let remove = move |db: &_, _: &super::Inner| {
+        exports::remove(db, &actor, &key)?;
+        exports::status(db, &actor, now()).map(Json)
     };
     state.write(remove).await
 }
 
 async fn download_export(State(state): State<CrewState>, Path(key): Path<String>) -> Reply<Response> {
+    let actor = state.request_actor();
+    let tid = state.request_tenant_id();
+    let trace = state.request_trace_id();
+    let auth_method = state.request_auth_method();
     let id = key.clone();
-    let size = state.read(move |db, s| exports::downloadable(db, &s.actor, &id, now())).await?;
+    let actor_size = actor.clone();
+    let size = state.read(move |db, _| exports::downloadable(db, &actor_size, &id, now())).await?;
+    let store_audit = state.store.clone();
+    let key_audit = key.clone();
+    let actor_audit = actor.clone();
+    tokio::task::spawn_blocking(move || {
+        crew_core::tenancy::record_audit_best_effort(
+            &store_audit,
+            crew_core::tenancy::AuditEventInput {
+                tenant_id: &tid,
+                trace_id: &trace,
+                workspace_id: "",
+                caller_id: &actor_audit,
+                subject_id: &actor_audit,
+                auth_method: &auth_method,
+                action: "export.download",
+                resource_kind: "personal_export",
+                resource_id: &key_audit,
+                decision: "ALLOW",
+                detail: json!({ "bytes": size }),
+            },
+        );
+    });
     // Every part checks the export again. One that was withdrawn breaks off the download.
     let parts = try_unfold(0, move |offset| {
-        let (state, key) = (state.clone(), key.clone());
+        let (state, key, actor) = (state.clone(), key.clone(), actor.clone());
         async move {
             if offset >= size {
                 return Ok(None);
             }
-            let part = move |s: &super::Inner| exports::chunk(&s.store, &s.actor, &key, offset, exports::BLOCK);
+            let part = move |s: &super::Inner| exports::chunk(&s.store, &actor, &key, offset, exports::BLOCK);
             let part = state.run(part).await.map_err(|refusal| refusal.0)?.filter(|part| !part.is_empty());
             let part = part.ok_or_else(|| Error::new(404, "This export is unavailable."))?;
             let next = offset + part.len() as u64;
@@ -360,18 +429,47 @@ fn replayed(op: &str) -> Option<&'static str> {
     }
 }
 
+fn payload_digest(payload: &Map<String, Value>) -> String {
+    let bytes = serde_json::to_vec(payload).unwrap_or_default();
+    workspace_core::embed::sha256_hex(&bytes)
+}
+
 /// Run a submission, or return what the same request id already produced.
-fn once(ctx: &Ctx, op: &str, request_id: &str, run: impl FnOnce() -> Result<Value>) -> Result<Value> {
+/// Returns `409 Conflict` if the same `X-Request-Id` is reused with a different `op` or payload (B10).
+fn once(
+    ctx: &Ctx,
+    op: &str,
+    request_id: &str,
+    payload_hash: &str,
+    run: impl FnOnce() -> Result<Value>,
+) -> Result<Value> {
     let Some(kind) = replayed(op).filter(|_| !request_id.is_empty()) else { return run() };
     valid(REQUEST_ID.is_match(request_id), "Invalid request ID.")?;
     let key = if kind == "job" { request_id.to_string() } else { format!("{kind}/{request_id}") };
     if let Some(id) = submitted(ctx, &key)? {
+        let guard_row: Option<(String, String)> = ctx
+            .db
+            .prepare_cached("SELECT op, payload_hash FROM submission_guards WHERE workspace=? AND actor=? AND request_id=?")?
+            .query_row(params![ctx.wid, ctx.actor, key], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        if let Some((prev_op, prev_hash)) = guard_row
+            && (prev_op != op || prev_hash != payload_hash)
+        {
+            return Err(Error::new(
+                409,
+                "This X-Request-Id was already used for a different action or payload.",
+            ));
+        }
         return Ok(ctx.own(&id, kind)?.view());
     }
     let result = run()?;
     ctx.db.execute(
         "INSERT INTO submissions VALUES(?,?,?,?)",
         params![ctx.wid, ctx.actor, key, result["id"].as_str()],
+    )?;
+    ctx.db.execute(
+        "INSERT OR REPLACE INTO submission_guards(workspace, actor, request_id, op, payload_hash, created) VALUES(?,?,?,?,?,?)",
+        params![ctx.wid, ctx.actor, key, op, payload_hash, now()],
     )?;
     Ok(result)
 }
@@ -383,11 +481,52 @@ async fn act(
     Body(payload): Body<Map<String, Value>>,
 ) -> Reply {
     let request_id = headers.get("x-request-id").map(|id| String::from_utf8_lossy(id.as_bytes()).to_string());
+    let hash = payload_digest(&payload);
+    let op_audit = op.clone();
+    let wid_audit = wid.clone();
+    let actor = state.request_actor();
+    let tid = state.request_tenant_id();
+    let trace = state.request_trace_id();
+    let auth_method = state.request_auth_method();
     let act = move |ctx: &Ctx| {
-        let result = once(ctx, &op, &request_id.unwrap_or_default(), || execute(ctx, &op, payload.into()))?;
+        let result = once(ctx, &op, &request_id.unwrap_or_default(), &hash, || execute(ctx, &op, payload.into()))?;
         answered(ctx, result)
     };
-    state.edit(wid, act).await.map(public).map(Json)
+    let res = state.edit(wid, act).await.map(public)?;
+    if matches!(
+        op_audit.as_str(),
+        "people.invite"
+            | "people.remove"
+            | "people.role"
+            | "job.decide"
+            | "tool.review"
+            | "workspace.delete"
+            | "workspace.rename"
+            | "agent.hire"
+            | "agent.archive"
+    ) {
+        let store = state.store.clone();
+        let resource_id = res["id"].as_str().unwrap_or(&wid_audit).to_string();
+        tokio::task::spawn_blocking(move || {
+            crew_core::tenancy::record_audit_best_effort(
+                &store,
+                crew_core::tenancy::AuditEventInput {
+                    tenant_id: &tid,
+                    trace_id: &trace,
+                    workspace_id: &wid_audit,
+                    caller_id: &actor,
+                    subject_id: &actor,
+                    auth_method: &auth_method,
+                    action: &format!("action.{op_audit}"),
+                    resource_kind: "workspace_action",
+                    resource_id: &resource_id,
+                    decision: "ALLOW",
+                    detail: json!({ "op": op_audit }),
+                },
+            );
+        });
+    }
+    Ok(Json(res))
 }
 
 /// One record with its full text, which the snapshot can leave out.
@@ -412,7 +551,12 @@ async fn org_history(State(state): State<CrewState>, Path(wid): Path<String>) ->
 }
 
 async fn storage_usage(State(state): State<CrewState>, Path(wid): Path<String>) -> Reply {
-    let database = state.store.path().to_path_buf();
+    let tid = state.request_tenant_id();
+    let database = state
+        .tenant_pool
+        .store_for_tenant(&tid)
+        .map(|s| s.path().to_path_buf())
+        .unwrap_or_else(|_| state.store.path().to_path_buf());
     state.view(wid, move |ctx| storage::measure(ctx, &database).map(Json)).await
 }
 
@@ -556,23 +700,26 @@ mod tests {
                 workspaces::create_workspace(db, &store.config, "owner@example.invalid", "Studio")
             })
             .unwrap();
-        let send = |op: &str, kind: &'static str, id: &str| {
+        let send = |op: &str, kind: &'static str, id: &str, hash: &str| {
             store.edit(&wid, "owner@example.invalid", |ctx| {
-                once(ctx, op, id, || Ok(ctx.create(kind, json!({"prompt": "/today"}), "private")?.view()))
+                once(ctx, op, id, hash, || Ok(ctx.create(kind, json!({"prompt": "/today"}), "private")?.view()))
             })
         };
         let count = |kind: &str| store.view(&wid, "owner@example.invalid", |ctx| Ok(ctx.all(kind)?.len())).unwrap();
-        let first = send("job.send", "job", "client-event-123").unwrap();
-        assert_eq!(send("job.send", "job", "client-event-123").unwrap()["id"], first["id"]);
+        let first = send("job.send", "job", "client-event-123", "hash-a").unwrap();
+        assert_eq!(send("job.send", "job", "client-event-123", "hash-a").unwrap()["id"], first["id"]);
         assert_eq!(count("job"), 1);
+        // B10: Reusing the same X-Request-Id with a different op or payload returns 409 Conflict.
+        assert_eq!(send("job.send", "job", "client-event-123", "hash-different").unwrap_err().status, 409);
+        assert_eq!(send("mail.prepare", "job", "client-event-123", "hash-a").unwrap_err().status, 409);
         // The same id for another kind of record is a separate submission.
-        let todo = send("todo.create", "todo", "client-event-123").unwrap();
-        assert_eq!(send("todo.create", "todo", "client-event-123").unwrap()["id"], todo["id"]);
+        let todo = send("todo.create", "todo", "client-event-123", "hash-todo").unwrap();
+        assert_eq!(send("todo.create", "todo", "client-event-123", "hash-todo").unwrap()["id"], todo["id"]);
         assert_eq!((count("todo"), count("job")), (1, 1));
-        assert_eq!(send("job.send", "job", "short").unwrap_err().status, 422);
+        assert_eq!(send("job.send", "job", "short", "hash-a").unwrap_err().status, 422);
         // Without an id, or for any other action, every submission runs.
-        send("job.send", "job", "").unwrap();
-        send("agent.hire", "job", "client-event-123").unwrap();
+        send("job.send", "job", "", "hash-a").unwrap();
+        send("agent.hire", "job", "client-event-123", "hash-a").unwrap();
         assert_eq!(count("job"), 3);
     }
 }

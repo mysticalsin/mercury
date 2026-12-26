@@ -10,15 +10,15 @@
 //! - `local-brain admin`   : Accounts of a server: first owner, links, people and sessions
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use crew_core::brain_mcp::BrainServer;
-use local_brain_server::{admin, door};
-use local_brain_server::crew::launch;
-#[cfg(feature = "desk")]
-use local_brain_server::crew::launch::Mercury;
+use local_brain_server::crew::launch::{self, Mercury};
+use local_brain_server::{admin, door, telemetry};
 use mcp_server::connect::{detect_clients, install_client_config};
 use workspace_core::WorkspaceVault;
+use workspace_core::tenant::DeploymentMode;
 
 #[derive(Parser)]
 #[command(
@@ -31,6 +31,10 @@ struct Cli {
     #[arg(long, global = true, env = "MERCURY_VAULT")]
     vault: Option<PathBuf>,
 
+    /// Log format (`pretty` or `json` for SIEM ingestion)
+    #[arg(long, global = true, env = "MERCURY_LOG_FORMAT")]
+    log_format: Option<String>,
+
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -39,16 +43,66 @@ struct Cli {
 enum Commands {
     /// Start Mercury and print the address to open
     Serve {
-        #[arg(long, default_value = "127.0.0.1")]
+        #[arg(long, env = "MERCURY_HOST", default_value = "127.0.0.1")]
         host: String,
-        #[arg(long, default_value_t = 47200)]
+        #[arg(long, env = "MERCURY_PORT", default_value_t = 47200)]
         port: u16,
+        /// Deployment mode: `local`, `on-prem`, or `saas`
+        #[arg(long, env = "MERCURY_MODE", default_value = "local")]
+        mode: String,
         /// Optional static web UI dist directory
-        #[arg(long)]
+        #[arg(long, env = "MERCURY_UI_DIR")]
         ui_dir: Option<PathBuf>,
     },
     /// Start the agent workspace on loopback. Prints one JSON line with the address to open
     Crew(launch::Flags),
+    /// Container healthcheck probe (exits 0 when HTTP 2xx)
+    Healthcheck {
+        #[arg(long, default_value = "http://127.0.0.1:47200/healthz")]
+        url: String,
+    },
+    /// Verify cryptographic WORM audit hash chain for a tenant (exits non-zero on tamper)
+    AuditVerify {
+        /// Path to workspace SQLite database
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// Tenant ID to verify
+        #[arg(long, default_value = "tnt_local")]
+        tenant: String,
+    },
+    /// Export WORM audit events for SIEM ingestion (`jsonl` or `csv`)
+    AuditExport {
+        #[arg(long)]
+        db: Option<PathBuf>,
+        #[arg(long, default_value = "tnt_local")]
+        tenant: String,
+        #[arg(long, default_value = "jsonl")]
+        format: String,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Export a selective single-tenant backup snapshot with SHA-256 checksum
+    TenantBackup {
+        #[arg(long)]
+        db: Option<PathBuf>,
+        #[arg(long)]
+        tenant: String,
+        #[arg(long, default_value = "local@mercury.internal")]
+        actor: String,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Restore a selective single-tenant backup snapshot (verifying SHA-256 checksum)
+    TenantRestore {
+        #[arg(long)]
+        db: Option<PathBuf>,
+        #[arg(long)]
+        tenant: String,
+        #[arg(long, default_value = "local@mercury.internal")]
+        actor: String,
+        #[arg(long)]
+        input: PathBuf,
+    },
     /// Start the native stdio MCP server for Claude Desktop, Claude Code, Cursor, or Windsurf
     Mcp,
     /// Read-only stdio MCP server over one agent workspace's approved shared knowledge
@@ -94,9 +148,12 @@ fn current_binary_path() -> String {
 }
 
 /// Standard output belongs to the address line and to the stdio MCP protocol.
-#[cfg(feature = "desk")]
-fn log_to_stderr() {
-    local_brain_server::diagnostics::start(std::io::stderr);
+fn init_logs(log_format: Option<&str>) {
+    if log_format.is_some_and(|f| f.eq_ignore_ascii_case("json")) {
+        telemetry::init_logging(log_format);
+    } else {
+        local_brain_server::diagnostics::start(std::io::stderr);
+    }
 }
 
 fn main() {
@@ -119,9 +176,9 @@ fn plain(why: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
 #[tokio::main]
 async fn program() -> launch::Outcome {
     let cli = Cli::parse();
-    #[cfg_attr(not(feature = "desk"), allow(unused_variables))]
     let vault = cli.vault.clone();
     let vault_dir = cli.vault.unwrap_or_else(launch::default_vault);
+    let log_format = cli.log_format.clone();
     let bin = current_binary_path();
 
     // A test copy never opens the notes of the everyday one, also when no folder was named.
@@ -134,20 +191,111 @@ async fn program() -> launch::Outcome {
     };
 
     match cli.command.unwrap_or(Commands::Serve {
-        host: "127.0.0.1".into(),
-        port: 47200,
-        ui_dir: None,
+        host: std::env::var("MERCURY_HOST").unwrap_or_else(|_| "127.0.0.1".into()),
+        port: std::env::var("MERCURY_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(47200),
+        mode: std::env::var("MERCURY_MODE").unwrap_or_else(|_| "local".into()),
+        ui_dir: std::env::var_os("MERCURY_UI_DIR").map(PathBuf::from),
     }) {
-        // Built for a server: there is no desk here to start Mercury at.
+        // Built for a server: `crew` is desktop-only.
         #[cfg(not(feature = "desk"))]
-        Commands::Serve { .. } | Commands::Crew(_) => {
-            eprintln!("This build of Mercury runs a server only. Use `local-brain server`.");
+        Commands::Crew(_) => {
+            eprintln!("This build of Mercury runs a server only. Use `local-brain server` or `local-brain serve --mode on-prem`.");
             std::process::exit(2);
         }
         #[cfg(feature = "desk")]
         Commands::Crew(flags) => {
-            log_to_stderr();
+            init_logs(log_format.as_deref());
             launch::run(flags, vault).await?;
+        }
+        Commands::Healthcheck { url } => {
+            let client = guard::net::client_builder().timeout(Duration::from_secs(5)).build()?;
+            let resp = client.get(&url).send().await?;
+            if !resp.status().is_success() {
+                return Err(format!("healthcheck failed: HTTP {}", resp.status()).into());
+            }
+        }
+        Commands::AuditVerify { db, tenant } => {
+            let db_path = db.unwrap_or_else(|| workspace_core::state::base_dir().join("workspace.sqlite"));
+            let store = crew_core::Store::open(db_path, std::sync::Arc::new(crew_core::Config::default()))
+                .map_err(|e| e.message)?;
+            let verification = crew_core::tenancy::verify_audit_chain(&store, &tenant).map_err(|e| e.message)?;
+            println!("{}", serde_json::to_string_pretty(&verification)?);
+            if !verification.valid {
+                return Err(format!(
+                    "WORM audit chain verification FAILED for tenant {tenant}: {:?}",
+                    verification.failure_reason
+                )
+                .into());
+            }
+        }
+        Commands::AuditExport { db, tenant, format, output } => {
+            let db_path = db.unwrap_or_else(|| workspace_core::state::base_dir().join("workspace.sqlite"));
+            let store = crew_core::Store::open(db_path, std::sync::Arc::new(crew_core::Config::default()))
+                .map_err(|e| e.message)?;
+            let mut body = match format.to_ascii_lowercase().as_str() {
+                "csv" => crew_core::tenancy::export_audit_csv(&store, &tenant).map_err(|e| e.message)?,
+                _ => crew_core::tenancy::export_audit_jsonl(&store, &tenant).map_err(|e| e.message)?,
+            };
+            if !body.is_empty() && !body.ends_with('\n') {
+                body.push('\n');
+            }
+            if let Some(path) = output {
+                workspace_core::write_private(&path, body.as_bytes())?;
+            } else {
+                print!("{body}");
+            }
+        }
+        Commands::TenantBackup { db, tenant, actor, output } => {
+            let db_path = db.unwrap_or_else(|| workspace_core::state::base_dir().join("workspace.sqlite"));
+            let store = crew_core::Store::open(db_path, std::sync::Arc::new(crew_core::Config::default()))
+                .map_err(|e| e.message)?;
+            let pool = crew_core::tenant_pool::TenantStorePool::new(store.clone());
+            let mode = std::env::var("MERCURY_MODE")
+                .ok()
+                .and_then(|m| DeploymentMode::parse(&m).ok())
+                .unwrap_or(DeploymentMode::LocalDesktop);
+            let ctx = crew_core::tenancy::resolve_tenant_context(&store, &tenant, &actor, mode, "cli-backup")
+                .map_err(|e| e.message)?;
+            let data_store = pool.store_for_tenant(ctx.tenant_id().as_str()).map_err(|e| e.message)?;
+            let snap = crew_core::tenancy::export_tenant_snapshot_with_data_store(&store, &data_store, &ctx)
+                .map_err(|e| e.message)?;
+            let json_bytes = serde_json::to_vec_pretty(&snap)?;
+            workspace_core::write_private(&output, &json_bytes)?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "ok": true,
+                    "tenantId": snap.tenant.id,
+                    "workspaces": snap.workspaces.len(),
+                    "checksumSha256": snap.checksum_sha256,
+                    "output": output.display().to_string(),
+                })
+            );
+        }
+        Commands::TenantRestore { db, tenant, actor, input } => {
+            let db_path = db.unwrap_or_else(|| workspace_core::state::base_dir().join("workspace.sqlite"));
+            let store = crew_core::Store::open(db_path, std::sync::Arc::new(crew_core::Config::default()))
+                .map_err(|e| e.message)?;
+            let pool = crew_core::tenant_pool::TenantStorePool::new(store.clone());
+            let mode = std::env::var("MERCURY_MODE")
+                .ok()
+                .and_then(|m| DeploymentMode::parse(&m).ok())
+                .unwrap_or(DeploymentMode::LocalDesktop);
+            let ctx = crew_core::tenancy::resolve_tenant_context(&store, &tenant, &actor, mode, "cli-restore")
+                .map_err(|e| e.message)?;
+            let data_store = pool.store_for_tenant(ctx.tenant_id().as_str()).map_err(|e| e.message)?;
+            let raw = std::fs::read(&input)?;
+            let snap: crew_core::tenancy::TenantSnapshot = serde_json::from_slice(&raw)?;
+            let restored = crew_core::tenancy::restore_tenant_snapshot_with_data_store(&store, &data_store, &ctx, &snap)
+                .map_err(|e| e.message)?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "ok": true,
+                    "tenantId": tenant,
+                    "restoredEntries": restored,
+                })
+            );
         }
         Commands::Server(flags) => door::run(flags).await?,
         Commands::Backup(task) => {
@@ -242,15 +390,15 @@ async fn program() -> launch::Outcome {
                 );
             }
         }
-        #[cfg(feature = "desk")]
-        Commands::Serve { host, port, ui_dir } => {
-            // This door asks for no account, so only this computer may reach it. `server` is for others.
+        Commands::Serve { host, port, mode, ui_dir } => {
+            let deployment_mode = DeploymentMode::parse(&mode)?;
+            // In local desktop mode, never bind non-loopback interfaces; On-Prem/SaaS bind behind TLS/Ingress.
             let here = host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|at| at.is_loopback());
-            if !here {
-                eprintln!("`serve` only listens on this computer. To let others in, use `local-brain server`.");
+            if deployment_mode == DeploymentMode::LocalDesktop && !here {
+                eprintln!("`serve` in local mode only listens on this computer. Pass `--mode on-prem` / `--mode saas`, or use `local-brain server`.");
                 std::process::exit(2);
             }
-            log_to_stderr();
+            init_logs(log_format.as_deref());
             let vault = open("Mercury")?;
             let static_dir = ui_dir.or_else(|| {
                 let candidate = PathBuf::from("apps/desktop/dist");
@@ -258,8 +406,14 @@ async fn program() -> launch::Outcome {
             });
             let listener = tokio::net::TcpListener::bind(format!("{host}:{port}")).await?;
             let port = listener.local_addr()?.port();
-            let mercury = Mercury::open(vault, bin, port, static_dir).map_err(|error| error.message)?;
-            tracing::info!("Mercury listens on http://{host}:{port}");
+            let mercury = Mercury::open_with_mode(vault, bin, port, static_dir, deployment_mode)
+                .map_err(|error| error.message)?;
+            tracing::info!(
+                mode = deployment_mode.as_str(),
+                host = %host,
+                port = port,
+                "Mercury server listening"
+            );
             mercury.serve_process(listener).await?;
         }
     }

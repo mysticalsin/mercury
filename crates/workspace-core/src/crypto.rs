@@ -196,9 +196,88 @@ pub fn decrypt_bytes(blob: &str, passphrase: &str) -> Result<Vec<u8>, String> {
     opened(&derive_key(passphrase, &salt, ITERATIONS)?, nonce, Aad::from(AAD_BYTES), &mut ciphertext)
 }
 
+const PREFIX_HKDF_V2: &str = "rain-hkdf-v2";
+
+struct HkdfKeyLen;
+impl ring::hkdf::KeyType for HkdfKeyLen {
+    fn len(&self) -> usize {
+        32
+    }
+}
+
+/// Builds a canonical domain-separated AAD binding ciphertext to a specific tenant, workspace,
+/// resource kind, resource ID, and key version so ciphertext cannot be transplanted across records.
+pub fn build_aad(
+    tenant_id: &str,
+    workspace_id: &str,
+    resource_kind: &str,
+    resource_id: &str,
+    key_version: u32,
+) -> Vec<u8> {
+    format!("v2|{tenant_id}|{workspace_id}|{resource_kind}|{resource_id}|{key_version}").into_bytes()
+}
+
+fn derive_hkdf_key(master_key: &[u8; 32], salt: &[u8], info: &[u8]) -> Result<LessSafeKey, String> {
+    let prk = ring::hkdf::Salt::new(ring::hkdf::HKDF_SHA256, salt).extract(master_key);
+    let info_slices = [info];
+    let okm = prk
+        .expand(&info_slices, HkdfKeyLen)
+        .map_err(|_| "HKDF expansion failed".to_string())?;
+    let mut key_bytes = [0u8; 32];
+    okm.fill(&mut key_bytes)
+        .map_err(|_| "HKDF fill failed".to_string())?;
+    let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes)
+        .map_err(|_| "Failed to initialize AES-256-GCM key".to_string())?;
+    for b in &mut key_bytes {
+        *b = 0;
+    }
+    std::hint::black_box(&key_bytes);
+    Ok(LessSafeKey::new(unbound))
+}
+
+/// Fast envelope encryption for high-entropy 256-bit machine/tenant KEKs (`rain-hkdf-v2`).
+pub fn encrypt_hkdf_with_aad(plaintext: &[u8], master_key: &[u8; 32], aad: &[u8]) -> Result<String, String> {
+    let salt = random::<SALT_LEN>()?;
+    let nonce_bytes = random::<NONCE_LEN>()?;
+    let key = derive_hkdf_key(master_key, &salt, aad)?;
+    let nonce = Nonce::assume_unique_for_key(nonce_bytes);
+    let mut in_out = plaintext.to_vec();
+    key.seal_in_place_append_tag(nonce, Aad::from(aad), &mut in_out)
+        .map_err(|_| "Encryption failed".to_string())?;
+    Ok(format!("{PREFIX_HKDF_V2}:{}:{}:{}", B64.encode(salt), B64.encode(nonce_bytes), B64.encode(in_out)))
+}
+
+/// Decrypts a `rain-hkdf-v2:` envelope using the 256-bit tenant/machine KEK and expected AAD.
+pub fn decrypt_hkdf_with_aad(blob: &str, master_key: &[u8; 32], aad: &[u8]) -> Result<Vec<u8>, String> {
+    let items: Vec<&str> = blob.trim().split(':').collect();
+    if items.len() != 4 || items[0] != PREFIX_HKDF_V2 {
+        return Err("The encrypted envelope is damaged or uses an unexpected format.".into());
+    }
+    let salt = B64.decode(items[1]).map_err(|_| "Invalid salt encoding".to_string())?;
+    let nonce_raw = B64.decode(items[2]).map_err(|_| "Invalid nonce encoding".to_string())?;
+    let mut ciphertext = B64.decode(items[3]).map_err(|_| "Invalid ciphertext encoding".to_string())?;
+    let nonce_arr: [u8; NONCE_LEN] = nonce_raw.try_into().map_err(|_| "Invalid nonce length".to_string())?;
+    let key = derive_hkdf_key(master_key, &salt, aad)?;
+    let plain = key
+        .open_in_place(Nonce::assume_unique_for_key(nonce_arr), Aad::from(aad), &mut ciphertext)
+        .map_err(|_| "Decryption failed: key or context AAD mismatch.".to_string())?;
+    Ok(plain.to_vec())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hkdf_v2_envelopes_bind_aad_and_stop_ciphertext_transplantation() {
+        let master = [0x42u8; 32];
+        let aad_a = build_aad("tnt_ubs", "ws_1", "pat", "item_1", 1);
+        let aad_b = build_aad("tnt_jpm", "ws_1", "pat", "item_1", 1);
+        let sealed = encrypt_hkdf_with_aad(b"secret-payload", &master, &aad_a).unwrap();
+        assert!(sealed.starts_with("rain-hkdf-v2:"));
+        assert_eq!(decrypt_hkdf_with_aad(&sealed, &master, &aad_a).unwrap(), b"secret-payload");
+        assert!(decrypt_hkdf_with_aad(&sealed, &master, &aad_b).is_err());
+    }
 
     #[test]
     fn what_is_sealed_for_a_note_opens_only_as_that_part_of_that_note() {

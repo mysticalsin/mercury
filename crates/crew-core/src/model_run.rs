@@ -560,6 +560,7 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
         ("prompt_eval_count", transcript.usage.input + helpers("helperInput")),
         ("eval_count", transcript.usage.output + helpers("helperOutput")),
     ];
+    let total_tokens = (counts[0].1 + counts[1].1) as i64;
     let usage: Map<String, Value> =
         counts.into_iter().filter(|(_, n)| *n > 0).map(|(key, n)| (key.into(), n.into())).collect();
     let tool = source(ctx.config, job.text("model")).to_string();
@@ -616,6 +617,23 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
     let text = if cut { text.rsplit_once("\n\n[").map_or(text.as_str(), |(said, _)| said) } else { &text };
     let reply = clip(text, 100_000);
     job.set("usage", usage).set("usageAt", now());
+    if let Ok(tenant_id) = crate::tenancy::tenant_id_for_workspace(ctx.db, &ctx.wid) {
+        let ts = now();
+        let run_key = format!("run:{}:{}", job.id, job.version);
+        let _ = ctx.db.execute(
+            "INSERT OR IGNORE INTO tenant_usage_ledger(id, tenant_id, workspace_id, actor, metric, units, idempotency_key, recorded_at) \
+             VALUES(?, ?, ?, ?, 'agent_runs', 1, ?, ?)",
+            rusqlite::params![crate::uid(), &tenant_id, &ctx.wid, &ctx.actor, run_key, ts],
+        );
+        if total_tokens > 0 {
+            let tok_key = format!("tokens:{}:{}", job.id, job.version);
+            let _ = ctx.db.execute(
+                "INSERT OR IGNORE INTO tenant_usage_ledger(id, tenant_id, workspace_id, actor, metric, units, idempotency_key, recorded_at) \
+                 VALUES(?, ?, ?, ?, 'llm_tokens', ?, ?, ?)",
+                rusqlite::params![crate::uid(), &tenant_id, &ctx.wid, &ctx.actor, total_tokens, tok_key, ts],
+            );
+        }
+    }
     step(job, "Received a reply", &tool);
     if cut {
         step(job, "The reply stopped at its length limit", &tool);

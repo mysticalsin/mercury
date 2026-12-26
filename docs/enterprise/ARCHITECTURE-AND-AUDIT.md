@@ -1,0 +1,78 @@
+# Mercury Enterprise Architecture, Ontological Audit & Multi-Tenant Compliance Matrix
+
+> **Scope:** Tier-1 Banking & Heavily Regulated Industries — dual deployment across **SaaS Multi-Tenant** (`--mode saas`, Pooled / Bridged) and **On-Premises Air-Gapped Silo** (`--mode on-prem`, Silo), while preserving 100% local-first behavior in **LocalDesktop** (`--mode local`).
+
+---
+
+## 1. Deployment Topologies
+
+| Mode | CLI / Env Flag | Isolation Model | Egress Policy | Secrets & Vault Boundary |
+|---|---|---|---|---|
+| **LocalDesktop** | `--mode local` / `MERCURY_MODE=local` | `silo` (`tnt_local`) | Standard SSRF-guarded (`guard::net`) + opt-in `on_device_only` lock | macOS Keychain (`dev.rain.mercury`) or AES-256-GCM fallback; loopback `127.0.0.1` only |
+| **On-Prem Silo** | `--mode on-prem` / `MERCURY_MODE=on-prem` | `silo` (dedicated DB & vault per customer) | Air-gap toggle (`config.airGapped`) + explicit `MERCURY_ALLOWED_HOSTS` / `MERCURY_ALLOWED_ORIGINS` + optional `MERCURY_ENTERPRISE_BRIDGE_URL` | Vault switching refused (`403`); host path blocklist enforced; `/?k=` token suppressed from stdout |
+| **SaaS Multi-Tenant** | `--mode saas` / `MERCURY_MODE=saas` | `pooled` or `bridged` (tenant-scoped SQLite + `TenantContext`) | Strict SSRF DNS+IP guard + Financial DLP + per-tenant quotas & token-bucket rate limits | Server-resolved `TenantContext` (`X-Tenant-Id` validated against `tenant_memberships`); per-tenant WORM audit chain, legal holds, and selective backup/restore |
+
+Deployment artifacts:
+- Container build (layer-cached `pnpm fetch` + `cargo-chef` + pure-Rust `--no-default-features` + `gcr.io/distroless/cc-debian12:nonroot`): `Dockerfile`, `.dockerignore`, `rust-toolchain.toml`
+- On-prem Compose stack: `deploy/onprem/docker-compose.yml`, `deploy/onprem/.env.onprem.example`
+- Kubernetes / Regulated Cluster manifests: `deploy/k8s/statefulset.yaml`, `deploy/k8s/networkpolicy.yaml`, `deploy/k8s/servicemonitor.yaml`, `deploy/k8s/pdb.yaml`
+
+---
+
+## 2. Ontological Audit — Eliminating Raw-String & Implicit Workarounds
+
+Every systemic workaround uncovered in our multi-agent codebase audit is cataloged below with its canonical resolution:
+
+| # | Workaround / Ontological Leak | Previous Defect | Canonical Resolution | Phase 2 Follow-Up |
+|---|---|---|---|---|
+| **O-1** | Raw `String` tenant/workspace/actor identifiers passed across layers | Cross-tenant ID spoofing and accidental parameter swaps between workspace IDs and actor addresses | Introduced validated refinement types `TenantId`, `WorkspaceId`, `ActorAddress`, `TenantRole`, `TenantStatus`, `IsolationModel`, `DeploymentMode`, `TenantContext` in `crates/workspace-core/src/tenant.rs` | Extract into standalone `crates/mercury-primitives` crate once workspace refactor stabilizes |
+| **O-2** | Implicit single-tenant `workspaces` table with no tenant FK | Pooled deployments could not partition workspaces, quotas, or offboarding by tenant | Added `tenants`, `tenant_memberships`, `tenant_quotas`, `tenant_usage_ledger`, `legal_holds`, `audit_ledger`, and `workspaces.tenant_id` in `015_enterprise_multi_tenant.sql` | Per-tenant SQLCipher DEK envelope encryption for Bridged/Silo tiers |
+| **O-3** | Unchecked raw `reqwest::Client::builder()` calls in `app-directory` & `custom_mcp` | SSRF bypasses (B2) and `on_device_only` leakage | Routed outbound HTTP through `guard::net::client_for` / `validate_outbound_url_ssrf` + static CI gate in `crates/local-brain-server/tests/architecture_boundaries.rs` | None (enforced permanently by static test gate) |
+| **O-4** | Loose string-prefix `Host` / `Origin` checks in `security.rs` & `crew/guard.rs` | Userinfo `@` bypass (`localhost@evil.com`), malformed port acceptance, non-UTF-8 fail-open (B3) | Strict RFC authority parsing rejecting `@`, paths, invalid ports, and non-UTF-8; `DeploymentMode`-aware allowlists + `Cross-Origin-Resource-Policy: same-origin` | mTLS client certificate subject extraction in `OnPremSilo` / `SaasMultiTenant` |
+| **O-5** | Hardcoded Rain Enterprise URL & missing prompt-injection firewall check on push | Air-gapped on-prem could not target private Rain gateway; indirect prompt injection could propagate to Enterprise Brain (B4) | Configurable `MERCURY_ENTERPRISE_BRIDGE_URL`, `clear_for_enterprise()` blocking `prompt_injection` findings + Financial DLP (`scrub_financial_dlp`: Luhn PAN, SSN, ISO 13616 mod-97 IBAN, SWIFT/BIC) | Admin-configurable custom DLP regex packs per tenant |
+| **O-6** | SQLite `ON DELETE CASCADE` skipping child triggers on `personal_exports` | Deleted workspace's cached personal export remained downloadable (B5) | Added `BEFORE DELETE ON workspaces` trigger `export_workspace_deleted` + `block_delete_workspace_under_hold` in `015_enterprise_multi_tenant.sql` | None (enforced in DB + verified by deterministic sim & adversarial swarm) |
+| **O-7** | Vault switching without pinning active `vault_root` on shares & OAuth flows | Pending OAuth callback or G-Share read token could cross vault boundaries (B7 / P0-1) | Canonical `vault_root` pinned on `ShareGrant` & `PendingOAuthFlow`; vault-scoped Keychain account keys; `/api/vault/switch` refused in `OnPremSilo`/`SaasMultiTenant` | Multi-vault per-tenant pool manager for `SaasMultiTenant` |
+| **O-8** | Unbounded `just_do_it` auto-approval on untrusted notes/external sources | Indirect prompt injection in synced notes could trigger autonomous actions without human review (B1) | Enforced refusal of `just_do_it` on untrusted/quarantined contexts in `crew-core/src/runner.rs` and `command_safety.rs` | Policy-as-code approval matrices per `TenantRole` |
+| **O-9** | Cross-operation `X-Request-Id` idempotency collision | Reusing an idempotency key with a different operation silently replayed stale results (B10) | Added `submission_guards(workspace, actor, request_id, op, payload_hash)` returning HTTP `409 Conflict` on mismatch | Add TTL sweeper for `submission_guards` > 30 days |
+| **O-10** | Uncapped DST schedule iteration & orphan-owner job starvation | Spring-forward DST loops could spin; orphaned owner jobs could starve live tenants (B6 / B11) | Bounded DST advancement & orphan-owner fairness guard in `crew-core/src/{schedules.rs,jobs.rs}` | Tenant-fair weighted round-robin job scheduler |
+| **O-11** | Full-table `SCAN entries` on idle background daemons & unindexed FKs | Lock contention (`BEGIN IMMEDIATE` storms) and O(N) latency spikes | Added 24 targeted composite & partial indexes in `016_perf_indexes.sql` + `EXPLAIN QUERY PLAN` regression gate (`sql_query_plans.rs`) | Automated slow-query telemetry histogram |
+| **O-12** | Hardcoded Light-mode CSS tokens in `rain.css` & unguarded destructive Disconnect buttons | 1.18:1 unreadable Light-mode contrast; 1-click irreversible purge of synced local copies; hardcoded `acknowledgedFlags: true` on batch push | Adaptive `.mind` tokens in `rain.css` + contrast regression test; Poka-Yoke Keep-vs-Delete `<Modal>` in `ConnectionsView.tsx`; explicit `batchAcknowledgedFlags` gate in `EnterpriseGatewayView.tsx` | Automated Playwright visual diff gate in CI |
+| **O-13** | Unbounded `NoteItem.version` string/number mismatch & lost unsaved note drafts | Refresh lost half-written drafts; optimistic concurrency type drift (B14) | Persisted `NotesStudio` and `kept.ts` drafts in `sessionStorage` + `beforeunload` dirty guard; aligned `string | number` wire contract | IndexedDB offline draft journal for multi-MB notes |
+| **O-14** | Missing OIDC/SAML & hardware HSM KMS wiring | Enterprise IdP login & customer-managed KMS keys | Documented as explicit deployment boundary; `TenantConfig.oidcIssuer` schema reserved and persisted; local/on-prem PAT + scoped launch token enforced fail-closed | Phase 2: OIDC JWT JWKS validator & AWS/GCP/Vault KMS envelope signer |
+
+---
+
+## 3. Complete 19-Point PlanningRoom Multi-Tenant Engineering Matrix
+
+Mapped against Alan Knox's 19-point multi-tenant engineering specification (`https://planningroom.tech/articles/multi-tenant-architecture-engineering-for-vibe-coders`):
+
+| # | Engineering Requirement | Mercury Implementation | Primary Files | Automated Verification |
+|---|---|---|---|---|
+| **1** | **Explicit Isolation Model** (Pooled / Bridged / Silo) | `IsolationModel` enum persisted per tenant (`tenants.isolation_mode`) + `DeploymentMode` (`local`, `on-prem`, `saas`) | `workspace-core/src/tenant.rs`, `crew-core/migrations/015_enterprise_multi_tenant.sql` | `tenancy::tests`, `deterministic_sim.rs` |
+| **2** | **Canonical Tenant Identity (`TenantId`)** | Validated opaque `TenantId` (`[a-z0-9][a-z0-9_-]{1,63}`), never user-supplied free text | `workspace-core/src/tenant.rs` | `workspace-core::tenant::tests` |
+| **3** | **M:N User ↔ Tenant Memberships with Per-Tenant Roles** | `tenant_memberships(tenant_id, address, role, status)` with `TenantRole` (`Owner`, `Admin`, `ComplianceAuditor`, `Member`, `Viewer`) | `015_enterprise_multi_tenant.sql`, `crew-core/src/tenancy.rs` | `tenancy::tests`, `adversarial_swarm.rs` |
+| **4** | **Server-Trusted `TenantContext`** | Resolved strictly server-side from authenticated principal + `tenant_memberships` via `resolve_tenant_context`; never trusts raw client role/tenant claims | `crew-core/src/tenancy.rs`, `local-brain-server/src/enterprise_admin.rs` | `adversarial_swarm.rs`, `crew` HTTP tests |
+| **5** | **Database-Level Isolation & Enforcement** | `workspaces.tenant_id` scoping + `assert_workspace_in_tenant` + WORM `BEFORE UPDATE/DELETE` triggers on `audit_ledger` + Legal Hold `BEFORE DELETE` trigger on `workspaces` | `015_enterprise_multi_tenant.sql`, `crew-core/src/tenancy.rs` | `deterministic_sim.rs`, `sql_query_plans.rs` |
+| **6** | **Tenant-Scoped Files, Artifacts & Storage Paths** | Canonical path containment + `is_blocked_host_path` + `vault_root` pinning on shares/OAuth + workspace-delete export purge trigger | `workspace-core/src/tenant.rs`, `local-brain-server/src/{share.rs,oauth.rs,lib.rs}` | `adversarial_swarm.rs` |
+| **7** | **Tenant-Scoped Caches & Indexes** | FTS5/vector search scoped per vault, locked AES-256-GCM notes excluded from FTS5/vectors/MCP; composite `tenant_id` & `workspace` index prefixes in `016_perf_indexes.sql` | `workspace-core/src/search.rs`, `016_perf_indexes.sql` | `sql_query_plans.rs`, `workspace-core` tests |
+| **8** | **Tenant-Scoped Background Jobs & Schedules** | Workspace/tenant ownership checks on jobs, schedules, and live SSE `Event::Delta` (`crew/events.rs` live membership check P0-2) | `crew-core/src/{jobs.rs,schedules.rs}`, `local-brain-server/src/crew/events.rs` | `deterministic_sim.rs`, `crew/events.rs` tests |
+| **9** | **Tenant-Scoped AI Search, Prompts & MCP** | `clear_for_enterprise()` blocks prompt injection & scrubs Financial DLP; MCP safe append-only + batch/line DoS caps; locked notes never enter prompts | `workspace-core/src/defense.rs`, `mcp-server/src/{clients.rs,tools.rs}` | `adversarial_swarm.rs`, `mcp-server` tests |
+| **10** | **Noisy-Neighbor Quotas & Rate Limiting** | Per-tenant `TenantQuotaPolicy` (`max_workspaces`, `max_concurrent_jobs`, `max_requests_per_sec`, `max_burst_requests`, `max_storage_bytes`, `max_tokens_per_day`) + token-bucket limiter + 5-fail/15m brute-force unlock lockout | `015_enterprise_multi_tenant.sql`, `local-brain-server/src/tenant_guard.rs` | `tenant_guard::tests`, `adversarial_swarm.rs` |
+| **11** | **Structured Per-Tenant Configuration** | Typed `TenantConfig` (`dataResidency`, `airGapped`, `requireReviewBeforePush`, `retentionDays`, `enforceFinancialDlp`, `enterpriseBridgeUrl`, `oidcIssuer`) with validation & audit receipts | `workspace-core/src/tenant.rs`, `crew-core/src/tenancy.rs`, `enterprise_admin.rs` | `tenancy::tests` |
+| **12** | **Idempotent Usage Metering & Attribution** | `tenant_usage_ledger(tenant_id, idempotency_key, metric, units)` with `PRIMARY KEY(tenant_id, idempotency_key)` preventing double-billing on retries | `015_enterprise_multi_tenant.sql`, `crew-core/src/tenancy.rs` | `deterministic_sim.rs` |
+| **13** | **Tenant-Aware Structured Observability & Health** | Unauthenticated `/healthz`, `/readyz`, Prometheus `/metrics`, `x-request-id` correlation stripping query strings, pure-Rust JSON log formatter | `local-brain-server/src/telemetry.rs` | `crew` tests + live browser E2E check |
+| **14** | **Tamper-Evident WORM Compliance Audit Ledger** | SHA-256 hash-chained `audit_ledger(tenant_id, seq)` with SQLite `BEFORE UPDATE/DELETE` immutability triggers, cryptographic `verify_audit_chain`, and NDJSON/CSV SIEM exports | `015_enterprise_multi_tenant.sql`, `crew-core/src/tenancy.rs`, `EnterpriseGatewayView.tsx` | `deterministic_sim.rs`, live browser E2E |
+| **15** | **Legal Holds & Regulatory Preservation** | `legal_holds` table + `block_delete_workspace_under_hold` SQLite trigger + offboarding refusal while any active hold exists | `015_enterprise_multi_tenant.sql`, `crew-core/src/tenancy.rs`, `EnterpriseGatewayView.tsx` | `deterministic_sim.rs`, `adversarial_swarm.rs`, live browser E2E |
+| **16** | **Selective Single-Tenant Backup & Restore** | `export_tenant_snapshot` & `restore_tenant_snapshot` with SHA-256 checksum verification restoring ONE tenant in a pooled DB without touching peer tenants | `crew-core/src/tenancy.rs`, `enterprise_admin.rs` | `deterministic_sim.rs` |
+| **17** | **Idempotent Tenant Onboarding** | `onboard_tenant` keyed by `onboarding_key` (partial unique lookup index) returning `idempotent_replay: true` without duplicating workspaces | `crew-core/src/tenancy.rs`, `016_perf_indexes.sql` | `deterministic_sim.rs` |
+| **18** | **Safe Tenant Suspension & Offboarding** | `suspend_tenant` (immediate denial of mutations) and `offboard_tenant` (blocked if Legal Hold active; purges workspaces/memberships while preserving immutable WORM `audit_ledger` evidence) | `crew-core/src/tenancy.rs`, `enterprise_admin.rs` | `deterministic_sim.rs`, `adversarial_swarm.rs` |
+| **19** | **Automated Cross-Tenant Boundary & Chaos Verification** | Static boundary gate (`architecture_boundaries.rs`), `EXPLAIN QUERY PLAN` gate (`sql_query_plans.rs`), TLA+ spec (`MultiTenantMercury.tla`), 10,000-step deterministic simulator (`deterministic_sim.rs`), and multi-threaded adversarial swarm (`adversarial_swarm.rs`) | `crates/crew-core/tests/`, `crates/local-brain-server/tests/`, `docs/formal/MultiTenantMercury.tla` | Verified on every workspace test run |
+
+---
+
+## 4. Build, Container & Layer-Caching Architecture
+
+1. **Cargo Chef 2-Stage Dependency Layer (`Dockerfile`):** Recipes generated via `cargo chef prepare` and compiled via `cargo chef cook --release --no-default-features --bin local-brain`, keeping Rust crate compilation cached whenever only application source files change.
+2. **Pure-Rust Server Profile (`--no-default-features`):** `voice` (C++ `whisper.cpp`) is an optional default feature in `crates/local-brain-server/Cargo.toml`, allowing headless Linux/Docker/Kubernetes deployments to compile pure Rust (`#![forbid(unsafe_code)]`) without a C++ toolchain or Whisper model weights.
+3. **pnpm Fetch Store Pre-Warming:** `pnpm fetch --frozen-lockfile` populates the offline store layer before copying `apps/desktop/src`, paired with TypeScript incremental cache (`incremental: true`) and Vite chunk splitting (`vendor-react`, `vendor-tauri`, `shell-core`, `shell-features`) plus immutable `Cache-Control: public, max-age=31536000, immutable` on `/assets/*`.
+4. **Minimal Distroless Runtime:** Final container image runs on `gcr.io/distroless/cc-debian12:nonroot` with native `local-brain healthcheck` binary probe (zero `curl`/`sh` attack surface inside the container).

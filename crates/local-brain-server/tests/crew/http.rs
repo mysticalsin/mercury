@@ -75,7 +75,7 @@ async fn a_snapshot_has_everything_the_interface_reads() {
     let fields: Vec<_> = state.as_object().unwrap().keys().map(String::as_str).collect();
     let expected = [
         "id", "name", "revision", "userRevision", "role", "admin", "inbox", "notch", "actor", "entries", "members",
-        "invitations", "member", "personal", "workspace",
+        "invitations", "member", "personal", "workspace", "resting",
     ];
     assert_eq!(fields, expected);
     assert_eq!((&state["name"], &state["actor"], &state["admin"]), (&json!("Studio"), &json!(OWNER), &json!(true)));

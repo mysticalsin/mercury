@@ -1,0 +1,69 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: mercury-audit-verify
+  namespace: mercury
+  labels:
+    app.kubernetes.io/name: mercury
+    app.kubernetes.io/component: compliance-audit
+    app.kubernetes.io/part-of: mercury-enterprise
+spec:
+  schedule: "0 2 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 7
+  failedJobsHistoryLimit: 7
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: mercury
+            app.kubernetes.io/component: compliance-audit
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: audit-verify
+              image: ghcr.io/mysticalsin/mercury-enterprise:latest
+              imagePullPolicy: IfNotPresent
+              args:
+                - "audit-verify"
+                - "--tenant"
+                - "tnt_local"
+              env:
+                - name: MERCURY_STATE_DIR
+                  value: "/var/lib/mercury/state"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+              resources:
+                requests:
+                  cpu: "50m"
+                  memory: "64Mi"
+                limits:
+                  cpu: "250m"
+                  memory: "256Mi"
+              volumeMounts:
+                - name: mercury-data
+                  mountPath: /var/lib/mercury
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: mercury-data
+              persistentVolumeClaim:
+                claimName: mercury-data-mercury-enterprise-0
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 64Mi

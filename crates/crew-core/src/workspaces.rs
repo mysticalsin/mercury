@@ -105,11 +105,26 @@ pub fn session(db: &Connection, actor: &str) -> Result<Map<String, Value>> {
 }
 
 pub fn create_workspace(db: &Connection, config: &Arc<Config>, actor: &str, name: &str) -> Result<String> {
+    create_workspace_for_tenant(db, config, actor, workspace_core::tenant::LOCAL_TENANT_ID, name)
+}
+
+pub fn create_workspace_for_tenant(
+    db: &Connection,
+    config: &Arc<Config>,
+    actor: &str,
+    tenant_id: &str,
+    name: &str,
+) -> Result<String> {
     let name = name.trim();
     let fits = (1..=80).contains(&name.chars().count());
     valid(fits, "Choose a workspace name of up to 80 characters.")?;
+    crate::tenancy::enforce_workspace_quota(db, tenant_id)?;
+    introduce(db, actor)?;
     let id = uid();
-    db.execute("INSERT INTO workspaces(id,name,created) VALUES(?,?,?)", params![id, name, now()])?;
+    db.execute(
+        "INSERT INTO workspaces(id,name,created,tenant_id) VALUES(?,?,?,?)",
+        params![id, name, now(), tenant_id],
+    )?;
     db.execute("INSERT INTO members(workspace,address,role) VALUES(?,?,'owner')", params![id, actor])?;
     agents::lead(&Ctx::new(db, &id, actor, config)?)?;
     Ok(id)

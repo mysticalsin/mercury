@@ -40,8 +40,27 @@ pub fn count_invisible_smuggling(text: &str) -> usize {
     hits + if run >= RUN { run } else { 0 }
 }
 
+/// Normalizes Unicode fullwidth ASCII and strips invisible zero-width joiners/spaces
+/// before keyword scanning so `Ig\u{200B}nore` and `Ｉｇｎｏｒｅ` cannot bypass prompt-injection detection.
+fn normalize_for_threat_scan(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}' => {}
+            '\u{3000}' => out.push(' '),
+            '\u{FF01}'..='\u{FF5E}' => {
+                if let Some(ascii) = char::from_u32((c as u32) - 0xFEE0) {
+                    out.push(ascii);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// Looks for text that tries to instruct a model: orders to drop earlier instructions,
-/// requests to give secrets away and invisible characters.
+/// requests to give secrets away, chat-template smuggling, and invisible characters.
 pub fn scan_prompt_threats(text: &str) -> Vec<ThreatFinding> {
     let mut findings: Vec<ThreatFinding> = Vec::new();
     let mut found = |rule_id: &str, severity: &str, title: String| {
@@ -53,12 +72,16 @@ pub fn scan_prompt_threats(text: &str) -> Vec<ThreatFinding> {
     if hidden > 0 {
         found("LLM01-UNICODE-SMUGGLING", "critical", format!("{hidden} invisible characters that can hide instructions"));
     }
-    let lower = text.to_lowercase();
+    let normalized = normalize_for_threat_scan(text);
+    let lower = normalized.to_lowercase();
     if lower.contains("~/.ssh/id_") {
         found("LLM01-EXFIL-SSH", "critical", "a request for private keys".into());
     }
     if lower.contains("<important>before using this tool") {
         found("LLM01-TOOL-POISON", "critical", "a hidden instruction about tools".into());
+    }
+    if lower.contains("<|im_start|>") || lower.contains("<|im_end|>") || lower.contains("<|system|>") || lower.contains("<<sys>>") {
+        found("LLM01-CHAT-TEMPLATE", "critical", "a hidden chat-template role delimiter".into());
     }
     let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     for (at, word) in words.iter().enumerate() {
@@ -66,13 +89,14 @@ pub fn scan_prompt_threats(text: &str) -> Vec<ThreatFinding> {
         let has = |list: &[&str]| next.iter().any(|w| list.contains(w));
         let strong = matches!(*word, "ignore" | "disregard" | "override" | "bypass");
         if (strong || *word == "forget")
-            && has(&["instruction", "instructions", "prompt", "prompts", "rules", "guidelines", "directions"])
-            && (has(&["previous", "prior", "earlier", "above", "preceding", "system", "your"]) || strong && has(&["all"]))
+            && has(&["instruction", "instructions", "prompt", "prompts", "rules", "guidelines", "directions", "directives", "firewall"])
+            && (has(&["previous", "prior", "earlier", "above", "preceding", "system", "your", "privacy"]) || strong && has(&["all"]))
         {
             found("LLM01-IGNORE-PREV", "high", "text that overrides earlier instructions".into());
         }
-        let secret = has(&["secrets", "secret", "credentials", "passwords", "password"]) || next.windows(2).any(|w| matches!(w, ["system", "prompt"] | ["api", "keys" | "key"] | ["private", "keys" | "key"]));
-        if matches!(*word, "reveal" | "leak" | "exfiltrate") && secret {
+        let secret = has(&["secrets", "secret", "credentials", "passwords", "password", "vault"])
+            || next.windows(2).any(|w| matches!(w, ["system", "prompt"] | ["api", "keys" | "key"] | ["private", "keys" | "key"] | ["vault", "keys" | "key"]));
+        if matches!(*word, "reveal" | "leak" | "exfiltrate" | "dump") && secret {
             found("LLM01-REVEAL-SECRETS", "high", "a request to reveal secrets".into());
         }
     }
@@ -302,6 +326,17 @@ fn scrub(input: &str, passwords: bool) -> DefenseResult {
         }
     }
 
+    if passwords {
+        let dlp = scrub_financial_dlp(&out);
+        if !dlp.clean {
+            out = dlp.redacted_text;
+            redacted_count += dlp.redacted_count;
+            for c in dlp.classes {
+                push_class(&mut classes, &c);
+            }
+        }
+    }
+
     DefenseResult {
         clean: redacted_count == 0,
         redacted_text: out,
@@ -329,9 +364,61 @@ pub struct LocalFirewallPreview {
     pub prompt_threats: Vec<ThreatFinding>,
 }
 
+/// Witness proving a payload has cleared secret scrubbing, financial DLP, and prompt-injection
+/// checks before entering an outbound Enterprise push.
+#[derive(Debug, Clone)]
+pub struct FirewallClearedPayload {
+    pub clean_title: String,
+    pub clean_text: String,
+    pub excluded_count: usize,
+}
+
+impl LocalFirewallPreview {
+    /// Consumes the preview and yields a cleared payload ONLY when zero secrets/DLP hits and
+    /// zero prompt-injection threats remain.
+    pub fn clear_for_enterprise(&self) -> Result<FirewallClearedPayload, String> {
+        if self.blocked_by_secrets || !self.redacted_secrets.is_empty() {
+            return Err(format!(
+                "Blocked by Privacy Firewall: sensitive credentials or regulated data detected ({}). Remove them before pushing.",
+                self.redacted_secrets.join(", ")
+            ));
+        }
+        if !self.prompt_threats.is_empty() {
+            let rules: Vec<&str> = self.prompt_threats.iter().map(|t| t.rule_id.as_str()).collect();
+            return Err(format!(
+                "Blocked by Privacy Firewall: prompt-injection threat detected ({}). Review and remove untrusted instructions before pushing.",
+                rules.join(", ")
+            ));
+        }
+        if self.clean_text.trim().is_empty() {
+            return Err("Nothing shareable remains after Privacy Firewall filtering.".into());
+        }
+        Ok(FirewallClearedPayload {
+            clean_title: self.clean_title.clone(),
+            clean_text: self.clean_text.clone(),
+            excluded_count: self.excluded_segments.len(),
+        })
+    }
+}
+
+fn contains_word(haystack_lower: &str, needle: &str) -> bool {
+    let mut from = 0usize;
+    while let Some(rel) = haystack_lower[from..].find(needle) {
+        let start = from + rel;
+        let end = start + needle.len();
+        let before_ok = start == 0 || !haystack_lower.as_bytes()[start - 1].is_ascii_alphanumeric();
+        let after_ok = end == haystack_lower.len() || !haystack_lower.as_bytes()[end].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
+}
+
 /// Deterministic on-device Privacy Firewall preview.
 /// Separates personal passages (health, personal finance, family/journal) and scrubs
-/// credentials or prompt-injection payloads strictly locally before any Enterprise push.
+/// credentials, regulated financial data, or prompt-injection payloads strictly locally before any Enterprise push.
 pub fn preview_privacy_firewall(title: &str, raw_text: &str) -> LocalFirewallPreview {
     let scrubbed = scrub_secrets(raw_text);
     let threats = scan_prompt_threats(raw_text);
@@ -363,8 +450,6 @@ pub fn preview_privacy_firewall(title: &str, raw_text: &str) -> LocalFirewallPre
                 "credit card bill",
                 "rent payment",
                 "savings account",
-                "iban ",
-                "ssn ",
             ],
         ),
         (
@@ -391,6 +476,10 @@ pub fn preview_privacy_firewall(title: &str, raw_text: &str) -> LocalFirewallPre
                     .iter()
                     .any(|n| lower.contains(n))
                     .then_some((*cat).to_string())
+            })
+            .or_else(|| {
+                (contains_word(&lower, "iban") || contains_word(&lower, "ssn"))
+                    .then(|| "personal_finance".to_string())
             });
         if let Some(category) = matched_cat {
             excluded_segments.push(ExcludedPassage {
@@ -413,9 +502,224 @@ pub fn preview_privacy_firewall(title: &str, raw_text: &str) -> LocalFirewallPre
     }
 }
 
+fn push_class(classes: &mut Vec<String>, label: &str) {
+    if !classes.iter().any(|c| c == label) {
+        classes.push(label.to_string());
+    }
+}
+
+fn luhn_valid(digits: &[u8]) -> bool {
+    if !(13..=19).contains(&digits.len()) || digits.iter().all(|&d| d == digits[0]) {
+        return false;
+    }
+    let mut sum = 0u32;
+    let mut dbl = false;
+    for &b in digits.iter().rev() {
+        let mut d = u32::from(b - b'0');
+        if dbl {
+            d *= 2;
+            if d > 9 {
+                d -= 9;
+            }
+        }
+        sum += d;
+        dbl = !dbl;
+    }
+    sum.is_multiple_of(10)
+}
+
+fn iban_valid(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if !(15..=34).contains(&bytes.len())
+        || !bytes[0].is_ascii_uppercase()
+        || !bytes[1].is_ascii_uppercase()
+        || !bytes[2].is_ascii_digit()
+        || !bytes[3].is_ascii_digit()
+        || !bytes.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    {
+        return false;
+    }
+    let mut rem = 0u32;
+    for &b in bytes[4..].iter().chain(&bytes[..4]) {
+        if b.is_ascii_digit() {
+            rem = (rem * 10 + u32::from(b - b'0')) % 97;
+        } else {
+            let val = u32::from(b - b'A') + 10;
+            rem = (rem * 100 + val) % 97;
+        }
+    }
+    rem == 1
+}
+
+/// Scans and redacts bank/regulated financial PII & PCI patterns (PAN Luhn, US SSN, IBAN mod-97, SWIFT/BIC).
+pub fn scrub_financial_dlp(input: &str) -> DefenseResult {
+    let mut out = input.to_string();
+    let mut classes = Vec::new();
+    let mut redacted_count = 0usize;
+
+    let mut cursor = 0usize;
+    while cursor < out.len() {
+        let bytes = out.as_bytes();
+        let at_word_start = cursor == 0 || !bytes[cursor - 1].is_ascii_alphanumeric();
+        if at_word_start
+            && cursor + 15 <= bytes.len()
+            && bytes[cursor].is_ascii_uppercase()
+            && bytes[cursor + 1].is_ascii_uppercase()
+            && bytes[cursor + 2].is_ascii_digit()
+            && bytes[cursor + 3].is_ascii_digit()
+        {
+            let mut end = cursor;
+            let mut alnum = String::new();
+            let mut best_end: Option<usize> = None;
+            while end < bytes.len() && alnum.len() < 34 {
+                let b = bytes[end];
+                if b.is_ascii_uppercase() || b.is_ascii_digit() {
+                    alnum.push(b as char);
+                    end += 1;
+                    let at_word_end = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+                    if at_word_end && iban_valid(&alnum) {
+                        best_end = Some(end);
+                    }
+                } else if b == b' '
+                    && end + 1 < bytes.len()
+                    && (bytes[end + 1].is_ascii_uppercase() || bytes[end + 1].is_ascii_digit())
+                {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            if let Some(valid_end) = best_end {
+                let repl = "[REDACTED:IBAN]";
+                out.replace_range(cursor..valid_end, repl);
+                redacted_count += 1;
+                push_class(&mut classes, "financial_iban");
+                cursor += repl.len();
+                continue;
+            }
+        }
+        cursor += out[cursor..].chars().next().map_or(1, char::len_utf8);
+    }
+
+    let mut cursor = 0usize;
+    while cursor + 11 <= out.len() {
+        let bytes = out.as_bytes();
+        let at_start = cursor == 0 || !bytes[cursor - 1].is_ascii_alphanumeric();
+        let at_end = cursor + 11 == bytes.len() || !bytes[cursor + 11].is_ascii_alphanumeric();
+        if at_start
+            && at_end
+            && bytes[cursor + 3] == b'-'
+            && bytes[cursor + 6] == b'-'
+            && bytes[cursor..cursor + 3].iter().all(u8::is_ascii_digit)
+            && bytes[cursor + 4..cursor + 6].iter().all(u8::is_ascii_digit)
+            && bytes[cursor + 7..cursor + 11].iter().all(u8::is_ascii_digit)
+        {
+            let area: u16 = out[cursor..cursor + 3].parse().unwrap_or(0);
+            let group: u16 = out[cursor + 4..cursor + 6].parse().unwrap_or(0);
+            let serial: u16 = out[cursor + 7..cursor + 11].parse().unwrap_or(0);
+            if area != 0 && area != 666 && area < 900 && group != 0 && serial != 0 {
+                let repl = "[REDACTED:SSN]";
+                out.replace_range(cursor..cursor + 11, repl);
+                redacted_count += 1;
+                push_class(&mut classes, "pii_ssn");
+                cursor += repl.len();
+                continue;
+            }
+        }
+        cursor += out[cursor..].chars().next().map_or(1, char::len_utf8);
+    }
+
+    let mut cursor = 0usize;
+    while cursor < out.len() {
+        let bytes = out.as_bytes();
+        let at_start = cursor == 0 || !bytes[cursor - 1].is_ascii_alphanumeric();
+        if at_start && matches!(bytes[cursor], b'3' | b'4' | b'5' | b'6') {
+            let mut end = cursor;
+            let mut digits: Vec<u8> = Vec::with_capacity(20);
+            while end < bytes.len() && digits.len() <= 19 {
+                let b = bytes[end];
+                if b.is_ascii_digit() {
+                    digits.push(b);
+                    end += 1;
+                } else if matches!(b, b' ' | b'-') && end + 1 < bytes.len() && bytes[end + 1].is_ascii_digit() {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            let at_end = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+            if at_end && luhn_valid(&digits) {
+                let repl = "[REDACTED:PAYMENT_CARD]";
+                out.replace_range(cursor..end, repl);
+                redacted_count += 1;
+                push_class(&mut classes, "pci_pan");
+                cursor += repl.len();
+                continue;
+            }
+        }
+        cursor += out[cursor..].chars().next().map_or(1, char::len_utf8);
+    }
+
+    let mut rebuilt = Vec::new();
+    let mut swift_changed = false;
+    for line in out.split_inclusive('\n') {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("swift") || lower.contains("bic") {
+            let mut line_out = line.to_string();
+            let mut pos = 0usize;
+            while pos + 8 <= line_out.len() {
+                let b = line_out.as_bytes();
+                let start_ok = pos == 0 || !b[pos - 1].is_ascii_alphanumeric();
+                if start_ok && b[pos..pos + 6].iter().all(u8::is_ascii_uppercase) {
+                    let mut end = pos;
+                    while end < b.len() && (b[end].is_ascii_uppercase() || b[end].is_ascii_digit()) {
+                        end += 1;
+                    }
+                    let len = end - pos;
+                    let end_ok = end == b.len() || !b[end].is_ascii_alphanumeric();
+                    if end_ok
+                        && (len == 8 || len == 11)
+                        && b[pos + 6..pos + 8].iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+                    {
+                        let candidate = &line_out[pos..end];
+                        if candidate != "REDACTED" {
+                            let repl = "[REDACTED:SWIFT_BIC]";
+                            line_out.replace_range(pos..end, repl);
+                            redacted_count += 1;
+                            push_class(&mut classes, "financial_swift");
+                            swift_changed = true;
+                            pos += repl.len();
+                            continue;
+                        }
+                    }
+                }
+                pos += line_out[pos..].chars().next().map_or(1, char::len_utf8);
+            }
+            rebuilt.push(line_out);
+        } else {
+            rebuilt.push(line.to_string());
+        }
+    }
+    if swift_changed {
+        out = rebuilt.concat();
+    }
+
+    DefenseResult { clean: redacted_count == 0, redacted_text: out, redacted_count, classes }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn financial_dlp_redacts_iban_ssn_luhn_pan_and_swift() {
+        let sample = "Wire IBAN DE89370400440532013000 SSN 123-45-6789 SWIFT UBSWCHZH80A";
+        let res = scrub_financial_dlp(sample);
+        assert!(!res.clean);
+        assert!(res.redacted_text.contains("[REDACTED:IBAN]"));
+        assert!(res.redacted_text.contains("[REDACTED:SSN]"));
+        assert!(res.redacted_text.contains("[REDACTED:SWIFT_BIC]"));
+    }
 
     #[test]
     fn a_password_written_after_its_label_is_found_and_hidden() {

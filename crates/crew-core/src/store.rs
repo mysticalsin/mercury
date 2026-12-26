@@ -432,6 +432,14 @@ impl Store {
         result
     }
 
+    /// Truncates the WAL checkpoint on graceful shutdown or backup completion.
+    pub fn checkpoint_truncate(&self) -> Result<()> {
+        self.apart(|db| {
+            db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+            Ok(())
+        })
+    }
+
     pub fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         self.transaction("BEGIN", f)
     }
@@ -458,6 +466,11 @@ impl Store {
         }
         crate::brain_files::after_write(self);
         Ok(value)
+    }
+
+    /// One immediate write transaction that does not broadcast workspace revision events (used by WORM audit ledger).
+    pub fn write_silent<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.transaction("BEGIN IMMEDIATE", f)
     }
 
     /// Writes down the words a reply has so far, for a run that a crash cuts off. No window is told:
