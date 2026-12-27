@@ -31,3 +31,18 @@ Before merging `tony/join-next` into `main` (owner merges `main` per `AGENTS.md`
 - [ ] **Security & Compliance Posture:** All 12 `AGENTS.md` invariants green, `security_pentest` 7/7 green, `door` 159/159 green, `saas_live_isolation` green, zero plaintext secrets on disk or in logs.
 - [ ] **Relay Baton Updated:** Codex archives the prior `_relay/HANDOFF.md` and records the completed Mac verification commit SHA & report path.
 - [ ] **Owner Reviews Diff & Merges `tony/join-next` -> `main` on GitHub (`mysticalsin/mercury`).**
+
+---
+
+## 3. Producing the macOS `.dmg` and Windows `.exe` Installers
+
+Because macOS `.dmg` bundles require macOS/Xcode/Apple frameworks and Windows NSIS `.exe`/`.msi` installers require Windows/MSVC/WebView2/NSIS, they cannot be natively compiled on Linux VMs. Once `tony/join-next` is merged into `main`, produce both installers via either path:
+
+1. **Automated GitHub Release (`.dmg` Apple Silicon + Intel AND `.exe`/`.msi` Windows x64 + `SHA256SUMS.txt` + CycloneDX SBOM):**
+   - Raise the GitHub Actions spending/budget limit on the repository account (currently Actions runs fail with 0 steps executed).
+   - **Draft internal test installers (before Apple Developer secrets `D7`):** Open **Actions → Release → Run workflow** on `main` with `allow_unsigned: true`.
+   - **Signed & notarized production release:** Configure the 5 Apple signing secrets (`scripts/apple-secrets.sh`) and push tag `v0.1.0` (`git tag v0.1.0 && git push origin v0.1.0`).
+2. **Local 1-command native builds:**
+   - **macOS `.dmg`:** `./scripts/mac-open.sh` → outputs `apps/desktop/src-tauri/target/release/bundle/dmg/Mercury_*.dmg`
+   - **Windows `.exe` & `.msi`:** `.\scripts\windows-build.ps1` → outputs `apps/desktop/src-tauri/target/release/bundle/nsis/Mercury_*_x64-setup.exe` and `.../msi/Mercury_*_x64_en-US.msi`
+

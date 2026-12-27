@@ -27,7 +27,7 @@ ADDRESS = re.compile(r"""(?:https|wss)://([^\s"'`<>()\[\]/?#\\,;|]+)""", re.I)
 # The licence list quotes the addresses of licence texts. The app shows them as text.
 QUOTED = "apps/desktop/public/licences.txt"
 # A test module at the top level of a Rust file, as rustfmt lays it out.
-TEST_MODULE = re.compile(r"^#\[cfg\(test\)\]\n(?:#\[[^\n]*\]\n)*(?:pub(?:\([a-z]+\))? )?mod \w+ \{.*?^\}", re.M | re.S)
+TEST_MODULE = re.compile(r"^#\[cfg\((?:test|all\(test[^\n]*\))\)\]\n(?:#\[[^\n]*\]\n)*(?:pub(?:\([a-z]+\))? )?mod \w+ \{.*?^\}", re.M | re.S)
 # Names that can never be a real site (RFC 2606 and RFC 6761), and the addresses of examples.
 RESERVED = re.compile(r"(^|\.)(example|invalid|test|localhost)$|(^|\.)example\.(com|org|net)(\.|$)")
 

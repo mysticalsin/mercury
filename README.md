@@ -27,9 +27,22 @@ git clone https://github.com/mysticalsin/mercury.git && cd mercury
 ./scripts/mac-open.sh
 ```
 
-This builds `Mercury.app`, puts it into `/Applications` and opens it. `./scripts/mac-open.sh --quick` opens it without
+This builds `Mercury.app` and the macOS `.dmg`, puts `Mercury.app` into `/Applications`, and opens it. `./scripts/mac-open.sh --quick` opens it without
 packaging. `./scripts/mac-try.sh <folder>` starts a second copy with data of its own, for trying things without touching
 your real Mercury.
+
+## Build it on Windows (`.exe` / `.msi`)
+
+You need Rust (MSVC toolchain), Visual Studio Build Tools 2022 (C++), Node 22 with pnpm, CMake, and LLVM (`winget install Kitware.CMake LLVM.LLVM`).
+
+```powershell
+git clone https://github.com/mysticalsin/mercury.git; cd mercury
+.\scripts\windows-build.ps1
+```
+
+This builds the NSIS installer (`Mercury_*_x64-setup.exe`) and enterprise MSI (`Mercury_*_x64_en-US.msi`) under `apps/desktop/src-tauri/target/release/bundle/`. Pass `-Quick` to run `local-brain.exe serve` immediately in your browser without bundling.
+
+To produce both macOS `.dmg` (Apple Silicon & Intel) and Windows `.exe`/`.msi` installers automatically in GitHub Releases, run the **Release** workflow (`.github/workflows/release.yml`) from GitHub Actions (or push tag `v0.1.0` once Apple Developer secrets are configured).
 
 ## Where things are
 

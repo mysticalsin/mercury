@@ -32,6 +32,10 @@ impl Apart {
 fn settings_folder(identifier: &str) -> PathBuf {
     let parent = if cfg!(target_os = "macos") {
         state::everyday_dir().parent().map(Path::to_path_buf)
+    } else if cfg!(target_os = "windows") {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .or_else(|| Some(std::env::home_dir()?.join("AppData").join("Roaming")))
     } else {
         std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)

@@ -102,7 +102,7 @@ message. On-device only asks before anything goes to another computer, and each 
 | Links you open | A click | Your default browser does it | Any |
 
 Addresses typed by a person or built from them appear in the source as `{url}`, `{raw}`, `{value}`, `{host}`,
-`{}` and `{}.{}`.
+`{address}`, `{}` and `{}.{}`.
 
 ## Connected apps (Settings, Connections)
 
@@ -163,7 +163,7 @@ and those choices are the hosts in the rows.
 | Discourse | none fixed | `meta.discourse.org`, `docs.discourse.org` |
 | Chargebee | `{subdomain}.chargebee.com` | `apidocs.chargebee.com` |
 | WooCommerce | none fixed | `woocommerce.com`, `woocommerce.github.io` |
-| Recharge | `mcp.rechargeapps.com` | `support.getrecharge.com` |
+| Recharge | `api.rechargeapps.com`, `mcp.rechargeapps.com` | `developer.rechargepayments.com`, `support.getrecharge.com` |
 | Greenhouse | `mcp.greenhouse.io`, `harvest.greenhouse.io`, `auth.greenhouse.io` | `support.greenhouse.io`, `harvestdocs.greenhouse.io` |
 | HiBob | `mcp.hibob.com`, `api.hibob.com` | `apidocs.hibob.com` |
 | Lattice | `api.latticehq.com` | `developers.lattice.com` |

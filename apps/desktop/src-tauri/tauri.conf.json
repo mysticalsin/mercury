@@ -48,6 +48,16 @@
         "appPosition": { "x": 180, "y": 180 },
         "applicationFolderPosition": { "x": 480, "y": 180 }
       }
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false
+      }
     }
   }
 }
