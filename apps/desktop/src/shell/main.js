@@ -6,6 +6,7 @@ import {artifactPage} from './artifacts.js'
 import {settingsPage} from './settings.js'
 import {canvasPage} from './canvas.js'
 import {todayPage} from './today.js'
+import {factoryPage} from './factory.js'
 import {mindPage} from './mind.js'
 import './editor.js'
 import './app-lock.js'
@@ -23,7 +24,7 @@ import {askCloudAgain} from './cloud-again.js'
 import {shell,welcome,applyTheme} from './shell.js'
 import {chatPage} from './agents.js'
 
-const pages={today:todayPage,pages:pageChat,marketplace:marketplacePage,brain:brainPage,artifacts:artifactPage,settings:settingsPage,canvas:canvasPage,mind:mindPage,agents:chatPage, rooms:chatPage}
+const pages={today:todayPage,factory:factoryPage,pages:pageChat,marketplace:marketplacePage,brain:brainPage,artifacts:artifactPage,settings:settingsPage,canvas:canvasPage,mind:mindPage,agents:chatPage, rooms:chatPage}
 const windows={dock,notch,ask}
 function render() {
   if(!s.ws || s.busy) return floats?'':welcome()

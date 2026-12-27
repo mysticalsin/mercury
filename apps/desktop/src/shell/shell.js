@@ -86,6 +86,7 @@ function navigation() {
     }).join('')}
     ${ib('Waypoints','Mercury mind','go','mind',selected(s.page==='mind'),18,s.page==='mind'?'aria-current="page"':'')}
     ${ib('Sun','Today','go','today',selected(s.page==='today'),18,s.page==='today'?'aria-current="page"':'')}
+    ${ib('Factory','Factory','go','factory',selected(s.page==='factory'),18,s.page==='factory'?'aria-current="page"':'')}
     <div class="fill"></div>
     ${ib('Bug','Report a problem','support','','',17)}
     ${ib('Settings','Settings','go','settings/profile',selected(s.page==='settings'),17)}
@@ -175,7 +176,9 @@ on('diagnostics',async ()=>{
 })
 function searchable(q) {
   const targets=[
-    ['Today','go','today','Sun'],...destinations.map((v,i)=>[v,'go',v.toLowerCase(),nav[i][0]]),
+    ['Today','go','today','Sun'],
+    ['Software Factory','go','factory','Factory','Factory slide showcase kanban telemetry'],
+    ...destinations.map((v,i)=>[v,'go',v.toLowerCase(),nav[i][0]]),
     ...mindShown().map(([k,v])=>[v.label,'go','mind/'+k,v.icon,'Mercury mind','Mercury mind']),
     ...Object.values(shownSettings()).flatMap(group=>Object.entries(group).map(([k,v])=>[v,'go','settings/'+k,'Settings'])),
     ['New room','room-form','','Plus'],['New agent','hire','','Plus','Hire an agent'],

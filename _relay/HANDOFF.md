@@ -1,65 +1,69 @@
 ---
 project: mercury
-shift: 15
+shift: 16
 agent: Antigravity (Neon)
-updated: 2026-12-27T21:25:00Z
-status: release-pr-ready-dmg-and-exe-pipeline-configured
+updated: 2026-12-27T22:04:00Z
+status: factory-section-and-slide-showcase-verified-live-pr12-ready
 ---
 
 # HANDOFF: Mercury
 
-**From:** Antigravity (Neon) · **When:** 27 Dec 2026, 21:25 UTC · **Shift 15** (previous baton archived at `_relay/archive/2026-12-27-2125-antigravity.md`)
+**From:** Antigravity (Neon) · **When:** 27 Dec 2026, 22:04 UTC · **Shift 16** (previous baton archived at `_relay/archive/2026-12-27-2204-antigravity.md`)
 
-> **Owner (Tony):** Release PR from `tony/join-next` → `main` is ready for your merge (per `AGENTS.md` Rule 1, agents never merge `main`). Once merged, macOS `.dmg` (Apple Silicon + Intel) and Windows `.exe` / `.msi` installers can be produced automatically via **Actions → Release → Run workflow** (after raising the GitHub Actions budget) or locally via `./scripts/mac-open.sh` (Mac) and `.\scripts\windows-build.ps1` (Windows).
+> **Owner (Tony):** **PR #12 (`tony/join-next → main`)** is updated and ready for your merge (`mergeable: true`, zero conflicts; agents never merge `main` per `AGENTS.md` Rule 1). It now includes the live **Mercury Software Factory (`#factory`) & Slide Showcase** section verified end to end in a real browser + full macOS `.dmg` and Windows `.exe`/`.msi` release packaging.
 > **Codex on macOS:** Open [`docs/verification/README.md`](../docs/verification/README.md) for the consolidated 6-phase Mac verification & sign-off pack.
 
 ## Current state (verifiable facts)
 
 - **Branch:** `tony/join-next` pushed to `origin/tony/join-next`; `main` untouched (owner merges `main` per `AGENTS.md` Rule 1); `scripts/pre-push` installed in `.git/hooks/pre-push`.
-- **Release packaging ready for both macOS `.dmg` and Windows `.exe`/`.msi`:**
-  - `.github/workflows/release.yml`: upgraded with deterministic `prepare-release` draft creation (`--repo` + `--target "$GITHUB_SHA"`), `windows-app` job (`windows-latest`, `tauri-apps/tauri-action@v0`, `--target x86_64-pc-windows-msvc --bundles nsis,msi`, `LIBCLANG_PATH`), workflow artifact uploads for both macOS `.dmg` and Windows `.exe`/`.msi`, `sums` covering all macOS + Windows release assets (`SHA256SUMS.txt` + CycloneDX SBOM), and an explicit manual `workflow_dispatch` `allow_unsigned` boolean (default `false` so pushed `v*` tags always strictly require all 5 Apple signing/notarization secrets via `scripts/apple-secrets.sh`).
-  - `apps/desktop/src-tauri/tauri.conf.json`: configured `"bundle"."windows"` (`nsis.installMode: "currentUser"`, `webviewInstallMode: downloadBootstrapper/silent`) alongside existing `"bundle"."macOS"."dmg"` and icons (`icon.icns` + `icon.ico`).
-  - `apps/desktop/src-tauri/src/instance.rs`: added `cfg!(target_os = "windows")` `%APPDATA%` branch in `settings_folder()` (cross-platform audit confirmed all other `std::os::unix` / `macos-bridge` calls in `crates/*` and `apps/desktop/src-tauri/src/` are already cleanly gated).
-  - `scripts/windows-build.ps1`: one-command PowerShell Windows builder for NSIS `.exe` / `.msi` (plus `-Quick` browser launcher mirroring `scripts/mac-open.sh`).
-  - `scripts/outbound.py` & `docs/outbound.md`: fixed 4 CI `lists`-job blockers (`#[cfg(all(test, ...))]` module stripping in `outbound.py`, `{address}` placeholder, and Recharge `api.rechargeapps.com` / `developer.rechargepayments.com` hosts).
-  - `README.md` & `docs/verification/04-OWNER-APPROVALS-AND-RELEASE-GATE.md`: documented Windows `.exe` local build and automated GitHub Release `.dmg` + `.exe` paths.
+- **New Mercury Software Factory section (`#factory`) & Slide Showcase mode (100% real data, zero fake telemetry):**
+  - **Backend (`crates/local-brain-server/src/crew/factory.rs`, mounted in `crew/mod.rs`):** Pure-Rust, `#![forbid(unsafe_code)]`, workspace- and tenant-isolated endpoint `GET /api/w/{wid}/factory` aggregating real persisted runs, room tasks, todos, workflow proposals, skills, schedules, Brain sources/areas, local folders, watched sites, artifacts, tamper-evident action audit records, 4-role factory readiness (`Lead`, `Builder`, `Verifier`, `Gardener`), daily throughput series, waffle matrix items, 5-layer capability stack (`Intent`, `Agents`, `Codebase`, `Proof`, `Rules`), and 3-column Kanban board (`Todo`, `In Progress`, `Completed`).
+  - **Frontend (`apps/desktop/src/shell/factory.js`, `factory.css`, wired into `shell.js`, `main.js`, `components.css`):**
+    - Dedicated left nav-rail `Factory` button (after `Today`, preserving all 6 original nav positions) + `⌘K` Command Palette entry (`Software Factory`).
+    - 3 tabular-numeral KPI sparkline cards (`Verified & done`, `Contributors`, `Rules & checks`), interactive 4-role factory pipeline strip (`Lead`, `Builder`, `Verifier`, `Gardener`), clickable Waffle Verification Matrix (`1 square = 1 real item`), stacked Daily Throughput chart, searchable 5-layer Stack Table, and live 3-column Kanban (`Todo`, `In Progress`, `Completed`).
+    - Interactive **Timeline Replay Scrubber** (`<`, `▶`/`||`, `>`, range slider, `Live` snap-back) scrubbing real workspace events chronologically.
+    - **4-Bot Setup** dialog hiring missing `Builder`, `Verifier`, and `Gardener` specialists via real `agent.hire` (`permission: "Ask me first"`, valid `Ability` tools) with explicit review, plus **Dispatch** dialog (`todo.create` or direct `job.send`).
+    - Full-bleed **Slide Showcase** mode (`Slide view` button, `Escape` to exit) hiding top bar, nav rail, statusbar, and floating Agent dock (`1440×900` edge-to-edge verified).
 - **Verified checks on this commit:**
   - `python3 scripts/outbound.py`: **PASS** (`220 hosts in the source, all listed.`).
-  - `ruby -ryaml` parse of `.github/workflows/release.yml`: **PASS** (`["gate", "checks", "prepare-release", "mac-app", "windows-app", "sums", "cli-binaries"]`).
-  - `jq` + `pnpm --dir apps/desktop tauri info` (`tauri-cli 2.13.0`): **PASS** (`tauri.conf.json` parsed cleanly).
-  - `cargo build --offline -j 4 -p local-brain-server --bin local-brain`: **PASS** (3.25s).
+  - `cargo build --offline -j 4 -p local-brain-server --bin local-brain`: **PASS**.
+  - `cargo check --offline -j 4 -p local-brain-server --no-default-features --bin local-brain`: **PASS**.
+  - `cargo clippy --offline -j 4 --no-deps -p local-brain-server --all-targets -- -D warnings ...`: **PASS (0 warnings)**.
+  - `cargo test --offline -j 4 -p local-brain-server --lib crew::factory`: **3/3 PASS** (empty state, multi-workspace isolation & real aggregation, and `agent.hire` 4-Bot schema contract test).
+  - `cargo test --offline -j 4 -p local-brain-server --test security_pentest --test saas_live_isolation --test architecture_boundaries`: **12/12 PASS** (7 + 1 + 4).
   - `pnpm --dir apps/desktop typecheck`: **PASS**.
-  - `pnpm --dir apps/desktop test`: **101/101 files (960/960 tests) PASS**.
-  - `pnpm --dir apps/desktop build`: **PASS** (7.58s).
-  - All Shift 14 Rust unit/integration/security/pentest/sim/clippy suites remain green (no workspace Rust crate logic modified).
+  - `pnpm --dir apps/desktop test`: **102/102 files (965/965 tests) PASS** (including new `src/test/factory.test.ts` 5/5, `phone-style.test.ts` 8/8, `shell.test.ts` 37/37, `press-all.test.ts` 3/3).
+  - `pnpm --dir apps/desktop build`: **PASS** (10.78s).
+  - **Live interactive Browser E2E on `http://127.0.0.1:47295/#factory` (`1440×900`):** **ALL PASS** — caught and fixed 5 real issues (`agent.hire` enum mismatch, empty daily-bar false red line, KPI truncation, duplicate `"Factory"` title, and `.dock-assembly` specificity in Slide view), then re-verified `4-Bot Ready`, 2 real dispatched tickets, layer search/filters, Replay scrubber, full `1440×900` dock-free Slide view + `Escape` exit, **0 console errors, 0 page errors, 0 HTTP 4xx/5xx**.
+- **Environment hygiene:** temporary `local-brain` E2E daemon stopped, `/tmp/mercury-factory-e2e` deleted, clean working tree.
 
 ## Done this shift
 
-1. Audited every crate and `apps/desktop/src-tauri/src/` for Windows compile-safety and added the Windows `%APPDATA%` path in `apps/desktop/src-tauri/src/instance.rs`.
-2. Fixed 4 `scripts/outbound.py` host-audit failures (`scripts/outbound.py` + `docs/outbound.md`) that would have blocked the `lists` job inside `ci.yml` / `release.yml`.
-3. Upgraded `.github/workflows/release.yml` and `apps/desktop/src-tauri/tauri.conf.json` to package both macOS `.dmg` (Apple Silicon + Intel) and Windows `.exe` (NSIS) + `.msi`, added `scripts/windows-build.ps1`, documented release steps, verified everything cleanly, and opened the `tony/join-next → main` Release PR for owner merge.
+1. Inspected the `@0xCodez` Software Factory X showcase video & screenshot in browser (`final_step_14.png`).
+2. Built the pure-Rust workspace/tenant-isolated `GET /api/w/{wid}/factory` endpoint + 3 unit/contract tests (`crates/local-brain-server/src/crew/factory.rs`).
+3. Built the complete Mercury Software Factory section (`apps/desktop/src/shell/factory.js`, `factory.css`), wired it into `shell.js` / `main.js` / `components.css`, and added 5 Vitest integration tests (`apps/desktop/src/test/factory.test.ts`).
+4. Booted the live server and exercised every control interactively in the browser, caught & fixed 5 real visual/schema bugs (`agent.hire` schema, zero-total red bar, KPI clipping, repeated heading, `.dock-assembly` Slide view specificity), re-verified `1440×900` Slide Showcase cleanly, and updated PR #12.
 
 ## Blockers
 
-- **Owner merge required:** `AGENTS.md` Rule 1 forbids agents from merging into `main`; owner must merge the open `tony/join-next → main` PR.
-- **Native `.dmg` and `.exe` compilation cannot run inside this Linux `x86_64` VM** (macOS `.dmg` requires macOS/Xcode/Apple frameworks; Windows `.exe`/`.msi` requires Windows/MSVC/NSIS/WebView2).
-- **GitHub Actions billing limit:** Recent workflow runs on `mysticalsin/mercury` fail immediately with 0 steps executed (`steps: []`) until the owner raises the GitHub Actions spending limit.
-- **Mac hardware verification (`docs/verification/02-CODEX-MAC-TEST-RUNBOOK.md`)** and owner approvals (`D1`, `D2`, `D5`, `D6`, `D7`, `D11`, `rusqlite 0.39.0`, CI PRs `#3`–`#10`) remain open for Codex on macOS / Tony.
+- **Owner merge required:** `AGENTS.md` Rule 1 forbids agents from merging any PR into `main` (owner must merge PR #12, and decide whether to close superseded drafts `#1`–`#2` and rebase/merge CI PRs `#3`–`#10`).
+- **Native macOS `.dmg` & Windows `.exe` builds cannot run on this Linux `x86_64` VM**, and GitHub Actions runs on `mysticalsin/mercury` currently fail with 0 steps executed until the owner raises the GitHub Actions spending limit.
 
 ## Next steps
 
-1. **Tony (owner):** Review and merge the `tony/join-next → main` PR on GitHub.
-2. **To get both `.dmg` and `.exe` installers immediately:**
-   - **Option A (GitHub Actions — automated both `.dmg` + `.exe` + `.msi`):** Raise GitHub Actions budget → **Actions → Release → Run workflow** on `main` (set `allow_unsigned: true` for instant draft installers, or set the 5 Apple signing secrets in `scripts/apple-secrets.sh` and push tag `v0.1.0` for signed/notarized production release).
-   - **Option B (Local 1-command native builds):** On Mac run `./scripts/mac-open.sh` (builds `.dmg`); on Windows run `.\scripts\windows-build.ps1` (builds `.exe` and `.msi`).
-3. **Codex on macOS:** Run Phases 0–5 of [`docs/verification/02-CODEX-MAC-TEST-RUNBOOK.md`](../docs/verification/02-CODEX-MAC-TEST-RUNBOOK.md) and complete [`docs/verification/05-SIGN-OFF-REPORT-TEMPLATE.md`](../docs/verification/05-SIGN-OFF-REPORT-TEMPLATE.md).
+1. **Tony (owner):** Merge **PR #12 (`tony/join-next → main`)** on GitHub; close superseded draft PRs `#1` and `#2` (both already included in `#12`).
+2. **Produce `.dmg` and `.exe`/`.msi` immediately after merging PR #12:**
+   - **Automated GitHub Release:** Raise GitHub Actions budget → **Actions → Release → Run workflow** on `main` (toggle `allow_unsigned: true` for instant draft `.dmg` + `.exe`, or set the 5 Apple Developer secrets and push tag `v0.1.0` for signed/notarized production release).
+   - **Local 1-command native builds:** `./scripts/mac-open.sh` (Mac `.dmg`) and `.\scripts\windows-build.ps1` (Windows `.exe` / `.msi`).
+3. **Codex on macOS:** Execute [`docs/verification/02-CODEX-MAC-TEST-RUNBOOK.md`](../docs/verification/02-CODEX-MAC-TEST-RUNBOOK.md) (including clicking `#factory` and Slide Showcase on native macOS Tauri WebKit).
 
 ## Decisions made (don't relitigate)
 
-- Carry forward all Shift 11–14 decisions (`AGENTS.md`, owner merges `main`, `#![forbid(unsafe_code)]`, 12 security invariants).
-- Pushed `v*` tags ALWAYS enforce `scripts/apple-secrets.sh` and full Apple codesign/notarization verification; `allow_unsigned` is strictly manual `workflow_dispatch`-only and explicitly labeled as an unsigned draft test build.
+- Carry forward all Shift 11–15 decisions (`AGENTS.md`, owner merges `main`, `#![forbid(unsafe_code)]`, 12 security invariants).
+- `Factory` sits directly after `Today` in `.nav-rail` (index 7) so the original 6 nav slots (`Agents`, `Canvas`, `Brain`, `Artifacts`, `Marketplace`, `Mercury mind`) remain unchanged.
+- Software Factory telemetry is 100% real workspace data (no fabricated PR/contributor numbers), and 4-Bot hiring uses explicit user confirmation with `permission: "Ask me first"`.
 
 ## Watch out
 
-- Do not touch CI speedup PRs `#3`–`#10` or old draft PRs `#1`–`#2` without explicit owner direction; note PR `#7` (`ci/fast-release-pipeline`) also touches `.github/workflows/release.yml` and will need a quick rebase if merged after this release PR.
-- Keep `scripts/outbound.py` green whenever adding a new app or URL to `crates/app-directory/data/apps.json` or Rust/UI source.
+- Keep `@import url('./phone.css');` as the final line of `apps/desktop/src/shell/components.css` (enforced by `phone-style.test.ts`).
+- Always verify live UI actions against the real Rust `local-brain` server (unit mocks do not validate Rust serde enums like `Permission` / `Ability`).

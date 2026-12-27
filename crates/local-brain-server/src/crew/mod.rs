@@ -64,7 +64,7 @@ macro_rules! features {
 }
 
 features! {
-    actions, apps, backups, brain_client, company, computer, diagnostics, drafting, files, folders, full_backup, model_setup, people, tools, web,
+    actions, apps, backups, brain_client, company, computer, diagnostics, drafting, factory, files, folders, full_backup, model_setup, people, tools, web,
 }
 
 pub struct Inner {
