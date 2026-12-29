@@ -235,8 +235,10 @@ pub async fn request_trace_middleware(
         .filter(|s| !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_graphic()))
         .map(String::from)
         .unwrap_or_else(|| format!("req_{}", &Uuid::new_v4().simple().to_string()[..12]));
+    // Store the correlated trace ID in `x-mercury-trace-id` without fabricating a client
+    // `x-request-id` idempotency nonce (which `crew/people.rs` validates strictly for replays).
     if let Ok(hv) = HeaderValue::from_str(&request_id) {
-        req.headers_mut().insert("x-request-id", hv);
+        req.headers_mut().insert("x-mercury-trace-id", hv);
     }
 
     let method = req.method().as_str().to_string();

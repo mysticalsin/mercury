@@ -173,6 +173,7 @@ pub enum Signal {
     /// Displays were added, removed or changed.
     Displays,
     /// A `mercury://` address: `chat`, `page` or `card`.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Link { kind: &'static str, id: String },
     /// The person answered the quit question with "do not ask again".
     StopAsking,

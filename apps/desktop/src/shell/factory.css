@@ -8,6 +8,10 @@
 .fac-title-row {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .fac-title-row h1 {font-size:1.08rem;line-height:1.25;letter-spacing:-.02em}
 .fac-handle {font-size:.82rem;color:var(--muted)}
+.fac-gov-strip {display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:.78rem;color:var(--muted);margin-top:2px}
+.fac-gov-pill {min-height:20px;padding:1px 7px;border-radius:6px;font-size:.74rem;font-weight:550;background:var(--raised);border:1px solid var(--line);gap:4px}
+.fac-gov-pill.ok {color:var(--good)}
+.fac-gov-pill.warn {color:var(--danger);border-color:color-mix(in srgb,var(--fac-red) 40%,transparent)}
 
 .fac-live-pill {display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:.75rem;font-weight:550;letter-spacing:.01em;border:1px solid var(--line);background:var(--raised);color:var(--soft)}
 .fac-live-pill i {width:6px;height:6px;border-radius:50%;display:inline-block}
@@ -118,10 +122,15 @@ button.fac-cell:active {transform:scale(.88)}
 .fac-col-count {margin-left:auto;font-size:.76rem;color:var(--muted);padding:1px 6px;border-radius:999px;background:var(--raised);font-variant-numeric:tabular-nums}
 .fac-col-list {flex:1;overflow:auto;padding:8px;display:flex;flex-direction:column;gap:7px}
 
-.fac-ticket {display:flex;flex-direction:column;align-items:stretch;gap:7px;width:100%;padding:9px 10px;border-radius:9px;background:var(--card);border:1px solid var(--edge);text-align:left;transition:transform 160ms var(--fac-ease),border-color 150ms ease,background-color 150ms ease}
+.fac-ticket {display:flex;flex-direction:column;align-items:stretch;width:100%;border-radius:9px;background:var(--card);border:1px solid var(--edge);text-align:left;overflow:hidden;transition:border-color 150ms ease,background-color 150ms ease}
 .fac-ticket.needs-you {border-color:color-mix(in srgb,var(--fac-amber) 45%,var(--edge))}
 .fac-ticket.building {border-color:color-mix(in srgb,var(--fac-sky) 45%,var(--edge))}
-.fac-ticket:active {transform:scale(.985)}
+.fac-ticket-main {display:flex;flex-direction:column;align-items:stretch;gap:7px;width:100%;padding:9px 10px;border-radius:0;text-align:left;transition:transform 160ms var(--fac-ease),background-color 140ms ease}
+.fac-ticket-main:active {transform:scale(.99)}
+.fac-ticket-actions {display:flex;align-items:center;justify-content:flex-end;gap:6px;padding:5px 8px 7px;border-top:1px solid var(--line);background:color-mix(in srgb,var(--panel) 55%,var(--card))}
+.fac-mini-btn {min-height:22px;padding:2px 8px;border-radius:6px;font-size:.73rem;font-weight:550;color:var(--soft);background:var(--raised);border:1px solid var(--line);gap:4px;transition:transform 140ms var(--fac-ease),background-color 130ms ease,border-color 130ms ease}
+.fac-mini-btn.ok {color:var(--good);border-color:color-mix(in srgb,var(--good) 35%,var(--line))}
+.fac-mini-btn:active {transform:scale(.96)}
 .fac-ticket-top {display:flex;align-items:center;justify-content:space-between;gap:6px}
 .fac-id {font:550 .71rem/1 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--quiet)}
 .fac-stage {font-size:.7rem;font-weight:550;padding:1px 6px;border-radius:5px;background:var(--raised);color:var(--soft)}
@@ -148,6 +157,13 @@ button.fac-cell:active {transform:scale(.88)}
 .fac-setup-list {display:flex;flex-direction:column;gap:8px}
 .fac-setup-row {display:flex;align-items:center;gap:10px;padding:9px 11px;border-radius:9px;background:var(--panel);border:1px solid var(--line)}
 .fac-setup-row small {display:block;color:var(--muted);font-size:.8rem}
+
+.fac-proof-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.fac-proof-box {display:flex;flex-direction:column;gap:3px;padding:10px 12px;border-radius:9px;background:var(--panel);border:1px solid var(--line)}
+.fac-proof-box strong {font-size:.95rem}
+.fac-proof-warn {padding:9px 11px;border-radius:8px;background:color-mix(in srgb,var(--fac-red) 14%,transparent);color:var(--danger);font-size:.82rem}
+.fac-receipt-list {display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto}
+.fac-receipt-row {display:flex;align-items:center;gap:8px;padding:6px 9px;border-radius:7px;background:var(--panel);border:1px solid var(--line);font-size:.81rem}
 
 /* Presentation / Slide Showcase mode */
 #app.factory-slide,

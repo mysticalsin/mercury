@@ -477,9 +477,9 @@ impl Meeting {
     }
 
     fn end(&self, inner: &mut Inner, by: Ending) -> State {
-        for i in 0..2 {
-            if let Some((_, mut resampler)) = inner.tracks[i].input.take() {
-                let _ = inner.tracks[i].write(&resampler.finish());
+        for track in &mut inner.tracks {
+            if let Some((_, mut resampler)) = track.input.take() {
+                let _ = track.write(&resampler.finish());
             }
         }
         inner.refresh();
@@ -555,8 +555,8 @@ impl Meeting {
         track.rest.extend_from_slice(&audio);
         let rest = std::mem::take(&mut track.rest);
         let mut at = track.samples - rest.len() as u64;
-        let frames = rest.chunks_exact(FRAME);
-        track.rest = frames.remainder().to_vec();
+        let (frames, remainder) = rest.as_chunks::<FRAME>();
+        track.rest = remainder.to_vec();
         for frame in frames {
             at += FRAME as u64;
             track.run = if track.detector.voiced(level(frame)) { track.run + 1 } else { 0 };

@@ -123,7 +123,7 @@ impl Source for Folders {
 
 /// UTF-8, or UTF-16 with its mark as Windows programs write it.
 fn decode(bytes: &[u8]) -> Result<String> {
-    let wide = |from: fn([u8; 2]) -> u16| String::from_utf16(&bytes[2..].chunks_exact(2).map(|b| from([b[0], b[1]])).collect::<Vec<_>>()).ok();
+    let wide = |from: fn([u8; 2]) -> u16| String::from_utf16(&bytes[2..].as_chunks::<2>().0.iter().copied().map(from).collect::<Vec<_>>()).ok();
     let text = match bytes {
         [0xff, 0xfe, ..] => wide(u16::from_le_bytes),
         [0xfe, 0xff, ..] => wide(u16::from_be_bytes),

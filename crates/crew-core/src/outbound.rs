@@ -57,7 +57,7 @@ pub fn inside(data: &[u8]) -> Inside {
 /// parts and files saved as "Unicode" may be.
 fn plain(data: &[u8]) -> Option<Cow<'_, str>> {
     let wide = |unit: fn([u8; 2]) -> u16| {
-        let units: Vec<u16> = data[2..].chunks_exact(2).map(|two| unit([two[0], two[1]])).collect();
+        let units: Vec<u16> = data[2..].as_chunks::<2>().0.iter().copied().map(unit).collect();
         String::from_utf16(&units).ok().map(Cow::Owned)
     };
     let text = match data {

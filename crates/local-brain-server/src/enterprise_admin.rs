@@ -62,6 +62,7 @@ impl FromRequestParts<CrewState> for RequestIdentity {
         let trace_id = parts
             .headers
             .get("x-request-id")
+            .or_else(|| parts.headers.get("x-mercury-trace-id"))
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
             .filter(|s| !s.is_empty() && s.len() <= 128)

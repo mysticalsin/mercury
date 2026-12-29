@@ -234,6 +234,19 @@ mod os {
 
     const UNREADABLE: &str = "Unreadable or changed during sync.";
 
+    #[cfg(target_os = "linux")]
+    fn is_overlayfs(fd: impl AsFd) -> bool {
+        // Linux overlayfs assigns directories a virtual overlay st_dev while regular files keep
+        // the underlying upper/lower filesystem's st_dev.
+        const OVERLAYFS_SUPER_MAGIC: i64 = 0x794c_7630;
+        rustix::fs::fstatfs(fd).is_ok_and(|st| st.f_type == OVERLAYFS_SUPER_MAGIC)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn is_overlayfs(_fd: impl AsFd) -> bool {
+        false
+    }
+
     struct Walk<'a> {
         rules: &'a Value,
         previous: &'a Value,
@@ -241,6 +254,7 @@ mod os {
         /// Whether changed files are read. A preview lists names and sizes only.
         read: bool,
         device: u64,
+        overlayfs: bool,
         remaining: usize,
         chosen: usize,
         listing: Listing,
@@ -285,7 +299,7 @@ mod os {
         fn entry(&mut self, folder: &OwnedFd, name: &str, relative: String, depth: usize) -> Result<()> {
             valid(relative.chars().count() < 1000, "A name is too long. Choose a smaller folder.")?;
             let meta = look_at(folder, name)?;
-            if meta.device != self.device {
+            if meta.device != self.device && (meta.directory || !self.overlayfs) {
                 self.skip(relative, "Separate volumes are skipped.");
                 return Ok(());
             }
@@ -368,6 +382,7 @@ mod os {
             unreadable: plan.map_or(&null, |plan| plan.get("unreadable")),
             read: plan.is_some(),
             device: info.device,
+            overlayfs: is_overlayfs(&folder),
             remaining: MAX_ITEMS,
             chosen: 0,
             listing: Listing { binding: info.identity.clone(), ..Listing::default() },

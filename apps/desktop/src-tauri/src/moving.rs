@@ -126,6 +126,7 @@ pub fn offer(app: &AppHandle) {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
     fn bundle(folder: &Path, name: &str, id: &str, version: &str) -> PathBuf {
         let bundle = folder.join(name);
         std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();

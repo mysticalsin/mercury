@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -239,19 +239,20 @@ impl WorkspaceVault {
         }
         fs::create_dir_all(&root)?;
         seed::prepare_vault(&root, name)?;
-        static OPEN: OnceLock<Mutex<HashMap<PathBuf, Arc<Shared>>>> = OnceLock::new();
+        static OPEN: OnceLock<Mutex<HashMap<PathBuf, Weak<Shared>>>> = OnceLock::new();
         let dir = state::prepare(&root).map_err(|error| match error.kind() {
             std::io::ErrorKind::AlreadyExists => FormatError::Conflict(error.to_string()),
             _ => error.into(),
         })?;
         let mut open = OPEN.get_or_init(Default::default).lock().expect("vault list");
-        let shared = match open.get(&dir) {
+        let shared = match open.get(&dir).and_then(Weak::upgrade) {
             // The folder may have been removed and made again since.
-            Some(shared) if shared.index.file().exists() => shared.clone(),
+            Some(shared) if shared.index.file().exists() => shared,
             _ => {
+                open.retain(|_, weak| weak.strong_count() > 0);
                 let index = Index::open(&dir).map_err(|e| FormatError::Validation(format!("The search index could not be opened: {e}")))?;
                 let shared = Arc::new(Shared { dir: dir.clone(), index, files: Mutex::default(), indexed: AtomicU64::new(0) });
-                open.insert(dir, shared.clone());
+                open.insert(dir, Arc::downgrade(&shared));
                 shared
             }
         };

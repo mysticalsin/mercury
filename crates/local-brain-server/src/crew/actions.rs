@@ -37,11 +37,25 @@ pub fn routes() -> Router<CrewState> {
 }
 
 async fn show(State(state): State<CrewState>, Part(Query(filter)): Part<Query<Filter>>) -> Reply {
-    state.read(move |db, s| actions::list(db, &s.actor, &filter).map(Json)).await
+    let tid = state.request_tenant_id();
+    let actor = state.request_actor();
+    state
+        .run(move |s| {
+            let store = s.tenant_pool.store_for_tenant(&tid)?;
+            store.read(|db| actions::list(db, &actor, &filter).map(Json))
+        })
+        .await
 }
 
 async fn export(State(state): State<CrewState>) -> Reply<Response> {
-    let lines = state.run(|s| actions::export(&s.store, &s.actor)).await?;
+    let tid = state.request_tenant_id();
+    let actor = state.request_actor();
+    let lines = state
+        .run(move |s| {
+            let store = s.tenant_pool.store_for_tenant(&tid)?;
+            actions::export(&store, &actor)
+        })
+        .await?;
     let headers = [
         (header::CONTENT_TYPE, "application/x-ndjson"),
         (header::CONTENT_DISPOSITION, "attachment; filename=\"mercury-record-of-actions.jsonl\""),
@@ -50,23 +64,40 @@ async fn export(State(state): State<CrewState>) -> Reply<Response> {
 }
 
 async fn verify(State(state): State<CrewState>, Body(_): Body<Nothing>) -> Reply {
-    state.run(|s| Ok(Json(json!(actions::verify(&s.store, &s.actor)?)))).await
+    let tid = state.request_tenant_id();
+    let actor = state.request_actor();
+    state
+        .run(move |s| {
+            let store = s.tenant_pool.store_for_tenant(&tid)?;
+            Ok(Json(json!(actions::verify(&store, &actor)?)))
+        })
+        .await
 }
 
 async fn confirm(State(state): State<CrewState>, Body(p): Body<Seen>) -> Reply {
+    let tid = state.request_tenant_id();
+    let actor = state.request_actor();
     state
-        .write(move |db, s| {
-            actions::confirm(db, &s.actor, p.entry)?;
-            Ok(Json(json!({"entry": p.entry})))
+        .run(move |s| {
+            let store = s.tenant_pool.store_for_tenant(&tid)?;
+            store.write(|db| {
+                actions::confirm(db, &actor, p.entry)?;
+                Ok(Json(json!({"entry": p.entry})))
+            })
         })
         .await
 }
 
 async fn keep(State(state): State<CrewState>, Body(p): Body<Keep>) -> Reply<Json<Value>> {
+    let tid = state.request_tenant_id();
+    let actor = state.request_actor();
     state
-        .write(move |db, s| {
-            actions::set_days(db, &s.actor, p.days)?;
-            Ok(Json(json!({"days": p.days})))
+        .run(move |s| {
+            let store = s.tenant_pool.store_for_tenant(&tid)?;
+            store.write(|db| {
+                actions::set_days(db, &actor, p.days)?;
+                Ok(Json(json!({"days": p.days})))
+            })
         })
         .await
 }

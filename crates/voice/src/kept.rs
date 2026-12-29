@@ -109,7 +109,7 @@ fn side(file: &mut Option<File>) -> Result<Vec<i16>> {
     if let Some(file) = file {
         file.take((SAMPLES * 2) as u64).read_to_end(&mut bytes).map_err(failed)?;
     }
-    Ok(bytes.chunks_exact(2).map(|pair| i16::from_le_bytes([pair[0], pair[1]])).collect())
+    Ok(bytes.as_chunks::<2>().0.iter().copied().map(i16::from_le_bytes).collect())
 }
 
 /// The key is in this file, so it is replaced whole: half of it would lose the sound.

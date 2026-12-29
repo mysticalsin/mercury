@@ -79,7 +79,7 @@ impl File<'_> {
             }
             0x6 => {
                 let (length, start) = self.count(at)?;
-                let units: Vec<u16> = self.slice(start, length.checked_mul(2)?)?.chunks_exact(2).map(|p| u16::from_be_bytes([p[0], p[1]])).collect();
+                let units: Vec<u16> = self.slice(start, length.checked_mul(2)?)?.as_chunks::<2>().0.iter().copied().map(u16::from_be_bytes).collect();
                 Value::Text(String::from_utf16_lossy(&units))
             }
             0xA => {

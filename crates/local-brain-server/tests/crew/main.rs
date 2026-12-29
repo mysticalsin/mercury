@@ -16,6 +16,7 @@ mod diagnostics;
 mod drafting;
 mod events;
 mod exports;
+mod factory;
 mod files;
 mod folders;
 #[path = "../door/free_port.rs"]

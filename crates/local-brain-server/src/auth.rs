@@ -66,6 +66,7 @@ pub fn current_auth_method() -> Option<String> {
 pub fn extract_trace_id(headers: &HeaderMap) -> String {
     headers
         .get("x-request-id")
+        .or_else(|| headers.get("x-mercury-trace-id"))
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.len() <= 128)

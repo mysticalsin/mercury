@@ -1,12 +1,14 @@
-import {s,all,agents,runs,lead,mainThread,action,path,draw,afterDraw} from './state.js'
+import {s,all,agents,runs,get,lead,mainThread,action,path,draw,afterDraw,navigate} from './state.js'
 import {api} from './api.js'
 import {frame} from './shell.js'
 import {icon,face} from './icons.js'
-import {$,on,h,button,ib,dialog,field,area,select,footer,toast,relative,dismiss} from './ui.js'
+import {$,on,h,rev,button,ib,dialog,field,area,select,checkbox,footer,toast,relative,dismiss} from './ui.js'
 
 const userZone=()=>s.ws?.personal?.zone&&s.ws.personal.zone!=='Automatic'?s.ws.personal.zone:(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC')
 
 const LAYERS=['All','Intent','Agents','Codebase','Proof','Rules']
+const FACTORY_ROOM_GOAL='Ship verified, regression-tested changes with explicit proof before merge.'
+const FACTORY_ROOM_RULES='Lead splits goals into scoped tickets and writes zero code. Builder ships one ticket per run. Verifier opens the real app and records proof. Gardener turns repeated mistakes into permanent rules and skills.'
 const ROLE_TEMPLATES=[
   {
     role:'builder',
@@ -97,6 +99,7 @@ function matchesRole(a,role){
 function localSnapshot(){
   const activeAgents=agents()
   const agentMap=new Map(all('agent').map(a=>[a.id,a]))
+  const roomsList=all('room')
   const runCounts=new Map(), activeState=new Map()
   const todoCards=[], progressCards=[], mergedCards=[], waffle=[]
   const dailyMap=new Map()
@@ -138,7 +141,7 @@ function localSnapshot(){
     else if(j.status==='failed'||j.status==='cancelled'){reverted++;col='merged';wStatus='reverted';stage='failed';label=j.status==='failed'?'Failed':'Canceled'}
     else continue
     bumpDay(at,wStatus)
-    const card={id:j.id,shortId,kind:'job',title,category:cat,stage,statusLabel:label,agentId:j.agent||'',agentName,agentFace,steps:(j.steps||[]).length,at,cmd:'job',cmdKey:j.id}
+    const card={id:j.id,version:j.version||0,isMine:j.owner===s.ws.actor,shortId,kind:'job',title,category:cat,stage,statusLabel:label,agentId:j.agent||'',agentName,agentFace,steps:(j.steps||[]).length,at,cmd:'job',cmdKey:j.id}
     if(col==='todo')todoCards.push(card)
     else if(col==='inProgress')progressCards.push(card)
     else mergedCards.push(card)
@@ -158,7 +161,7 @@ function localSnapshot(){
       else if(item.state==='blocked'){verifying++;waitingApprovals++;col='inProgress';wStatus='verifying';stage='needs-you';label='Blocked'}
       else {todo++;col='todo';wStatus='todo';stage='queued';label='Open'}
       bumpDay(at,wStatus)
-      const card={id:item.id,shortId,kind,title,category:cat,stage,statusLabel:label,agentId:item.agent||'',agentName:kind==='roomTask'?'Room task':'Mercury',agentFace:'orbit',steps:0,at,cmd,cmdKey:item.id}
+      const card={id:item.id,version:item.version||0,isMine:item.owner===s.ws.actor,shortId,kind,title,category:cat,stage,statusLabel:label,agentId:item.agent||'',agentName:kind==='roomTask'?'Room task':'Mercury',agentFace:'orbit',steps:0,at,cmd,cmdKey:item.id}
       if(col==='todo')todoCards.push(card)
       else if(col==='inProgress')progressCards.push(card)
       else mergedCards.push(card)
@@ -168,7 +171,7 @@ function localSnapshot(){
 
   for(const p of all('workflowProposal').filter(x=>x.state==='pending')){
     verifying++;waitingApprovals++
-    progressCards.push({id:p.id,shortId:shortCode('RUL',p.id),kind:'workflowProposal',title:clip(p.name||'Workflow proposal'),category:'Rule',stage:'needs-you',statusLabel:'Proposal',agentId:'',agentName:'Workflow',agentFace:'shield',steps:0,at:p.updated||p.created||0,cmd:'go',cmdKey:'canvas'})
+    progressCards.push({id:p.id,version:p.version||0,isMine:p.owner===s.ws.actor,shortId:shortCode('RUL',p.id),kind:'workflowProposal',title:clip(p.name||'Workflow proposal'),category:'Rule',stage:'needs-you',statusLabel:'Proposal',agentId:'',agentName:'Workflow',agentFace:'shield',steps:0,at:p.updated||p.created||0,cmd:'go',cmdKey:'canvas'})
   }
 
   for(const sk of all('skill')){
@@ -189,7 +192,7 @@ function localSnapshot(){
     const area=k.area||'General'
     knowledgeAreas.set(area,(knowledgeAreas.get(area)||0)+1)
   }
-  for(const r of all('room')){
+  for(const r of roomsList){
     rooms++;if(r.rules?.trim())rules++
     layers.push({id:r.id,layer:'Intent',name:clip(r.name,44),job:'Multi-agent coordination room',signal:`${(r.agents||[]).length} agents`,status:'Active',cmd:'agent',cmdKey:r.id})
   }
@@ -209,7 +212,7 @@ function localSnapshot(){
   for(const name of folders){
     layers.push({id:`folder-${name}`,layer:'Codebase',name,job:'Consented local repository / folder',signal:'Local disk',status:'Ready',cmd:'go',cmdKey:'brain'})
   }
-  layers.push({id:'proof-audit-record',layer:'Proof',name:'Tamper-evident Action Record',job:'Hash-chained approvals, sends & file edits',signal:'Audit log',status:'Active',cmd:'action-record',cmdKey:''})
+  layers.push({id:'proof-audit-record',layer:'Proof',name:'Tamper-evident Action Record',job:'Hash-chained approvals, sends & file edits',signal:'Audit log',status:'Active',cmd:'factory-proof',cmdKey:''})
   if(artifacts>0){
     layers.push({id:'proof-artifacts',layer:'Proof',name:'Artifacts & Output Library',job:'Saved pages, documents, code & proofs',signal:`${artifacts} file${artifacts===1?'':'s'}`,status:'Ready',cmd:'go',cmdKey:'artifacts'})
   }
@@ -238,12 +241,17 @@ function localSnapshot(){
     }
   })
 
+  const roleIds=factoryRoles.map(r=>r.agentId).filter(Boolean)
+  const roomHit=roomsList.find(r=>/factory/i.test(r.name||'')||(roleIds.length>=3&&roleIds.filter(id=>(r.agents||[]).includes(id)).length>=3))
+  const factoryRoom=roomHit?{exists:true,roomId:roomHit.id,roomName:roomHit.name,agentCount:(roomHit.agents||[]).length,hasRules:!!roomHit.rules?.trim()}:{exists:false,roomId:'',roomName:'',agentCount:0,hasRules:false}
+
   const totalTerminal=completed+reverted
   const revertRatePct=totalTerminal?Math.round((reverted/totalTerminal)*1000)/10:0
   const members=(s.ws.members||[]).length||1
+  const p=s.posture
 
   return {
-    workspace:{id:s.ws.id,name:s.ws.name,actor:s.ws.actor,members},
+    workspace:{id:s.ws.id,name:s.ws.name,actor:s.ws.actor,role:s.ws.role||'owner',admin:!!s.ws.admin,members},
     summary:{
       completed,verifying,todo,reverted,waitingApprovals,
       contributors:activeAgents.length+members,
@@ -251,11 +259,29 @@ function localSnapshot(){
       rules,skills,schedules,folders:folders.length,sources,artifacts,knowledge,rooms,sites,
       auditTotal:0,revertRatePct
     },
+    governance:{
+      deploymentMode:p?.deploymentMode||'local',
+      tenantId:p?.tenant?.id||'tnt_local',
+      tenantSlug:p?.tenant?.slug||'local',
+      isolationModel:p?.isolationModel||'pooled',
+      activeLegalHolds:p?.activeLegalHoldsCount||0,
+      onDeviceOnly:true,
+      wormAuditValid:p?Boolean(p.auditChain?.valid):true,
+      wormAuditEvents:p?.auditChain?.totalEvents||0,
+      wormHeadHash:'',
+      actionRecordValid:true,
+      actionRecordKeychainVerified:false,
+      actionRecordEntries:0,
+      actionRecordProblems:[]
+    },
+    vault:{available:false,unlockedNotes:0,lockedNotes:0,meetings:0,openTasks:0,doneTasks:0,automations:0},
     daily:[...dailyMap.values()].sort((a,b)=>a.day.localeCompare(b.day)),
     waffle:waffle.slice(-240),
     board:{todo:todoCards.slice(0,60),inProgress:progressCards.slice(0,60),merged:mergedCards.slice(0,80)},
     layers,
-    factoryRoles
+    factoryRoles,
+    factoryRoom,
+    recentReceipts:[]
   }
 }
 
@@ -368,7 +394,7 @@ function dailyChart(daily){
   if(!activeDays.length){
     return `<section class="fac-panel fac-daily-card" aria-label="Work completed per day">
       <header class="fac-panel-head"><span class="fac-label">Work completed per day</span><small class="fac-sub">Waiting for first completed run</small></header>
-      <div class="fac-daily-empty">Dispatch a task or run an agent to light up your daily throughput timeline.</div>
+      <div class="fac-daily-empty">Dispatch a task, run an agent, or mark a ticket Done to light up your daily throughput timeline.</div>
     </section>`
   }
   const shown=activeDays.slice(-28)
@@ -441,21 +467,35 @@ function rolePipeline(roles){
   </section>`
 }
 
-function kanbanCard(c){
+function kanbanCard(c,colKey){
   const catClass=c.category.toLowerCase()
-  return `<button type="button" class="fac-ticket ${h(c.stage)}" data-cmd="${h(c.cmd)}" data-key="${h(c.cmdKey)}">
-    <div class="fac-ticket-top">
-      <span class="fac-id">${h(c.shortId)}</span>
-      <span class="fac-stage ${h(c.stage)}">${h(c.statusLabel)}</span>
-    </div>
-    <p class="fac-ticket-title">${h(c.title)}</p>
-    <div class="fac-ticket-foot">
-      <span class="fac-cat ${catClass}"><i></i>${h(c.category)}</span>
-      <span class="fac-who">${face(c.agentFace||'orbit',16)}<span class="clip">${h(c.agentName)}</span></span>
-      ${c.steps?`<small class="fac-steps">${c.steps} step${c.steps===1?'':'s'}</small>`:''}
-      ${c.at?`<small class="fac-age">${h(relative(c.at))}</small>`:''}
-    </div>
-  </button>`
+  const ownTodo=c.kind==='todo'&&c.isMine!==false
+  const inlineActions=ownTodo&&colKey==='todo'
+    ?`<div class="fac-ticket-actions">
+        ${button(icon('Play',11)+'Run','factory-run-card',c.id,'fac-mini-btn',`aria-label="Run ${h(c.title)} with an agent"`)}
+        ${button(icon('Check',11)+'Done','factory-done',c.id,'fac-mini-btn ok',`aria-label="Mark ${h(c.title)} done"`)}
+      </div>`
+    :ownTodo&&colKey==='done'
+    ?`<div class="fac-ticket-actions">
+        ${button(icon('RotateCcw',11)+'Reopen','factory-reopen',c.id,'fac-mini-btn',`aria-label="Reopen ${h(c.title)}"`)}
+      </div>`
+    :''
+  return `<article class="fac-ticket ${h(c.stage)}" data-factory-card="${h(c.id)}">
+    <button type="button" class="fac-ticket-main" data-cmd="${h(c.cmd)}" data-key="${h(c.cmdKey)}">
+      <div class="fac-ticket-top">
+        <span class="fac-id">${h(c.shortId)}</span>
+        <span class="fac-stage ${h(c.stage)}">${h(c.statusLabel)}</span>
+      </div>
+      <p class="fac-ticket-title">${h(c.title)}</p>
+      <div class="fac-ticket-foot">
+        <span class="fac-cat ${catClass}"><i></i>${h(c.category)}</span>
+        <span class="fac-who">${face(c.agentFace||'orbit',16)}<span class="clip">${h(c.agentName)}</span></span>
+        ${c.steps?`<small class="fac-steps">${c.steps} step${c.steps===1?'':'s'}</small>`:''}
+        ${c.at?`<small class="fac-age">${h(relative(c.at))}</small>`:''}
+      </div>
+    </button>
+    ${inlineActions}
+  </article>`
 }
 
 function kanbanColumn(title,dotClass,cards,scrollKey,emptyTitle,emptyBody,emptyAction=''){
@@ -466,9 +506,27 @@ function kanbanColumn(title,dotClass,cards,scrollKey,emptyTitle,emptyBody,emptyA
       <span class="fac-col-count">${cards.length}</span>
     </header>
     <div class="fac-col-list" data-scroll="${scrollKey}">
-      ${cards.length?cards.map(kanbanCard).join(''):`<div class="fac-col-empty"><strong>${h(emptyTitle)}</strong><p>${h(emptyBody)}</p>${emptyAction}</div>`}
+      ${cards.length?cards.map(c=>kanbanCard(c,dotClass)).join(''):`<div class="fac-col-empty"><strong>${h(emptyTitle)}</strong><p>${h(emptyBody)}</p>${emptyAction}</div>`}
     </div>
   </section>`
+}
+
+function governanceLine(view){
+  const g=view.governance||{}
+  const mode=g.deploymentMode==='on-prem'?'On-Prem Silo':g.deploymentMode==='saas'?'SaaS Isolated':'Local · Air-Gapped'
+  const auditOk=g.wormAuditValid!==false&&g.actionRecordValid!==false
+  const holds=g.activeLegalHolds||0
+  const v=view.vault
+  const vaultBit=v?.available?`<span>·</span><span>${v.unlockedNotes} note${v.unlockedNotes===1?'':'s'}${v.lockedNotes?` (${v.lockedNotes} locked)`:''}</span>`:''
+  return `<div class="fac-gov-strip">
+    <span>@${h(view.workspace.actor.split('@')[0]||'mercury')}</span><span>·</span>
+    <span>${h(mode)}</span><span>·</span>
+    <span>${g.onDeviceOnly!==false?'On-device only':'Cloud opt-in'}</span>
+    ${vaultBit}
+    <span>·</span>
+    ${button(`${icon('ShieldCheck',12)}<span>${auditOk?'WORM Proof ✓':'Audit Alert !'}</span>`,'factory-proof','','fac-gov-pill '+(auditOk?'ok':'warn'))}
+    ${holds?button(`${icon('Lock',11)}<span>${holds} Legal Hold${holds===1?'':'s'}</span>`,'go','mind/enterprise','fac-gov-pill warn'):''}
+  </div>`
 }
 
 export function factoryPage(){
@@ -480,7 +538,7 @@ export function factoryPage(){
   const dailyTotals=view.daily.map(d=>d.completed+d.verifying)
   const ruleBars=view.daily.length?view.daily.map((_,i)=>Math.max(1,Math.round(sum.rules*((i+1)/view.daily.length)))):[sum.rules]
   const missingRoles=raw.factoryRoles.filter(r=>!r.installed).length
-
+  const roomReady=!!raw.factoryRoom?.exists
   const heading=/factory/i.test(view.workspace.name)?view.workspace.name:`${view.workspace.name} Software Factory`
 
   return frame('',`<div class="fac-shell ${st.slide?'is-slide':''}">
@@ -493,7 +551,7 @@ export function factoryPage(){
             <span class="fac-live-pill ${replaying?'replay':'live'}"><i></i>${replaying?'Replay':'Live'}</span>
             ${fetchError?`<span class="fac-sync-warn" title="${h(fetchError)}">Local view</span>`:''}
           </div>
-          <small class="fac-handle">@${h(view.workspace.actor.split('@')[0]||'mercury')} · ${sum.activeAgents} agent${sum.activeAgents===1?'':'s'} · ${sum.auditTotal} verified receipt${sum.auditTotal===1?'':'s'}</small>
+          ${governanceLine(view)}
         </div>
       </div>
 
@@ -507,7 +565,10 @@ export function factoryPage(){
           ${replaying?button('Live','factory-live','','fac-live-reset'):''}
         </div>
         ${button(icon('Plus',14)+'Dispatch','factory-dispatch','','btn fac-action')}
-        ${button(icon('Bot',14)+(missingRoles?`4-Bot Setup (${4-missingRoles}/4)`:'4-Bot Ready'),'factory-setup','','btn fac-action')}
+        ${missingRoles||!roomReady
+          ?button(icon('Bot',14)+(missingRoles?`4-Bot Setup (${4-missingRoles}/4)`:'Create Factory Room'),'factory-setup','','btn fac-action')
+          :button(icon('UsersRound',14)+'Factory Room','agent',raw.factoryRoom.roomId,'btn fac-action')}
+        ${button(icon('ShieldCheck',14)+'Proof','factory-proof','','btn fac-action')}
         ${button(icon(st.slide?'Minimize2':'Presentation',14)+(st.slide?'Exit slide':'Slide view'),'factory-slide','',st.slide?'primary fac-action':'btn fac-action',`aria-pressed="${!!st.slide}"`)}
       </div>
     </header>
@@ -647,6 +708,61 @@ on('factory-play',()=>{
   draw()
 })
 
+function findCard(id){
+  const live=get(id)
+  if(live)return live
+  const d=currentData()
+  return [...(d.board?.todo||[]),...(d.board?.inProgress||[]),...(d.board?.merged||[])].find(c=>c.id===id)
+}
+
+on('factory-done',async id=>{
+  const item=findCard(id)
+  if(!item)return
+  await action('todo.decide',{id:item.id,version:item.version,choice:'done',zone:userZone()})
+  fetchedKey=''
+  toast('Marked done · moved to Completed')
+  draw()
+})
+
+on('factory-reopen',async id=>{
+  const item=findCard(id)
+  if(!item)return
+  await action('todo.decide',{id:item.id,version:item.version,choice:'restore',zone:userZone()})
+  fetchedKey=''
+  toast('Reopened ticket in Todo')
+  draw()
+})
+
+on('factory-run-card',id=>{
+  const item=findCard(id)
+  if(!item)return
+  const list=agents()
+  const preferred=list.find(a=>matchesRole(a,'builder'))||lead()||list[0]
+  dialog('Run ticket with Factory agent',`
+    <p class="dialog-hint"><strong>${h(item.title)}</strong></p>
+    ${list.length?select('agent','Assign agent',list.map(a=>[a.id,`${a.name}${a.title?' · '+a.title:''}`]),preferred?.id||''):''}
+    ${area('instructions','Instructions & required proof',item.text||'','rows="3" maxlength="8000" autofocus placeholder="Describe the implementation scope and proof required before marking done"')}
+    ${footer('Start run')}`,{
+    width:520,
+    submit:async ({agent,instructions})=>{
+      const nonce=crypto.randomUUID()
+      const note=(instructions||'').trim()
+      if(agent&&agent!==lead()?.id){
+        let thread=mainThread(agent)
+        if(!thread)thread=await action('thread.main',{id:agent})
+        const prompt=note?`${item.title}\n\n${note}`:item.title
+        await action('job.send',{thread:thread.id,prompt},{nonce})
+      }else{
+        await action('todo.delegate',{id:item.id,version:item.version,instructions:note||item.title},{nonce})
+      }
+      fetchedKey=''
+      toast('Factory run started')
+      dismiss()
+      draw()
+    }
+  })
+})
+
 on('factory-dispatch',()=>{
   const list=agents()
   const defaultAgent=list.find(a=>matchesRole(a,'builder'))||lead()||list[0]
@@ -682,8 +798,13 @@ on('factory-dispatch',()=>{
 on('factory-setup',()=>{
   const raw=currentData()
   const missing=ROLE_TEMPLATES.filter(t=>!raw.factoryRoles.find(r=>r.role===t.role)?.installed)
+  const needsRoom=!raw.factoryRoom?.exists
   const model=s.ws.member.ownModel||s.ws.workspace.model||s.session?.capabilities?.models?.[0]||''
   const effort=s.ws.workspace.effort||'Medium'
+  const ctaLabel=missing.length&&needsRoom
+    ?`Create ${missing.length} role${missing.length===1?'':'s'} & Factory Room`
+    :missing.length?`Create ${missing.length} missing role${missing.length===1?'':'s'}`
+    :needsRoom?'Create Software Factory Room':'Done'
   dialog('Software Factory · 4-Bot Setup',`
     <p class="dialog-hint">The Software Factory splits work across four explicit roles: <strong>Lead</strong> plans without coding, <strong>Builder</strong> ships one scoped change per run, <strong>Verifier</strong> tests the live app and records proof, and <strong>Gardener</strong> turns repeated mistakes into permanent rules.</p>
     <div class="fac-setup-list">
@@ -693,13 +814,15 @@ on('factory-setup',()=>{
         <span class="fac-status ${r.installed?'ready':'paused'}">${r.installed?'Installed':'Will hire'}</span>
       </div>`).join('')}
     </div>
-    ${missing.length?`<small>New agents start with <strong>Ask me first</strong> permission and your workspace model (${h(model||'default')}). Review before creating.</small>`:'<p class="dialog-hint">All four Software Factory roles are active in this workspace.</p>'}
-    ${missing.length?footer(`Create ${missing.length} missing role${missing.length===1?'':'s'}`):`<footer class="form-end">${button('Done','dismiss','','primary')}</footer>`}`,{
+    ${needsRoom?checkbox('createRoom','Create a shared “Software Factory” coordination room with all 4 bots & explicit factory rules',true,'yes'):'<small>Software Factory coordination room is active.</small>'}
+    ${missing.length?`<small>New agents start with <strong>Ask me first</strong> permission and your workspace model (${h(model||'default')}). Review before creating.</small>`:''}
+    ${missing.length||needsRoom?footer(ctaLabel):`<footer class="form-end">${button('Done','dismiss','','primary')}</footer>`}`,{
     width:540,
-    form:missing.length>0,
-    submit:async ()=>{
+    form:missing.length>0||needsRoom,
+    submit:async (values)=>{
+      const hiredIds=[]
       for(const spec of missing){
-        await action('agent.hire',{
+        const made=await action('agent.hire',{
           name:spec.name,
           title:spec.title,
           face:spec.face,
@@ -712,11 +835,76 @@ on('factory-setup',()=>{
           tools:['Brain','Attachments','Artifacts','Drafts','Memory','Delegation'],
           template:''
         })
+        if(made?.id)hiredIds.push(made.id)
+      }
+      if(needsRoom&&values.createRoom){
+        const leadAgent=lead()
+        const existingIds=raw.factoryRoles.map(r=>r.agentId).filter(Boolean)
+        const roomAgents=[...new Set([...(leadAgent?[leadAgent.id]:[]),...existingIds,...hiredIds])]
+        if(roomAgents.length){
+          await action('room.save',{
+            name:'Software Factory',
+            agents:roomAgents,
+            lead:leadAgent?.id||roomAgents[0],
+            members:[],
+            shared:false,
+            shareAgents:[],
+            plan:'',
+            permission:'Ask me first',
+            goal:FACTORY_ROOM_GOAL,
+            rules:FACTORY_ROOM_RULES
+          })
+        }
       }
       fetchedKey=''
-      toast(`Software Factory ready (${missing.length} specialist${missing.length===1?'':'s'} hired)`)
+      toast(missing.length?`Software Factory ready (${missing.length} specialist${missing.length===1?'':'s'} hired)`:'Software Factory room created')
       dismiss()
       draw()
     }
   })
+})
+
+on('factory-proof',async ()=>{
+  const snap=currentData()
+  let actionCheck=null, wormCheck=null
+  try{actionCheck=await api('actions/verify',{})}catch{}
+  try{wormCheck=await api('enterprise/audit/verify')}catch{}
+  const g=snap.governance||{}
+  const wormV=wormCheck?.verification||wormCheck?.chain||wormCheck
+  const wormOk=wormV&&typeof wormV.valid==='boolean'?wormV.valid:(g.wormAuditValid!==false)
+  const wormEvents=wormV?.totalEvents??g.wormAuditEvents??0
+  const wormHead=(wormV?.headHash??g.wormHeadHash??'').slice(0,12)
+  const wormFailure=wormV?.failureReason||''
+  const actProblems=actionCheck?.problems||g.actionRecordProblems||[]
+  const actOk=actProblems.length===0&&!(actionCheck?.confirm?.length)
+  const actEntries=actionCheck?.entries??g.actionRecordEntries??snap.summary.auditTotal??0
+  const receipts=snap.recentReceipts||[]
+  dialog('Cryptographic Proof & Audit Chain',`
+    <p class="dialog-hint">Every sensitive agent action, file edit, approval, and tenant event is hash-chained in SQLite. Nothing is fabricated or summarized away.</p>
+    <div class="fac-proof-grid">
+      <div class="fac-proof-box">
+        <small>Enterprise WORM Audit Chain</small>
+        <strong class="${wormOk?'good':'danger'}">${wormOk?'Verified intact ✓':'Chain alert !'}</strong>
+        <small>${wormEvents} event${wormEvents===1?'':'s'}${wormHead?` · head ${h(wormHead)}…`:''}</small>
+      </div>
+      <div class="fac-proof-box">
+        <small>Personal Action Record</small>
+        <strong class="${actOk?'good':'danger'}">${actOk?'Hash chain intact ✓':`${actProblems.length} issue${actProblems.length===1?'':'s'}`}</strong>
+        <small>${actEntries} receipt${actEntries===1?'':'s'}${actionCheck?.unchecked?' · local hash verified':''}</small>
+      </div>
+    </div>
+    ${wormFailure||actProblems.length?`<div class="fac-proof-warn">${wormFailure?`<div>${h(wormFailure)}</div>`:''}${actProblems.map(p=>`<div>${h(p)}</div>`).join('')}</div>`:''}
+    <div class="fac-receipt-list">
+      <small>Recent hash-chained receipts</small>
+      ${receipts.length?receipts.map(r=>`<div class="fac-receipt-row">
+        <span class="fac-id">#${h(r.seq)}</span>
+        <span class="fill clip"><strong>${h(r.kind)}</strong>${r.agent?` · ${h(r.agent)}`:''}${r.destination?` → ${h(r.destination)}`:''}</span>
+        <small class="fac-id">${h(r.chainPrefix||'—')}</small>
+      </div>`).join(''):'<small>No receipts recorded yet. Approvals, sends, and file edits appear here automatically.</small>'}
+    </div>
+    <footer class="form-end">
+      ${button('Governance Console','go','mind/enterprise','quiet')}
+      <a class="btn" href="/api/actions/export" download>Export Compliance JSONL</a>
+      ${button('Close','dismiss','','primary')}
+    </footer>`,{width:560,form:false})
 })

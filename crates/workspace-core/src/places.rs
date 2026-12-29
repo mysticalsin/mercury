@@ -206,8 +206,9 @@ pub(crate) fn free(root: &Path, dir: &str, stem: &str, claimed: &HashSet<String>
 /// in the file keeps the folder.
 pub fn note_stem(title: &str) -> String {
     let trimmed = title.trim();
-    let without_md = if trimmed.len() > 3 && trimmed[trimmed.len() - 3..].eq_ignore_ascii_case(".md") {
-        trimmed[..trimmed.len() - 3].trim_end()
+    let bytes = trimmed.as_bytes();
+    let without_md = if bytes.len() > 3 && bytes[bytes.len() - 3..].eq_ignore_ascii_case(b".md") {
+        trimmed[..bytes.len() - 3].trim_end()
     } else {
         trimmed
     };

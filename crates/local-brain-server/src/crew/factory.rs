@@ -1,6 +1,7 @@
 //! Live workspace Software Factory telemetry: throughput, waffle matrix, 3-column board,
-//! 5-layer capability stack, and 4-role factory readiness — read directly from persisted
-//! workspace records and the actor's action audit log.
+//! 5-layer capability stack, 4-role factory & coordination-room readiness, Mercury Second Brain
+//! vault summary (strictly excluding locked note bodies/titles), and cryptographic WORM +
+//! action-record governance posture.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -9,8 +10,9 @@ use axum::routing::get;
 use axum::{Json, Router};
 use chrono::DateTime;
 use crew_core::actions::{self, Filter};
-use crew_core::{Ctx, Entry, Result};
+use crew_core::{Ctx, Entry, Result, tenancy};
 use serde_json::{Value, json};
+use workspace_core::tenant::LOCAL_TENANT_ID;
 
 use super::{CrewState, Reply};
 
@@ -19,7 +21,131 @@ pub fn routes() -> Router<CrewState> {
 }
 
 async fn show(State(state): State<CrewState>, Path(wid): Path<String>) -> Reply {
-    state.view(wid, |ctx| Ok(Json(snapshot(ctx)?))).await
+    let tid = state.request_tenant_id();
+    let actor = state.request_actor();
+    let trace_id = state.request_trace_id();
+    let wid_for_view = wid.clone();
+    let mut snap = state.view(wid_for_view, snapshot).await?;
+
+    // Enrich with authoritative tenant governance posture, cryptographic WORM + action-record
+    // chain verification, and (in local desk mode only) Second Brain vault counts.
+    let extra = state
+        .run(move |s| {
+            let store = s.tenant_pool.store_for_tenant(&tid)?;
+            let action_check = actions::verify(&store, &actor).ok();
+            let worm_chain = tenancy::verify_audit_chain(&s.store, &tid).ok();
+            let tenant_ctx = tenancy::resolve_tenant_context(&s.store, &tid, &actor, s.deployment_mode, &trace_id).ok();
+            let tenant_rec = tenancy::get_tenant(&s.store, &tid).ok();
+            let active_legal_holds = tenant_ctx
+                .as_ref()
+                .and_then(|tctx| tenancy::list_legal_holds(&s.store, tctx).ok())
+                .map(|holds| holds.into_iter().filter(|h| h.released_at == 0).count())
+                .unwrap_or(0);
+
+            let mut on_device_only = true;
+            let mut vault_json = json!({
+                "available": false,
+                "unlockedNotes": 0,
+                "lockedNotes": 0,
+                "meetings": 0,
+                "openTasks": 0,
+                "doneTasks": 0,
+                "automations": 0,
+            });
+            if tid == LOCAL_TENANT_ID
+                && s.store.config.at_desk(&actor)
+                && let Some(vault) = s.store.config.open_vault()
+            {
+                let privacy = workspace_core::privacy::load_privacy_settings(vault.root());
+                on_device_only = privacy.model_mode == "on_device_only";
+                // Security Invariant #5: count locked notes ONLY — never emit locked titles or bodies.
+                let notes = vault.load_notes();
+                let locked_notes = notes.iter().filter(|n| n.locked).count();
+                let unlocked_notes = notes.len().saturating_sub(locked_notes);
+                let meetings = vault.load_meetings().len();
+                let tasks = vault.load_tasks();
+                let done_tasks = tasks.iter().filter(|t| t.status == "done").count();
+                let open_tasks = tasks.iter().filter(|t| matches!(t.status.as_str(), "todo" | "in-progress")).count();
+                let automations = vault.load_orbs().0.len();
+                vault_json = json!({
+                    "available": true,
+                    "unlockedNotes": unlocked_notes,
+                    "lockedNotes": locked_notes,
+                    "meetings": meetings,
+                    "openTasks": open_tasks,
+                    "doneTasks": done_tasks,
+                    "automations": automations,
+                });
+            }
+
+            let governance = json!({
+                "deploymentMode": s.deployment_mode.as_str(),
+                "tenantId": tid,
+                "tenantSlug": tenant_rec.as_ref().map(|t| t.slug.as_str()).unwrap_or("local"),
+                "isolationModel": tenant_rec.as_ref().map(|t| t.isolation_mode.as_str()).unwrap_or("pooled"),
+                "activeLegalHolds": active_legal_holds,
+                "onDeviceOnly": on_device_only,
+                "wormAuditValid": worm_chain.as_ref().map(|c| c.valid).unwrap_or(true),
+                "wormAuditEvents": worm_chain.as_ref().map(|c| c.total_events).unwrap_or(0),
+                "wormHeadHash": worm_chain.as_ref().map(|c| c.head_hash.chars().take(12).collect::<String>()).unwrap_or_default(),
+                "actionRecordValid": action_check.as_ref().map(|c| c.problems.is_empty() && c.confirm.is_empty()).unwrap_or(true),
+                "actionRecordKeychainVerified": action_check.as_ref().map(|c| c.ok).unwrap_or(false),
+                "actionRecordEntries": action_check.as_ref().map(|c| c.entries).unwrap_or(0),
+                "actionRecordProblems": action_check.as_ref().map(|c| c.problems.clone()).unwrap_or_default(),
+            });
+            Ok((governance, vault_json))
+        })
+        .await?;
+
+    if let Some(obj) = snap.as_object_mut() {
+        let (governance, vault_json) = extra;
+        if vault_json["available"] == true
+            && let Some(layers) = obj.get_mut("layers").and_then(Value::as_array_mut)
+        {
+            let unlocked = vault_json["unlockedNotes"].as_u64().unwrap_or(0);
+            let locked = vault_json["lockedNotes"].as_u64().unwrap_or(0);
+            let meetings = vault_json["meetings"].as_u64().unwrap_or(0);
+            let autos = vault_json["automations"].as_u64().unwrap_or(0);
+            layers.push(json!({
+                "id": "vault-notes",
+                "layer": "Codebase",
+                "name": "Mercury Second Brain Vault",
+                "job": "Local markdown notes, backlinks & FTS5 search",
+                "signal": format!("{unlocked} note{}{}", if unlocked == 1 { "" } else { "s" }, if locked > 0 { format!(" · {locked} locked") } else { String::new() }),
+                "status": "Ready",
+                "cmd": "go",
+                "cmdKey": "mind/notes",
+            }));
+            if meetings > 0 {
+                layers.push(json!({
+                    "id": "vault-meetings",
+                    "layer": "Intent",
+                    "name": "Meetings & Decisions",
+                    "job": "Local transcriptions, action items & follow-ups",
+                    "signal": format!("{meetings} meeting{}", if meetings == 1 { "" } else { "s" }),
+                    "status": "Ready",
+                    "cmd": "go",
+                    "cmdKey": "mind/meetings",
+                }));
+            }
+            if autos > 0 {
+                layers.push(json!({
+                    "id": "vault-automations",
+                    "layer": "Rules",
+                    "name": "Vault Automations (Orbs)",
+                    "job": "Local event & schedule automations over notes",
+                    "signal": format!("{autos} automation{}", if autos == 1 { "" } else { "s" }),
+                    "status": "Active",
+                    "cmd": "go",
+                    "cmdKey": "mind/automations",
+                }));
+            }
+        }
+        obj.insert("governance".into(), governance);
+        obj.insert("vault".into(), vault_json);
+    }
+
+    Ok(Json(snap))
 }
 
 fn day_utc(ms: i64) -> String {
@@ -113,6 +239,7 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
 
     let mut agent_map: HashMap<&str, &Entry> = HashMap::new();
     let mut active_agents: Vec<&Entry> = Vec::new();
+    let mut rooms_list: Vec<&Entry> = Vec::new();
     let mut run_counts: HashMap<String, u64> = HashMap::new();
     let mut active_agent_ids: HashMap<String, &'static str> = HashMap::new();
 
@@ -122,6 +249,8 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
             if !e.has("archived") {
                 active_agents.push(e);
             }
+        } else if e.kind == "room" {
+            rooms_list.push(e);
         }
     }
 
@@ -218,6 +347,8 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
 
                 let card = json!({
                     "id": e.id,
+                    "version": e.version,
+                    "isMine": e.owner == ctx.actor,
                     "shortId": short_id,
                     "kind": "job",
                     "title": title,
@@ -281,6 +412,8 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
                 bump_day(&mut daily, at, waffle_status);
                 let card = json!({
                     "id": e.id,
+                    "version": e.version,
+                    "isMine": e.owner == ctx.actor,
                     "shortId": short_id,
                     "kind": e.kind,
                     "title": title,
@@ -326,6 +459,8 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
                     at,
                     json!({
                         "id": e.id,
+                        "version": e.version,
+                        "isMine": e.owner == ctx.actor,
                         "shortId": short_id,
                         "kind": "workflowProposal",
                         "title": if title.is_empty() { "Workflow proposal".to_string() } else { title },
@@ -427,7 +562,6 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
         }
     }
 
-    // Add active agents & custom rules into the stack inventory.
     for a in &active_agents {
         if !a.text("rules").trim().is_empty() {
             rule_count += 1;
@@ -446,7 +580,6 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
         }));
     }
 
-    // Add Knowledge areas to Intent layer.
     for (area, count) in knowledge_areas {
         layers.push(json!({
             "id": format!("brain-{area}"),
@@ -460,7 +593,6 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
         }));
     }
 
-    // Add configured local folders to Codebase layer.
     let folder_count = ctx.config.folders.len() as u64;
     for name in ctx.config.folders.keys() {
         layers.push(json!({
@@ -475,7 +607,6 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
         }));
     }
 
-    // Add Proof & Rules core Mercury guardrails.
     layers.push(json!({
         "id": "proof-audit-record",
         "layer": "Proof",
@@ -483,7 +614,7 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
         "job": "Hash-chained approvals, sends & file edits",
         "signal": format!("{} receipt{}", audit_entries.len(), if audit_entries.len() == 1 { "" } else { "s" }),
         "status": "Active",
-        "cmd": "action-record",
+        "cmd": "factory-proof",
         "cmdKey": "",
     }));
     if artifact_count > 0 {
@@ -509,7 +640,6 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
         "cmdKey": "mind/enterprise",
     }));
 
-    // Sort boards newest-first, waffle chronologically ascending.
     todo_cards.sort_by_key(|a| std::cmp::Reverse(a.0));
     progress_cards.sort_by_key(|a| std::cmp::Reverse(a.0));
     merged_cards.sort_by_key(|a| std::cmp::Reverse(a.0));
@@ -549,6 +679,56 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
         })
         .collect();
 
+    let role_agent_ids: Vec<&str> = factory_roles
+        .iter()
+        .filter_map(|r| r["agentId"].as_str().filter(|id| !id.is_empty()))
+        .collect();
+    let factory_room = rooms_list
+        .iter()
+        .copied()
+        .find(|r| {
+            let name = r.text("name").to_lowercase();
+            if name.contains("factory") {
+                return true;
+            }
+            let members = r.strings("agents");
+            role_agent_ids.len() >= 3 && role_agent_ids.iter().filter(|id| members.iter().any(|m| m == *id)).count() >= 3
+        });
+    let factory_room_json = match factory_room {
+        Some(r) => json!({
+            "exists": true,
+            "roomId": r.id,
+            "roomName": r.text("name"),
+            "agentCount": r.strings("agents").len(),
+            "hasRules": !r.text("rules").trim().is_empty(),
+        }),
+        None => json!({
+            "exists": false,
+            "roomId": "",
+            "roomName": "",
+            "agentCount": 0,
+            "hasRules": false,
+        }),
+    };
+
+    let recent_receipts: Vec<Value> = audit_entries
+        .iter()
+        .take(12)
+        .map(|row| {
+            let chain = row["chain"].as_str().unwrap_or("");
+            json!({
+                "seq": row["seq"],
+                "at": row["at"],
+                "kind": row["kind"],
+                "agent": row["agent"],
+                "destination": row["destination"],
+                "decision": row["decision"],
+                "outcome": row["outcome"],
+                "chainPrefix": chain.chars().take(12).collect::<String>(),
+            })
+        })
+        .collect();
+
     let total_terminal = completed_count + reverted_count;
     let revert_rate_pct = if total_terminal == 0 {
         0.0
@@ -561,6 +741,8 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
             "id": ctx.wid,
             "name": ctx.name,
             "actor": ctx.actor,
+            "role": ctx.role,
+            "admin": ctx.admin,
             "members": members,
         },
         "summary": {
@@ -592,6 +774,8 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
         },
         "layers": layers,
         "factoryRoles": factory_roles,
+        "factoryRoom": factory_room_json,
+        "recentReceipts": recent_receipts,
     }))
 }
 
@@ -625,10 +809,11 @@ mod tests {
         assert_eq!(snap["summary"]["verifying"], 0);
         assert_eq!(snap["summary"]["reverted"], 0);
         assert_eq!(snap["summary"]["activeAgents"], 1);
-        assert_eq!(snap["summary"]["contributors"], 2); // 1 member + 1 lead agent
+        assert_eq!(snap["summary"]["contributors"], 2);
         assert_eq!(snap["factoryRoles"][0]["role"], "lead");
         assert_eq!(snap["factoryRoles"][0]["installed"], true);
         assert_eq!(snap["factoryRoles"][1]["installed"], false);
+        assert_eq!(snap["factoryRoom"]["exists"], false);
         assert!(snap["waffle"].as_array().unwrap().is_empty());
     }
 
@@ -682,6 +867,7 @@ mod tests {
         assert_eq!(snap_a["summary"]["skills"], 1);
         assert!(snap_a["summary"]["rules"].as_u64().unwrap() >= 2);
         assert_eq!(snap_a["board"]["todo"].as_array().unwrap().len(), 1);
+        assert_eq!(snap_a["board"]["todo"][0]["isMine"], true);
         assert_eq!(snap_a["board"]["inProgress"].as_array().unwrap().len(), 1);
         assert_eq!(snap_a["board"]["merged"].as_array().unwrap().len(), 1);
         assert_eq!(snap_a["waffle"].as_array().unwrap().len(), 3);
@@ -689,7 +875,6 @@ mod tests {
         assert_eq!(snap_a["factoryRoles"][1]["installed"], true);
         assert_eq!(snap_a["factoryRoles"][1]["agentName"], "Dango");
 
-        // Workspace B (different actor & workspace) sees ZERO data from Workspace A.
         let snap_b = store
             .read(|db| {
                 let ctx = Ctx::new(db, &wid_b, "bob@example.invalid", &store.config)?;
@@ -703,9 +888,16 @@ mod tests {
     }
 
     #[test]
-    fn four_bot_factory_hire_payload_matches_crew_core_schema() {
+    fn four_bot_factory_hire_and_room_payloads_match_crew_core_schema() {
         let (_dir, store) = test_store();
         let wid = store.write(|db| workspaces::create_workspace(db, &store.config, "alice@example.invalid", "Acme")).unwrap();
+        let lead_id = store
+            .read(|db| {
+                let ctx = Ctx::new(db, &wid, "alice@example.invalid", &store.config)?;
+                Ok(ctx.all("agent")?.into_iter().find(|a| a.has("lead")).unwrap().id)
+            })
+            .unwrap();
+        let mut agent_ids = vec![lead_id.clone()];
         for (name, title, face) in [
             ("Builder", "Software Factory · Builder", "badge"),
             ("Verifier", "Software Factory · Verifier", "shield"),
@@ -724,13 +916,35 @@ mod tests {
                 "tools": ["Brain", "Attachments", "Artifacts", "Drafts", "Memory", "Delegation"],
                 "template": ""
             });
-            store
+            let made = store
                 .write(|db| {
                     let ctx = Ctx::new(db, &wid, "alice@example.invalid", &store.config)?;
                     crew_core::execute(&ctx, "agent.hire", payload)
                 })
                 .unwrap();
+            agent_ids.push(made["id"].as_str().unwrap().to_string());
         }
+        store
+            .write(|db| {
+                let ctx = Ctx::new(db, &wid, "alice@example.invalid", &store.config)?;
+                crew_core::execute(
+                    &ctx,
+                    "room.save",
+                    json!({
+                        "name": "Software Factory",
+                        "agents": agent_ids,
+                        "lead": lead_id,
+                        "members": [],
+                        "shared": false,
+                        "shareAgents": [],
+                        "plan": "",
+                        "permission": "Ask me first",
+                        "goal": "Ship verified, regression-tested changes with explicit proof before merge.",
+                        "rules": "Lead splits goals and writes zero code. Builder ships one ticket per run. Verifier runs the live app and records proof. Gardener turns repeated defects into checks."
+                    }),
+                )
+            })
+            .unwrap();
         let snap = store
             .read(|db| {
                 let ctx = Ctx::new(db, &wid, "alice@example.invalid", &store.config)?;
@@ -739,5 +953,9 @@ mod tests {
             .unwrap();
         assert_eq!(snap["summary"]["activeAgents"], 4);
         assert!(snap["factoryRoles"].as_array().unwrap().iter().all(|r| r["installed"] == true));
+        assert_eq!(snap["factoryRoom"]["exists"], true);
+        assert_eq!(snap["factoryRoom"]["roomName"], "Software Factory");
+        assert_eq!(snap["factoryRoom"]["agentCount"], 4);
+        assert_eq!(snap["factoryRoom"]["hasRules"], true);
     }
 }

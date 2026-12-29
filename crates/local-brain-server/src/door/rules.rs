@@ -102,6 +102,7 @@ pub const RULES: &[Rule] = &[
     done("/api/w/{wid}/action/brain.retry-file"),
     shown("/api/w/{wid}/item/{key}"),
     shown("/api/w/{wid}/org"),
+    shown("/api/w/{wid}/factory"),
     shown("/api/w/{wid}/storage"),
     done("/api/w/{wid}/outside"),
     done("/api/w/{wid}/outside-look"),

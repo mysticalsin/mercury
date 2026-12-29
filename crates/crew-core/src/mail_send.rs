@@ -571,7 +571,7 @@ impl Letter {
             let found = self.call("GET", "/gmail/v1/users/me/messages", &[("q", &query)], None).await?;
             let user = url::form_urlencoded::byte_serialize(self.account.address.as_bytes()).collect::<String>();
             return Ok(found["messages"][0]["id"].as_str().map(|id| {
-                Some(format!("https://mail.google.com/mail/?authuser={user}#all/{id}")).filter(|_| message_id(id))
+                message_id(id).then(|| format!("https://mail.google.com/mail/?authuser={user}#all/{id}"))
             }));
         }
         let filter = format!("internetMessageId eq '{}'", self.id.replace('\'', "''"));

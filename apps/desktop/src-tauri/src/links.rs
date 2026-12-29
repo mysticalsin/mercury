@@ -16,8 +16,10 @@ static WAITING: Mutex<Option<Signal>> = Mutex::new(None);
 static HEARING: AtomicBool = AtomicBool::new(false);
 
 /// The most characters a link may put into quick capture.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const MOST_WORDS: usize = 4_000;
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn parse(url: &Url) -> Option<Signal> {
     if url.scheme() != "mercury" || url.fragment().is_some() {
         return None;
@@ -48,6 +50,7 @@ fn waiting() -> std::sync::MutexGuard<'static, Option<Signal>> {
 }
 
 /// macOS handed Mercury these addresses. Main thread only.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn opened(app: &AppHandle, urls: &[Url]) {
     let Some(link) = urls.iter().find_map(parse) else { return };
     if HEARING.load(Ordering::Relaxed) {
