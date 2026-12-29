@@ -92,7 +92,12 @@ function chime(kind){
   wave.stop(context.currentTime+.33)
   wave.onended=()=>context.close()
 }
-on('play',()=>chime(s.ws.personal.finishSound))
+on('play',()=>{
+  const kind=s.ws.personal.finishSound
+  if(!kind||kind==='Off')return toast('Finish sound is off.')
+  if(!window.AudioContext)return toast('Sound preview is unavailable in this window.')
+  chime(kind)
+})
 document.addEventListener('sent',()=>{if(s.ws.personal.sentSound && !paused())chime('Soft')})
 export function quietNow(p){
   if(p.quiet==='Off')return false
