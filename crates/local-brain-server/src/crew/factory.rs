@@ -96,8 +96,8 @@ async fn show(State(state): State<CrewState>, Path(wid): Path<String>) -> Reply 
                     "automations": automations,
                 });
 
-                // Hindsight Context Engine telemetry: NEVER include locked-note counts.
-                let metrics = vault.recall_metrics();
+                // Hindsight Context Engine telemetry: NEVER include locked or agent-closed note counts.
+                let metrics = vault.for_assistants().recall_metrics();
                 let total_recalls = metrics.recent_ms.len() as u64;
                 let mut ce = json!(metrics);
                 if let Some(m) = ce.as_object_mut() {

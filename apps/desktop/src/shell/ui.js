@@ -62,7 +62,7 @@ export function on(name,fn) {
 }
 export function lazyOn(names,loader) {
   let pending=null
-  const ensure=()=>pending || (pending=Promise.resolve().then(()=>loader()))
+  const ensure=()=>pending || (pending=Promise.resolve().then(()=>loader()).catch(err=>{pending=null;throw err}))
   for (const name of names) {
     if (commands.has(name)) continue
     lazyLoaders.set(name,ensure)

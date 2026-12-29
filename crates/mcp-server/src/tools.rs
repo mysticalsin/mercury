@@ -320,8 +320,8 @@ fn run(vault: &WorkspaceVault, client: &Client, name: &str, args: &Value, known:
         }
         "recall_context" => {
             let query = need("query");
-            let token_budget = args["tokenBudget"].as_u64().unwrap_or(4000).clamp(256, 16_000) as usize;
-            let max_items = args["maxItems"].as_u64().unwrap_or(12).clamp(1, 40) as usize;
+            let token_budget = args["tokenBudget"].as_i64().map(|v| v.max(0) as usize).unwrap_or(4000).clamp(256, 16_000);
+            let max_items = args["maxItems"].as_i64().map(|v| v.max(0) as usize).unwrap_or(12).clamp(1, 40);
             let domain = text("domain").filter(|d| !d.trim().is_empty());
             let format = normalize_format(text("format").as_deref());
             let include_graph = args["includeGraph"].as_bool().unwrap_or(true);
@@ -330,7 +330,7 @@ fn run(vault: &WorkspaceVault, client: &Client, name: &str, args: &Value, known:
         }
         "reflect_context" => {
             let topic = need("topic");
-            let token_budget = args["tokenBudget"].as_u64().unwrap_or(4000).clamp(256, 16_000) as usize;
+            let token_budget = args["tokenBudget"].as_i64().map(|v| v.max(0) as usize).unwrap_or(4000).clamp(256, 16_000);
             let domain = text("domain").filter(|d| !d.trim().is_empty());
             let format = normalize_format(text("format").as_deref());
             let brief = reflect_brief(vault, &topic, token_budget, domain, format, known);
@@ -531,6 +531,10 @@ fn company_evidence(query: &str, max_items: usize, (known, weights): (Vec<Source
     if known.is_empty() || query.trim().is_empty() {
         return Vec::new();
     }
+    let full_texts: std::collections::HashMap<(&str, &str), &str> = known
+        .iter()
+        .map(|s| ((s.store.as_str(), s.id.as_str()), s.text.as_str()))
+        .collect();
     let model = workspace_core::embed::installed();
     let hits = retrieval::rank(&known, model.as_deref(), query, weights, false, max_items.min(12));
     hits.into_iter()
@@ -538,14 +542,30 @@ fn company_evidence(query: &str, max_items: usize, (known, weights): (Vec<Source
         .map(|(idx, hit)| {
             let scrubbed_title = scrub_secrets(&hit.title);
             let scrubbed_excerpt = scrub_secrets(&hit.passage);
-            let combined = format!("{}\n{}", scrubbed_title.redacted_text, scrubbed_excerpt.redacted_text);
-            let threats = scan_prompt_threats(&combined);
-            let quarantined = !threats.is_empty();
-            let safe_title = escape_context_boundary(&scrubbed_title.redacted_text);
+            let full_body = full_texts
+                .get(&(hit.store.as_str(), hit.id.as_str()))
+                .copied()
+                .unwrap_or("");
+            let title_threats = scan_prompt_threats(&scrubbed_title.redacted_text);
+            let excerpt_threats = scan_prompt_threats(&scrubbed_excerpt.redacted_text);
+            let body_threats = if full_body.is_empty() { Vec::new() } else { scan_prompt_threats(full_body) };
+            let quarantined = !title_threats.is_empty() || !excerpt_threats.is_empty() || !body_threats.is_empty();
+            let safe_title = if !title_threats.is_empty() {
+                "[QUARANTINED: untrusted title withheld]".into()
+            } else {
+                escape_context_boundary(&scrubbed_title.redacted_text)
+            };
             let safe_excerpt = if quarantined {
                 "[Quarantined: prompt-injection pattern detected in Brain source]".into()
             } else {
                 escape_context_boundary(&scrubbed_excerpt.redacted_text)
+            };
+            let safe_path = if quarantined {
+                "brain/quarantined".into()
+            } else if hit.path.is_empty() {
+                "brain/company".into()
+            } else {
+                escape_context_boundary(&scrub_secrets(&hit.path).redacted_text)
             };
             let date = chrono::DateTime::from_timestamp_millis(hit.stated_on)
                 .map(|d| d.format("%Y-%m-%d").to_string())
@@ -557,7 +577,7 @@ fn company_evidence(query: &str, max_items: usize, (known, weights): (Vec<Source
                 kind: if hit.store.is_empty() { "knowledge".into() } else { hit.store },
                 fact_type: "world".into(),
                 title: safe_title,
-                path: if hit.path.is_empty() { "brain/company".into() } else { hit.path },
+                path: safe_path,
                 excerpt: safe_excerpt,
                 occurred_at: date.clone(),
                 updated_at: date,
@@ -581,47 +601,79 @@ fn xml_escape_text(raw: &str) -> String {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
             _ => out.push(ch),
         }
     }
     out
 }
 
-fn append_company_to_prompt(prompt: &str, format: &str, items: &[PackedEvidence], budget: usize) -> String {
-    if items.is_empty() {
-        return prompt.to_string();
-    }
+fn render_company_section(format: &str, items: &[PackedEvidence], xml_tag: &str) -> String {
     let mut section = String::new();
     if format == "xml" {
         for ev in items {
-            // Undo any prior boundary entity before clean single-pass XML escaping.
             let raw_title = ev.title.replace("&lt;", "<");
             let raw_excerpt = ev.excerpt.replace("&lt;", "<");
+            let raw_path = ev.path.replace("&lt;", "<");
             section.push_str(&format!(
-                "  <item citation=\"{}\" kind=\"knowledge\" path=\"brain/company\" quarantined=\"{}\"><title>{}</title><excerpt>{}</excerpt></item>\n",
+                "  <item citation=\"{}\" kind=\"{}\" path=\"{}\" quarantined=\"{}\"><title>{}</title><excerpt>{}</excerpt></item>\n",
                 ev.citation,
+                xml_escape_text(&ev.kind),
+                xml_escape_text(&raw_path),
                 ev.quarantined,
                 xml_escape_text(&raw_title),
                 xml_escape_text(&raw_excerpt)
             ));
         }
+        let _ = xml_tag;
     } else {
         section.push_str("\n## Company Brain Evidence\n");
         for ev in items {
             section.push_str(&format!("- [{}] {}: {}\n", ev.citation, ev.title, ev.excerpt));
         }
     }
-    let max_chars = budget.saturating_mul(4);
-    let combined = if let Some(idx) = prompt.rfind("</mercury_context>") {
-        format!("{}{}\n</mercury_context>", &prompt[..idx], section.trim_end())
-    } else {
-        format!("{prompt}\n{section}")
-    };
-    if combined.len() <= max_chars {
-        combined
-    } else {
-        prompt.to_string()
+    section
+}
+
+/// Inserts as many company items as fit within `budget` tokens (`budget * 4` chars), returning
+/// `(updated_prompt, accepted_count)` so structured evidence/citations NEVER drift from `formatted_prompt`.
+fn append_company_to_prompt(
+    prompt: &str,
+    format: &str,
+    items: &[PackedEvidence],
+    budget: usize,
+    xml_container: &str,
+) -> (String, usize) {
+    if items.is_empty() {
+        return (prompt.to_string(), 0);
     }
+    let max_chars = budget.saturating_mul(4);
+    let close_tag = format!("</{xml_container}>");
+    for count in (1..=items.len()).rev() {
+        let slice = &items[..count];
+        let section = render_company_section(format, slice, xml_container);
+        let combined = if format == "xml" {
+            if let Some(idx) = prompt.rfind(&close_tag) {
+                format!("{}{}\n{close_tag}{}", &prompt[..idx], section.trim_end(), &prompt[idx + close_tag.len()..])
+            } else if let Some(idx) = prompt.rfind("</mercury_context>") {
+                format!(
+                    "{}<{xml_container}>\n{}\n{close_tag}\n</mercury_context>",
+                    &prompt[..idx],
+                    section.trim_end()
+                )
+            } else {
+                format!("{prompt}\n<{xml_container}>\n{}\n{close_tag}", section.trim_end())
+            }
+        } else if let Some(idx) = prompt.rfind("</mercury_context>") {
+            format!("{}{}\n</mercury_context>", &prompt[..idx], section.trim_end())
+        } else {
+            format!("{prompt}\n{section}")
+        };
+        if combined.len() <= max_chars {
+            return (combined, count);
+        }
+    }
+    (prompt.to_string(), 0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -645,27 +697,35 @@ fn recall_pack(
     });
     let extra = company_evidence(query, max_items, known);
     if !extra.is_empty() {
-        let mut added = Vec::new();
+        let mut candidates = Vec::new();
+        let mut next_cite = pack.evidence.len() + 1;
         for mut ev in extra {
-            if pack.evidence.len() >= max_items {
+            if pack.evidence.len() + candidates.len() >= max_items {
                 break;
             }
-            if pack.evidence.iter().any(|e| e.kind == ev.kind && e.id == ev.id) {
+            if pack.evidence.iter().any(|e| e.kind == ev.kind && e.id == ev.id)
+                || candidates.iter().any(|e: &PackedEvidence| e.kind == ev.kind && e.id == ev.id)
+            {
                 continue;
             }
-            ev.citation = pack.evidence.len() + 1;
-            if ev.quarantined {
-                pack.quarantined_count += 1;
-            }
-            pack.secrets_redacted += ev.secrets_redacted;
-            added.push(ev.clone());
-            pack.evidence.push(ev);
+            ev.citation = next_cite;
+            next_cite += 1;
+            candidates.push(ev);
         }
-        if !added.is_empty() {
+        let (updated_prompt, kept) =
+            append_company_to_prompt(&pack.formatted_prompt, format, &candidates, token_budget, "evidence");
+        if kept > 0 {
+            for ev in candidates.into_iter().take(kept) {
+                if ev.quarantined {
+                    pack.quarantined_count += 1;
+                }
+                pack.secrets_redacted += ev.secrets_redacted;
+                pack.evidence.push(ev);
+            }
             if !pack.engine.contains("+brain") {
                 pack.engine = format!("{}+brain", pack.engine);
             }
-            pack.formatted_prompt = append_company_to_prompt(&pack.formatted_prompt, format, &added, token_budget);
+            pack.formatted_prompt = updated_prompt;
             pack.estimated_tokens = (pack.formatted_prompt.len() / 4).max(1);
         }
     }
@@ -691,26 +751,34 @@ fn reflect_brief(
     );
     let extra = company_evidence(topic, 8, known);
     if !extra.is_empty() {
-        let mut added = Vec::new();
+        let mut candidates = Vec::new();
+        let mut next_cite = brief.citations.len() + 1;
         for mut ev in extra {
-            if brief.citations.len() >= 12 {
+            if brief.citations.len() + candidates.len() >= 12 {
                 break;
             }
-            if brief.citations.iter().any(|e| e.kind == ev.kind && e.id == ev.id) {
+            if brief.citations.iter().any(|e| e.kind == ev.kind && e.id == ev.id)
+                || candidates.iter().any(|e: &PackedEvidence| e.kind == ev.kind && e.id == ev.id)
+            {
                 continue;
             }
-            ev.citation = brief.citations.len() + 1;
-            if !ev.quarantined {
-                brief.world_facts.push(format!("[{}] {}: {}", ev.citation, ev.title, ev.excerpt));
-            }
-            added.push(ev.clone());
-            brief.citations.push(ev);
+            ev.citation = next_cite;
+            next_cite += 1;
+            candidates.push(ev);
         }
-        if !added.is_empty() {
+        let (updated_prompt, kept) =
+            append_company_to_prompt(&brief.formatted_prompt, format, &candidates, token_budget, "citations");
+        if kept > 0 {
+            for ev in candidates.into_iter().take(kept) {
+                if !ev.quarantined {
+                    brief.world_facts.push(format!("[{}] {}: {}", ev.citation, ev.title, ev.excerpt));
+                }
+                brief.citations.push(ev);
+            }
             if !brief.engine.contains("+brain") {
                 brief.engine = format!("{}+brain", brief.engine);
             }
-            brief.formatted_prompt = append_company_to_prompt(&brief.formatted_prompt, format, &added, token_budget);
+            brief.formatted_prompt = updated_prompt;
         }
     }
     brief
@@ -786,16 +854,33 @@ fn recent_vault_context(vault: &WorkspaceVault, slug: &str, note_ids: &mut BTree
     } else {
         for (idx, n) in notes.iter().enumerate() {
             note_ids.insert(n.id.clone());
-            let title = escape_context_boundary(&scrub_secrets(&n.title).redacted_text);
+            let title_scrubbed = scrub_secrets(&n.title).redacted_text;
             let body_scrubbed = scrub_secrets(&n.body).redacted_text;
-            let threats = scan_prompt_threats(&format!("{title}\n{body_scrubbed}"));
-            let excerpt = if !threats.is_empty() || !n.findings.threats.is_empty() {
+            let path_scrubbed = scrub_secrets(&n.path).redacted_text;
+            let title_threats = scan_prompt_threats(&title_scrubbed);
+            let path_threats = scan_prompt_threats(&path_scrubbed);
+            let body_threats = scan_prompt_threats(&body_scrubbed);
+            let quarantined = !title_threats.is_empty()
+                || !path_threats.is_empty()
+                || !body_threats.is_empty()
+                || !n.findings.threats.is_empty();
+            let title = if !title_threats.is_empty() {
+                "[QUARANTINED: untrusted title withheld]".to_string()
+            } else {
+                escape_context_boundary(&title_scrubbed)
+            };
+            let safe_path = if quarantined {
+                "[quarantined]".to_string()
+            } else {
+                escape_context_boundary(&path_scrubbed)
+            };
+            let excerpt = if quarantined {
                 "[Quarantined: prompt-injection pattern detected]".to_string()
             } else {
                 let compact: String = body_scrubbed.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect();
                 escape_context_boundary(&compact)
             };
-            out.push_str(&format!("- [{}] {} ({}): {}\n", idx + 1, title, n.path, excerpt));
+            out.push_str(&format!("- [{}] {} ({}): {}\n", idx + 1, title, safe_path, excerpt));
         }
     }
     out.push_str("</mercury_context>");

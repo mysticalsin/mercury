@@ -83,7 +83,7 @@
 .code-cli-chip {display:inline-flex;align-items:center;gap:5px;min-height:24px;padding:2px 8px;border-radius:6px;font-size:.74rem;background:var(--raised);border:1px solid var(--line);color:var(--soft)}
 .code-cli-chip.ready {color:var(--text);border-color:color-mix(in srgb,var(--good) 45%,var(--line))}
 .code-cli-chip.ready small {color:var(--good);font-weight:600}
-.code-cli-chip.missing {color:var(--muted);opacity:.78}
+.code-cli-chip.missing {color:var(--muted)}
 
 .code-term-status {display:flex;align-items:center;gap:8px;font-size:.79rem;color:var(--soft)}
 .code-term-dot {width:8px;height:8px;border-radius:50%;flex-shrink:0}
@@ -94,7 +94,7 @@
 :root[data-look="Light"] .code-term-log {background:#111318;color:#f3f4f6}
 .code-term-line {display:flex;gap:10px;white-space:pre-wrap;word-break:break-word}
 .code-term-line.stderr {color:#fca5a5}
-.code-term-seq {color:#6b7280;min-width:26px;text-align:right;user-select:none;font-variant-numeric:tabular-nums}
+.code-term-seq {color:#94a3b8;min-width:26px;text-align:right;user-select:none;font-variant-numeric:tabular-nums}
 .code-term-empty {color:#9ca3af;font-family:inherit;padding:8px 0}
 
 .code-term-input-bar {display:flex;align-items:center;gap:8px}

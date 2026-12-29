@@ -59,12 +59,22 @@ describe("morphChildren", () => {
     expect(items[1]).toBe(itemABefore);
     expect(items[2].getAttribute("data-key")).toBe("c");
 
+    // <select> syncs its value AFTER morphing newly added <option> children.
+    const selHost = document.createElement("div");
+    selHost.innerHTML = `<select id="s"><option value="a" selected>A</option></select>`;
+    document.body.appendChild(selHost);
+    const selNext = document.createElement("div");
+    selNext.innerHTML = `<select id="s"><option value="a">A</option><option value="b" selected>B</option></select>`;
+    morphChildren(selHost, selNext);
+    expect((selHost.querySelector("#s") as HTMLSelectElement).value).toBe("b");
+    selHost.remove();
+
     host.remove();
   });
 });
 
 describe("lazyOn", () => {
-  it("loads deferred command modules once on first fire() without duplicate command errors", async () => {
+  it("loads deferred command modules once on first fire() without duplicate command errors and recovers after transient failure", async () => {
     const called: string[] = [];
     const loader = vi.fn(async () => {
       on("lazy-demo-a", (key: string) => {
@@ -85,6 +95,15 @@ describe("lazyOn", () => {
     expect(r1).toBe("ok-a");
     expect(r2).toBe("ok-b");
     expect(called).toEqual(["a:1", "b:2"]);
+
+    let attempts = 0;
+    lazyOn(["lazy-retry-cmd"], async () => {
+      attempts++;
+      if (attempts === 1) throw new Error("transient offline");
+      on("lazy-retry-cmd", () => "recovered");
+    });
+    await expect(fire("lazy-retry-cmd", "")).rejects.toThrow("transient offline");
+    expect(await fire("lazy-retry-cmd", "")).toBe("recovered");
   });
 });
 

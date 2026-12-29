@@ -246,9 +246,10 @@ it("lists repos and parallel worktrees, creates a worktree with Hindsight contex
   await waitFor(() => expect(qa(".code-split-row").length).toBeGreaterThan(0));
   fireEvent.click(q('[data-cmd="code-diff-mode"][data-key="unified"]'));
 
-  // Revert second file after confirmation
+  // Revert second file after confirmation (and verify Cancel button says "Cancel", not "danger")
   fireEvent.click(q('[data-cmd="code-revert"][data-key="src/notes.rs"]'));
   await waitFor(() => expect(q("dialog").textContent).toContain("src/notes.rs"));
+  expect(q('dialog footer [data-cmd="dismiss"]').textContent).toBe("Cancel");
   fireEvent.submit(q("dialog form"));
   await waitFor(() => expect(requests.some(([m, p, b]) => m === "POST" && p === "w/studio/worktrees/wt-auth/revert" && b.path === "src/notes.rs")).toBe(true));
 
@@ -264,7 +265,14 @@ it("lists repos and parallel worktrees, creates a worktree with Hindsight contex
   await waitFor(() => expect(requests.some(([m, p, b]) => m === "POST" && p === "w/studio/worktrees/wt-auth/run" && b.program === "git" && b.args?.[0] === "diff")).toBe(true));
   await waitFor(() => expect(q(".code-term-log").textContent).toContain("ran git diff --stat"));
 
-  // Review & Commit reviewed changes
+  // Review & Commit: verify XSS filename is escaped, unchecking all files is refused, then commit cleanly
+  diffState = {
+    ...diffState,
+    files: [
+      ...diffState.files,
+      { path: 'evil/<img src=x onerror=alert(1)>.rs', status: "added", additions: 1, deletions: 0, binary: false, hunks: [] },
+    ],
+  };
   fireEvent.click(q('[data-cmd="code-tab"][data-key="diff"]'));
   const commitBtn = await waitFor(() => {
     const el = document.querySelector<HTMLElement>('[data-cmd="code-commit"]');
@@ -277,6 +285,18 @@ it("lists repos and parallel worktrees, creates a worktree with Hindsight contex
     expect(el).not.toBeNull();
     return el!;
   });
+  expect(q("dialog").querySelector("img")).toBeNull();
+  // Unchecking all checkboxes MUST refuse committing (never silently git add -A)
+  for (const cb of qa('dialog input[type="checkbox"]') as HTMLInputElement[]) {
+    if (cb.checked) fireEvent.click(cb);
+  }
+  const commitsBefore = requests.filter(([m, p]) => m === "POST" && p.endsWith("/commit")).length;
+  fireEvent.input(msgInput, { target: { value: "should not commit empty selection" } });
+  fireEvent.submit(q("dialog form"));
+  expect(requests.filter(([m, p]) => m === "POST" && p.endsWith("/commit")).length).toBe(commitsBefore);
+
+  // Re-check first file and commit cleanly
+  fireEvent.click(qa('dialog input[type="checkbox"]')[0]);
   fireEvent.input(msgInput, { target: { value: "feat(auth): replace legacy cookie with scoped session" } });
   fireEvent.submit(q("dialog form"));
   await waitFor(() => expect(requests.some(([m, p, b]) => m === "POST" && p === "w/studio/worktrees/wt-auth/commit" && b.message.includes("scoped session"))).toBe(true));

@@ -468,19 +468,6 @@ async fn delta(
         .filter_map(|item| item["id"].as_str().map(String::from))
         .collect();
 
-    if query.since == current_rev && prior.as_ref().is_none_or(|b| b.meta_hash == built.baseline.meta_hash) {
-        return Ok(Json(json!({
-            "full": false,
-            "revision": current_rev,
-            "userRevision": built.user_revision,
-            "upserted": [],
-            "ids": ids,
-            "inbox": built.inbox,
-            "notch": built.notch,
-            "resting": built.resting,
-        })));
-    }
-
     let Some(base) = prior else {
         return Ok(Json(json!({ "full": true, "workspace": built.workspace })));
     };

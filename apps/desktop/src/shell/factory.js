@@ -586,7 +586,7 @@ function intelStrip(ce,ki,repos){
       <header class="fac-panel-head">
         <div class="flex">${icon('Brain',14)}<span class="fac-label">Knowledge Impact &amp; Repos</span></div>
         <div class="fac-impact-pills">
-          ${button(`${reviewCount} in review`,'go','brain','fac-mini-btn'+(reviewCount?' warn':''))}
+          ${button(`${reviewCount} in review`,'go','brain/review','fac-mini-btn'+(reviewCount?' warn':''))}
           ${staleCount?`<span class="fac-stale-tag">${staleCount} stale</span>`:''}
         </div>
       </header>

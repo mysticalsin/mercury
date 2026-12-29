@@ -249,18 +249,27 @@ pub fn contained_worktree_path(repo_root: &Path, worktree_path: &Path) -> Result
     Ok(canon_wt)
 }
 
-/// Validates a relative file path inside a worktree against flag injection, traversal, and symlink escapes.
+/// Validates a relative file path inside a worktree against flag injection, pathspec magic,
+/// `.git`/worktree metadata tampering, traversal, and symlink escapes.
 pub fn contained_rel_path(worktree_path: &Path, rel_path: &str) -> Result<PathBuf> {
     let trimmed = rel_path.trim();
     valid(!trimmed.is_empty(), "File path is required.")?;
     valid(!trimmed.starts_with('-'), "File path cannot start with '-'.")?;
+    valid(!trimmed.starts_with(':'), "File path cannot start with ':' (git pathspec magic is not allowed).")?;
     valid(!trimmed.contains('\0') && !trimmed.chars().any(|c| c.is_control()), "File path contains invalid characters.")?;
     let rel = Path::new(trimmed);
     valid(!rel.is_absolute(), "File path must be relative to the worktree.")?;
     let mut parts = 0usize;
     for comp in rel.components() {
         match comp {
-            Component::Normal(_) => parts += 1,
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                valid(
+                    !s.eq_ignore_ascii_case(".git") && s != WORKTREE_CONTAINER && s != CONTEXT_FILE,
+                    "Git metadata and Mercury worktree internal files cannot be targeted directly.",
+                )?;
+                parts += 1;
+            }
             _ => return Err(Error::new(400, "File path cannot traverse parent or root directories.")),
         }
     }
@@ -296,9 +305,13 @@ pub fn contained_rel_path(worktree_path: &Path, rel_path: &str) -> Result<PathBu
     Ok(joined)
 }
 
-fn run_git(dir: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git")
-        .arg("--no-optional-locks")
+fn run_git_inner(dir: &Path, literal_pathspecs: bool, args: &[&str]) -> Result<String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("--no-optional-locks");
+    if literal_pathspecs {
+        cmd.arg("--literal-pathspecs");
+    }
+    let out = cmd
         .args(args)
         .current_dir(dir)
         .stdin(Stdio::null())
@@ -311,6 +324,14 @@ fn run_git(dir: &Path, args: &[&str]) -> Result<String> {
         return Err(Error::new(400, format!("git {} failed: {msg}", args.first().copied().unwrap_or_default())));
     }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn run_git(dir: &Path, args: &[&str]) -> Result<String> {
+    run_git_inner(dir, false, args)
+}
+
+fn run_git_literal(dir: &Path, args: &[&str]) -> Result<String> {
+    run_git_inner(dir, true, args)
 }
 
 fn ensure_git_exclude(repo_root: &Path) -> Result<()> {
@@ -500,15 +521,44 @@ fn parse_unified_diff(raw: &str) -> Vec<DiffFile> {
             continue;
         }
         let Some(file) = cur_file.as_mut() else { continue };
-        if line.starts_with("new file mode ") {
-            file.status = "added".into();
-        } else if line.starts_with("deleted file mode ") {
-            file.status = "deleted".into();
-        } else if line.starts_with("rename from ") {
-            file.status = "renamed".into();
-        } else if line.starts_with("Binary files ") || line == "GIT binary patch" {
-            file.binary = true;
-        } else if line.starts_with("@@ ") {
+        if cur_hunk.is_none() {
+            if let Some(new_path) = line.strip_prefix("+++ b/") {
+                if !new_path.is_empty() {
+                    file.path = new_path.to_string();
+                }
+                continue;
+            }
+            if let Some(old_path) = line.strip_prefix("--- a/") {
+                if file.status == "deleted" && !old_path.is_empty() {
+                    file.path = old_path.to_string();
+                }
+                continue;
+            }
+            if line.starts_with("new file mode ") {
+                file.status = "added".into();
+                continue;
+            }
+            if line.starts_with("deleted file mode ") {
+                file.status = "deleted".into();
+                continue;
+            }
+            if line.starts_with("rename from ") {
+                file.status = "renamed".into();
+                continue;
+            }
+            if let Some(rename_to) = line.strip_prefix("rename to ") {
+                file.status = "renamed".into();
+                if !rename_to.is_empty() {
+                    file.path = rename_to.to_string();
+                }
+                continue;
+            }
+            if line.starts_with("Binary files ") || line == "GIT binary patch" {
+                file.binary = true;
+                continue;
+            }
+        }
+        if line.starts_with("@@ ") {
             flush_hunk(&mut cur_file, &mut cur_hunk);
             if let Some((os, oc, ns, nc)) = parse_hunk_header(line) {
                 old_ln = os;
@@ -524,27 +574,23 @@ fn parse_unified_diff(raw: &str) -> Vec<DiffFile> {
             }
         } else if let Some(hunk) = cur_hunk.as_mut() {
             if let Some(added) = line.strip_prefix('+') {
-                if !line.starts_with("+++ ") {
-                    hunk.lines.push(DiffLine {
-                        kind: "add".into(),
-                        old_line: None,
-                        new_line: Some(new_ln),
-                        text: added.to_string(),
-                    });
-                    new_ln += 1;
-                    file.additions += 1;
-                }
+                hunk.lines.push(DiffLine {
+                    kind: "add".into(),
+                    old_line: None,
+                    new_line: Some(new_ln),
+                    text: added.to_string(),
+                });
+                new_ln += 1;
+                file.additions += 1;
             } else if let Some(deleted) = line.strip_prefix('-') {
-                if !line.starts_with("--- ") {
-                    hunk.lines.push(DiffLine {
-                        kind: "del".into(),
-                        old_line: Some(old_ln),
-                        new_line: None,
-                        text: deleted.to_string(),
-                    });
-                    old_ln += 1;
-                    file.deletions += 1;
-                }
+                hunk.lines.push(DiffLine {
+                    kind: "del".into(),
+                    old_line: Some(old_ln),
+                    new_line: None,
+                    text: deleted.to_string(),
+                });
+                old_ln += 1;
+                file.deletions += 1;
             } else if let Some(ctx) = line.strip_prefix(' ') {
                 hunk.lines.push(DiffLine {
                     kind: "context".into(),
@@ -568,13 +614,13 @@ pub fn diff_worktree(worktree_path: &Path) -> Result<WorktreeDiff> {
     let branch = run_git(&canon, &["rev-parse", "--abbrev-ref", "HEAD"])
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "detached".into());
-    let raw_diff = run_git(&canon, &["diff", "HEAD", "--unified=3", "--no-color"])
-        .or_else(|_| run_git(&canon, &["diff", "--unified=3", "--no-color"]))
+    let raw_diff = run_git(&canon, &["-c", "core.quotePath=false", "diff", "HEAD", "--unified=3", "--no-color"])
+        .or_else(|_| run_git(&canon, &["-c", "core.quotePath=false", "diff", "--unified=3", "--no-color"]))
         .unwrap_or_default();
     let mut files = parse_unified_diff(&raw_diff);
 
     // Include untracked non-ignored files cleanly as previewable synthetic hunks.
-    if let Ok(untracked) = run_git(&canon, &["ls-files", "--others", "--exclude-standard"]) {
+    if let Ok(untracked) = run_git(&canon, &["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard"]) {
         for rel in untracked.lines().map(str::trim).filter(|s| !s.is_empty()) {
             if rel == CONTEXT_FILE || files.len() >= MAX_DIFF_FILES {
                 continue;
@@ -645,16 +691,26 @@ pub fn diff_worktree(worktree_path: &Path) -> Result<WorktreeDiff> {
     })
 }
 
-/// Reverts a single file inside a worktree (tracked -> `git checkout HEAD -- <path>`, untracked -> remove).
+/// Reverts a single file inside a worktree:
+/// - In `HEAD`: unstage and `git checkout HEAD -- <path>`
+/// - Newly staged (not in `HEAD`): unstage and remove from disk
+/// - Untracked: remove from disk
 pub fn revert_file(worktree_path: &Path, rel_path: &str) -> Result<()> {
     let canon = fs::canonicalize(worktree_path)
         .map_err(|e| Error::new(404, format!("Worktree path not found: {e}")))?;
     let abs = contained_rel_path(&canon, rel_path)?;
     let rel = rel_path.trim();
-    let tracked = run_git(&canon, &["ls-files", "--error-unmatch", "--", rel]).is_ok();
+    let tracked = run_git_literal(&canon, &["ls-files", "--error-unmatch", "--", rel]).is_ok();
+    let in_head = run_git_literal(&canon, &["ls-tree", "--name-only", "HEAD", "--", rel])
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
     if tracked {
-        let _ = run_git(&canon, &["reset", "HEAD", "--", rel]);
-        run_git(&canon, &["checkout", "HEAD", "--", rel])?;
+        let _ = run_git_literal(&canon, &["reset", "HEAD", "--", rel]);
+        if in_head {
+            run_git_literal(&canon, &["checkout", "HEAD", "--", rel])?;
+        } else if abs.exists() {
+            fs::remove_file(&abs).map_err(|e| Error::new(500, format!("Could not remove newly staged file: {e}")))?;
+        }
     } else if abs.exists() {
         fs::remove_file(&abs).map_err(|e| Error::new(500, format!("Could not remove untracked file: {e}")))?;
     }
@@ -684,7 +740,7 @@ pub fn commit_worktree(worktree_path: &Path, message: &str, files: &[String]) ->
     } else {
         let mut add_args: Vec<&str> = vec!["add", "--"];
         add_args.extend(clean_files.iter().map(String::as_str));
-        run_git(&canon, &add_args)?;
+        run_git_literal(&canon, &add_args)?;
     }
 
     let staged = run_git(&canon, &["diff", "--cached", "--name-only"])?;
@@ -739,7 +795,13 @@ pub fn detected_clis() -> Vec<DetectedCli> {
         .collect()
 }
 
-fn resolve_allowed_program(program: &str) -> Result<PathBuf> {
+/// Returns true when `program` is an external cloud BYOS coding CLI (`claude`, `codex`, `gemini`, `opencode`).
+pub fn is_cloud_cli_program(program: &str) -> bool {
+    let prog = program.trim();
+    CliProgram::ALL.into_iter().any(|cli| cli.command() == prog)
+}
+
+fn resolve_allowed_program(program: &str, allow_cloud_cli: bool) -> Result<PathBuf> {
     let prog = program.trim();
     valid(!prog.is_empty(), "Program name is required.")?;
     valid(
@@ -747,10 +809,16 @@ fn resolve_allowed_program(program: &str) -> Result<PathBuf> {
         "Program must be a plain command name without paths or whitespace.",
     )?;
 
-    // Check installed BYOS coding CLIs first.
+    // Check installed BYOS coding CLIs first (enforcing Security Invariant #7: on_device_only).
     let places = cli_search_path();
     for cli in CliProgram::ALL {
         if cli.command() == prog {
+            if !allow_cloud_cli {
+                return Err(Error::new(
+                    403,
+                    "On-device-only privacy mode blocks launching cloud coding CLIs.",
+                ));
+            }
             return find_cli(cli, &places)
                 .ok_or_else(|| Error::new(400, format!("{prog} is not installed on this computer.")));
         }
@@ -840,6 +908,15 @@ impl WorktreeTerminalManager {
         }
     }
 
+    /// Stops any active process and evicts the session state for a removed worktree.
+    pub fn remove(&self, worktree_id: &str) {
+        let _ = self.stop(worktree_id);
+        if let Ok(mut map) = self.sessions.lock() {
+            map.remove(worktree_id);
+        }
+    }
+
+    /// Fail-closed default: allows only local allowlisted dev tools (blocks cloud CLIs).
     pub async fn start(
         &self,
         worktree_id: &str,
@@ -847,7 +924,18 @@ impl WorktreeTerminalManager {
         program: &str,
         args: &[String],
     ) -> Result<TerminalSnapshot> {
-        let bin = resolve_allowed_program(program)?;
+        self.start_with_policy(worktree_id, worktree_path, program, args, false).await
+    }
+
+    pub async fn start_with_policy(
+        &self,
+        worktree_id: &str,
+        worktree_path: &Path,
+        program: &str,
+        args: &[String],
+        allow_cloud_cli: bool,
+    ) -> Result<TerminalSnapshot> {
+        let bin = resolve_allowed_program(program, allow_cloud_cli)?;
         valid(args.len() <= 64, "Too many command arguments.")?;
         for arg in args {
             valid(arg.len() <= 8_000 && !arg.contains('\0'), "Invalid command argument.")?;
@@ -916,7 +1004,7 @@ impl WorktreeTerminalManager {
         tokio::spawn(async move {
             let s_out = sessions.clone();
             let id_out = wt_id.clone();
-            let out_task = tokio::spawn(async move {
+            let mut out_task = tokio::spawn(async move {
                 if let Some(out) = stdout {
                     let mut lines = BufReader::new(out).lines();
                     while let Ok(Some(line)) = lines.next_line().await {
@@ -931,7 +1019,7 @@ impl WorktreeTerminalManager {
 
             let s_err = sessions.clone();
             let id_err = wt_id.clone();
-            let err_task = tokio::spawn(async move {
+            let mut err_task = tokio::spawn(async move {
                 if let Some(err) = stderr {
                     let mut lines = BufReader::new(err).lines();
                     while let Ok(Some(line)) = lines.next_line().await {
@@ -963,8 +1051,13 @@ impl WorktreeTerminalManager {
                 }
             };
 
-            let _ = out_task.await;
-            let _ = err_task.await;
+            // Bound pipe drain so orphaned grandchild processes cannot deadlock the worktree slot.
+            if tokio::time::timeout(Duration::from_secs(2), &mut out_task).await.is_err() {
+                out_task.abort();
+            }
+            if tokio::time::timeout(Duration::from_secs(2), &mut err_task).await.is_err() {
+                err_task.abort();
+            }
 
             if let Ok(mut map) = sessions.lock()
                 && let Some(st) = map.get_mut(&wt_id)

@@ -1320,12 +1320,9 @@ impl WorkspaceVault {
     /// Returns Hindsight recall latency percentiles, cache hit/miss counts, and visible graph stats.
     /// Never discloses locked or agent-closed note counts.
     pub fn recall_metrics(&self) -> crate::RecallMetricsSnapshot {
-        let (graph, _) = self.retrieval_graph_arc();
-        let indexed_docs = if self.for_assistants || self.agents || self.only.is_some() {
-            graph.node_count()
-        } else {
-            self.shared.index.len().max(graph.node_count())
-        };
+        let safe = if self.for_assistants { self.clone() } else { self.for_assistants() };
+        let (graph, _) = safe.retrieval_graph_arc();
+        let indexed_docs = graph.node_count();
         let metrics = self.shared.recall_metrics.lock().expect("recall metrics");
         metrics.snapshot(self.search_engine(), indexed_docs, &graph)
     }

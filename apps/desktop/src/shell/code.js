@@ -267,6 +267,8 @@ function renderTerminalView(wt){
       <span class="code-cli-label">BYOS Coding CLIs:</span>
       ${clis.length?clis.map(cli=>cli.available
         ?button(`${icon('Terminal',12)}<span>${h(cli.id)}</span><small>Launch</small>`,'code-launch-cli',cli.id,'code-cli-chip ready')
+        :cli.blockedByPolicy
+        ?`<span class="code-cli-chip missing" title="Disabled while on-device-only privacy mode is active">${h(cli.id)} · Blocked (on-device only)</span>`
         :`<span class="code-cli-chip missing" title="${h(`${cli.command} not found on PATH`)}">${h(cli.id)} · Not installed</span>`).join('')
         :'<small class="code-muted">No external coding CLIs detected on PATH.</small>'}
     </div>
@@ -489,6 +491,32 @@ on('code-stop',async ()=>{
   draw()
 })
 
+function clearWorkspaceState(){
+  stopPoll()
+  fetchedWs=''
+  unavailableMsg=''
+  repos=[]
+  worktrees=[]
+  clis=[]
+  diffFor=''
+  diffData=null
+  diffError=''
+  termFor=''
+  termData=null
+  termError=''
+}
+
+window.addEventListener('workspace-changing',clearWorkspaceState)
+window.addEventListener('mercury-tenant-switched',clearWorkspaceState)
+
+function cliArgsFor(cliId,prompt){
+  if(cliId==='claude-code'||cliId==='claude')return ['-p',prompt]
+  if(cliId==='codex')return ['exec',prompt]
+  if(cliId==='gemini-cli'||cliId==='gemini')return ['-p',prompt]
+  if(cliId==='opencode')return ['run',prompt]
+  return [prompt]
+}
+
 on('code-launch-cli',cliId=>{
   const wt=selectedWorktree()
   const cli=clis.find(c=>c.id===cliId&&c.available)
@@ -501,7 +529,7 @@ on('code-launch-cli',cliId=>{
     submit:async ({prompt})=>{
       const clean=(prompt||'').trim()
       if(!clean)return
-      const args=cli.id==='claude'?['-p',clean]:cli.id==='codex'?['exec',clean]:[clean]
+      const args=cliArgsFor(cli.id,clean)
       const res=await api(`${path()}/worktrees/${encodeURIComponent(wt.id)}/run`,{program:cli.command,args})
       termData=res?.terminal||termData
       termFor=wt.id
@@ -550,8 +578,9 @@ on('code-revert',filePath=>{
   if(!wt||!filePath)return
   dialog('Revert file in worktree',`
     <p class="dialog-hint">Discard uncommitted changes to <strong>${h(filePath)}</strong> in worktree <code>${h(wt.branch)}</code>? This cannot be undone.</p>
-    ${footer('Revert file','danger')}`,{
+    ${footer('Revert file','Cancel')}`,{
     width:460,
+    init:box=>$('button[type="submit"]',box)?.classList.add('danger'),
     submit:async ()=>{
       await api(`${path()}/worktrees/${encodeURIComponent(wt.id)}/revert`,{path:filePath})
       dismiss()
@@ -565,12 +594,15 @@ on('code-commit',()=>{
   const wt=selectedWorktree()
   if(!wt)return
   const files=diffData?.files||[]
+  const hint=wt.isMain
+    ?`Review staged files and commit directly on your main checkout branch <strong>${h(wt.branch)}</strong>.`
+    :`Review staged files and commit directly on isolated branch <strong>${h(wt.branch)}</strong>. Never mutates main.`
   dialog(`Review & Commit · ${wt.branch}`,`
-    <p class="dialog-hint">Review staged files and commit directly on isolated branch <strong>${h(wt.branch)}</strong>. Never mutates main.</p>
+    <p class="dialog-hint">${hint}</p>
     ${field('message','Commit message','','required maxlength="200" autofocus placeholder="feat: concise summary of verified change"')}
     ${files.length?`<div class="code-commit-files">
       <small>Files to include</small>
-      ${files.map(f=>checkbox(`file:${f.path}`,`${f.path} (+${f.additions} / −${f.deletions})`,true,'yes')).join('')}
+      ${files.map(f=>checkbox(`file:${f.path}`,`${h(f.path)} (+${f.additions} / −${f.deletions})`,true,'yes')).join('')}
     </div>`:'<small>All modified files in this worktree will be staged.</small>'}
     ${footer('Commit changes')}`,{
     width:520,
@@ -578,6 +610,10 @@ on('code-commit',()=>{
       const message=(values.message||'').trim()
       if(!message)return
       const picked=files.length?files.filter(f=>values[`file:${f.path}`]).map(f=>f.path):[]
+      if(files.length&&!picked.length){
+        toast('Select at least one file to commit.',true)
+        return
+      }
       const res=await api(`${path()}/worktrees/${encodeURIComponent(wt.id)}/commit`,{message,files:picked})
       const sha=(res?.receipt?.sha||'').slice(0,8)
       dismiss()
@@ -593,8 +629,9 @@ on('code-delete',id=>{
   if(!wt||!wt.isManaged)return
   dialog('Remove isolated worktree',`
     <p class="dialog-hint">Remove Mercury-managed worktree <strong>${h(wt.branch)}</strong>? Any active terminal command will be stopped first.</p>
-    ${footer('Remove worktree','danger')}`,{
+    ${footer('Remove worktree','Cancel')}`,{
     width:460,
+    init:box=>$('button[type="submit"]',box)?.classList.add('danger'),
     submit:async ()=>{
       await del(`${path()}/worktrees/${encodeURIComponent(wt.id)}`)
       if(ui().selectedId===wt.id)ui().selectedId=''

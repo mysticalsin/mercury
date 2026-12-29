@@ -167,3 +167,46 @@ async fn worktree_terminal_manager_runs_allowlisted_command_streams_logs_and_blo
     }
     panic!("terminal command timed out");
 }
+
+#[tokio::test]
+async fn worktree_blocks_git_metadata_pathspec_magic_cloud_cli_policy_and_preserves_dash_diff_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    init_temp_repo(&repo);
+    let wt = create_worktree(&repo, "harden-test", Some("main"), Some("ctx")).unwrap();
+    let wt_path = Path::new(&wt.path);
+
+    // .git metadata, .mercury-worktrees, .mercury-context.md, and git pathspec magic MUST be rejected.
+    for bad in [".git", ".git/config", ".mercury-worktrees/x", ".mercury-context.md", ":(glob)*", ":(top,glob)**"] {
+        assert!(revert_file(wt_path, bad).is_err(), "revert_file must reject {bad}");
+    }
+
+    // Fail-closed terminal start (allow_cloud_cli = false) refuses cloud CLIs with 403.
+    let mgr = WorktreeTerminalManager::new();
+    for cli in ["claude", "codex", "gemini", "opencode"] {
+        let err = mgr.start(&wt.id, wt_path, cli, &["-p".into(), "hi".into()]).await.unwrap_err();
+        assert_eq!(err.status, 403, "expected 403 for cloud CLI {cli} under on-device-only default");
+    }
+
+    // Newly staged (uncommitted) file reverts cleanly (unstaged + removed).
+    let staged_new = wt_path.join("newly_staged.sql");
+    std::fs::write(&staged_new, "-- old sql comment\nSELECT 1;\n").unwrap();
+    Command::new("git").args(["add", "newly_staged.sql"]).current_dir(wt_path).output().unwrap();
+    revert_file(wt_path, "newly_staged.sql").expect("revert newly staged file");
+    assert!(!staged_new.exists(), "newly staged file should be removed on revert");
+
+    // Unified diff preserves deleted `-- ` lines and added `++ ` lines with accurate counts.
+    let readme = wt_path.join("README.md");
+    std::fs::write(&readme, "--- divider\n-- sql comment\nkeep\n").unwrap();
+    commit_worktree(wt_path, "seed dashes", &["README.md".into()]).unwrap();
+    std::fs::write(&readme, "+++ heading\n++ increment\nkeep\n").unwrap();
+    let diff = diff_worktree(wt_path).unwrap();
+    let rf = diff.files.iter().find(|f| f.path == "README.md").expect("README diff");
+    assert_eq!(rf.deletions, 2, "must not drop --- / -- deleted lines: {rf:?}");
+    assert_eq!(rf.additions, 2, "must not drop +++ / ++ added lines: {rf:?}");
+    let texts: Vec<&str> = rf.hunks[0].lines.iter().map(|l| l.text.as_str()).collect();
+    assert!(texts.contains(&"--- divider"));
+    assert!(texts.contains(&"-- sql comment"));
+    assert!(texts.contains(&"+++ heading"));
+    assert!(texts.contains(&"++ increment"));
+}

@@ -37,6 +37,7 @@ function syncFormState(fromEl, toEl) {
   const tag = fromEl.tagName
   if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return
   const focused = document.activeElement === fromEl
+  const controlled = fromEl.hasAttribute('data-focus')
   if (tag === 'INPUT') {
     const type = (fromEl.getAttribute('type') || 'text').toLowerCase()
     if (type === 'checkbox' || type === 'radio') {
@@ -44,30 +45,41 @@ function syncFormState(fromEl, toEl) {
       if (fromEl.checked !== wantChecked) fromEl.checked = wantChecked
       return
     }
-    if (!focused) {
+    if (!focused || controlled) {
       const wantValue = toEl.getAttribute('value') ?? ''
       if (fromEl.value !== wantValue) fromEl.value = wantValue
     }
     return
   }
   if (tag === 'TEXTAREA') {
-    if (!focused) {
+    if (!focused || controlled) {
       const wantValue = toEl.value ?? toEl.textContent ?? ''
       if (fromEl.value !== wantValue) fromEl.value = wantValue
     }
     return
   }
-  if (tag === 'SELECT' && !focused) {
+}
+
+function syncSelectState(fromEl, toEl) {
+  if (fromEl.tagName === 'SELECT' && document.activeElement !== fromEl) {
     const wantVal = toEl.value
     if (fromEl.value !== wantVal) fromEl.value = wantVal
   }
 }
 
+function isManagedMount(node) {
+  return Boolean(
+    node &&
+    node.nodeType === 1 &&
+    (node.hasAttribute('data-page-here') || node.classList?.contains('page-surface'))
+  )
+}
+
 function containsProtected(el) {
   if (!el || el.nodeType !== 1) return false
-  if (isLiveRoot(el) || el === document.activeElement) return true
+  if (isLiveRoot(el) || isManagedMount(el) || el === document.activeElement) return true
   if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true
-  if (el.querySelector?.('[data-live], input, textarea, select')) return true
+  if (el.querySelector?.('[data-live], [data-page-here], .page-surface, input, textarea, select')) return true
   const active = document.activeElement
   return Boolean(active && el.contains(active))
 }
@@ -86,6 +98,8 @@ function morphElement(fromEl, toEl) {
   // Do not overwrite live children of a focused textarea/input.
   if (fromEl.tagName === 'TEXTAREA' && document.activeElement === fromEl) return
   morphChildren(fromEl, toEl)
+  // Sync <select>.value AFTER morphing its <option> children so new options exist first.
+  syncSelectState(fromEl, toEl)
 }
 
 export function morphChildren(fromParent, toParent) {
@@ -102,12 +116,15 @@ export function morphChildren(fromParent, toParent) {
     let matched = null
 
     if (key && keyedOld.has(key)) {
-      matched = keyedOld.get(key)
+      const candidate = keyedOld.get(key)
       keyedOld.delete(key)
-      if (matched !== cursor) {
-        fromParent.insertBefore(matched, cursor)
-      } else {
-        cursor = cursor.nextSibling
+      if (isLiveRoot(candidate) === isLiveRoot(toNode) && !isManagedMount(candidate) && !isManagedMount(toNode)) {
+        matched = candidate
+        if (matched !== cursor) {
+          fromParent.insertBefore(matched, cursor)
+        } else {
+          cursor = cursor.nextSibling
+        }
       }
     } else {
       // Skip past any keyed old node at cursor that belongs to a later incoming sibling.
@@ -117,7 +134,15 @@ export function morphChildren(fromParent, toParent) {
         if (!neededLater) break
         cursor = cursor.nextSibling
       }
-      if (cursor && cursor.nodeType === toNode.nodeType && (toNode.nodeType !== 1 || cursor.tagName === toNode.tagName)) {
+      if (
+        cursor &&
+        cursor.nodeType === toNode.nodeType &&
+        (toNode.nodeType !== 1 ||
+          (cursor.tagName === toNode.tagName &&
+            isLiveRoot(cursor) === isLiveRoot(toNode) &&
+            !isManagedMount(cursor) &&
+            !isManagedMount(toNode)))
+      ) {
         // Avoid accidentally morphing an element with a different key into an unkeyed sibling.
         const cursorKey = nodeKey(cursor)
         if (!cursorKey || !key) {

@@ -466,33 +466,37 @@ async fn program() -> launch::Outcome {
                 format: if fmt_lower == "xml" { "xml".into() } else { "markdown".into() },
                 include_graph: !no_graph,
             };
-            let output_text = if let (Some(db_path), Some(wid)) = (db, workspace) {
-                let store = crew_core::Store::open(db_path, std::sync::Arc::new(crew_core::Config::default()))
-                    .map_err(|e| e.message)?;
-                let actor = crew_core::workspaces::LOCAL;
-                let value = store
-                    .view(&wid, actor, |ctx| {
-                        let lead = ctx
-                            .all("agent")?
-                            .into_iter()
-                            .find(|a| !a.has("archived") && a.has("lead"))
-                            .or_else(|| ctx.all("agent").ok().and_then(|v| v.into_iter().next()))
-                            .ok_or_else(|| crew_core::Error::new(404, "No agent in workspace."))?;
-                        crew_core::retrieval::pack_context(ctx, &lead.id, None, Some(&safe_vault), &repo_snaps, req)
-                    })
-                    .map_err(|e| e.message)?;
-                if fmt_lower == "json" {
-                    serde_json::to_string_pretty(&value)?
-                } else {
-                    value["formattedPrompt"].as_str().unwrap_or_default().to_string()
+            let output_text = match (db, workspace) {
+                (Some(db_path), Some(wid)) => {
+                    let store = crew_core::Store::open(db_path, std::sync::Arc::new(crew_core::Config::default()))
+                        .map_err(|e| e.message)?;
+                    let actor = crew_core::workspaces::LOCAL;
+                    let value = store
+                        .view(&wid, actor, |ctx| {
+                            let lead = ctx
+                                .all("agent")?
+                                .into_iter()
+                                .find(|a| !a.has("archived") && a.has("lead"))
+                                .or_else(|| ctx.all("agent").ok().and_then(|v| v.into_iter().next()))
+                                .ok_or_else(|| crew_core::Error::new(404, "No agent in workspace."))?;
+                            crew_core::retrieval::pack_context(ctx, &lead.id, None, Some(&safe_vault), &repo_snaps, req)
+                        })
+                        .map_err(|e| e.message)?;
+                    if fmt_lower == "json" {
+                        serde_json::to_string_pretty(&value)?
+                    } else {
+                        value["formattedPrompt"].as_str().unwrap_or_default().to_string()
+                    }
                 }
-            } else {
-                let pack = safe_vault.context_pack_with_repos(req, &repo_snaps);
-                if fmt_lower == "json" {
-                    serde_json::to_string_pretty(&pack)?
-                } else {
-                    pack.formatted_prompt
+                (None, None) => {
+                    let pack = safe_vault.context_pack_with_repos(req, &repo_snaps);
+                    if fmt_lower == "json" {
+                        serde_json::to_string_pretty(&pack)?
+                    } else {
+                        pack.formatted_prompt
+                    }
                 }
+                _ => return Err("Pass both --db and --workspace together to merge workspace Brain knowledge.".into()),
             };
             if let Some(path) = out {
                 workspace_core::write_private(&path, output_text.as_bytes())?;
@@ -522,33 +526,37 @@ async fn program() -> launch::Outcome {
                 domain: domain.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()),
                 format: "markdown".into(),
             };
-            let output_text = if let (Some(db_path), Some(wid)) = (db, workspace) {
-                let store = crew_core::Store::open(db_path, std::sync::Arc::new(crew_core::Config::default()))
-                    .map_err(|e| e.message)?;
-                let actor = crew_core::workspaces::LOCAL;
-                let value = store
-                    .view(&wid, actor, |ctx| {
-                        let lead = ctx
-                            .all("agent")?
-                            .into_iter()
-                            .find(|a| !a.has("archived") && a.has("lead"))
-                            .or_else(|| ctx.all("agent").ok().and_then(|v| v.into_iter().next()))
-                            .ok_or_else(|| crew_core::Error::new(404, "No agent in workspace."))?;
-                        crew_core::retrieval::reflect_context(ctx, &lead.id, None, Some(&safe_vault), &repo_snaps, req)
-                    })
-                    .map_err(|e| e.message)?;
-                if as_json {
-                    serde_json::to_string_pretty(&value)?
-                } else {
-                    value["formattedPrompt"].as_str().unwrap_or_default().to_string()
+            let output_text = match (db, workspace) {
+                (Some(db_path), Some(wid)) => {
+                    let store = crew_core::Store::open(db_path, std::sync::Arc::new(crew_core::Config::default()))
+                        .map_err(|e| e.message)?;
+                    let actor = crew_core::workspaces::LOCAL;
+                    let value = store
+                        .view(&wid, actor, |ctx| {
+                            let lead = ctx
+                                .all("agent")?
+                                .into_iter()
+                                .find(|a| !a.has("archived") && a.has("lead"))
+                                .or_else(|| ctx.all("agent").ok().and_then(|v| v.into_iter().next()))
+                                .ok_or_else(|| crew_core::Error::new(404, "No agent in workspace."))?;
+                            crew_core::retrieval::reflect_context(ctx, &lead.id, None, Some(&safe_vault), &repo_snaps, req)
+                        })
+                        .map_err(|e| e.message)?;
+                    if as_json {
+                        serde_json::to_string_pretty(&value)?
+                    } else {
+                        value["formattedPrompt"].as_str().unwrap_or_default().to_string()
+                    }
                 }
-            } else {
-                let brief = safe_vault.reflect_context(req, &repo_snaps);
-                if as_json {
-                    serde_json::to_string_pretty(&brief)?
-                } else {
-                    brief.formatted_prompt
+                (None, None) => {
+                    let brief = safe_vault.reflect_context(req, &repo_snaps);
+                    if as_json {
+                        serde_json::to_string_pretty(&brief)?
+                    } else {
+                        brief.formatted_prompt
+                    }
                 }
+                _ => return Err("Pass both --db and --workspace together to merge workspace Brain knowledge.".into()),
             };
             if let Some(path) = out {
                 workspace_core::write_private(&path, output_text.as_bytes())?;

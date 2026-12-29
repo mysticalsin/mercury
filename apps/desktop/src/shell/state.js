@@ -110,7 +110,7 @@ function paint(app,html) {
     redrawAround(app,next.content,live,slot)
     return
   }
-  if (!app.firstChild) {
+  if (live || !app.firstChild) {
     app.innerHTML=html
     return
   }
@@ -353,7 +353,10 @@ export async function switchWorkspace(wid, preserve=false) {
   const cached=wid ? workspaceCache.get(wid) : null
   Object.assign(s,{ws:cached||null,objects:new Map(),byKind:new Map(),busy:!cached,filters:{},extra:[],paneThreads:{},pane:null,
     float:'',branch:null,rail:'',notch:false,drafts:companion?.drafts||new Map(),error:''})
-  if (cached) rebuildIndex(cached)
+  if (cached) {
+    rebuildIndex(cached)
+    if (!companion) restoreDrafts(s)
+  }
   if (!preserve && !companion) history.replaceState(null,'','#agents')
   applyRoute()
   try {

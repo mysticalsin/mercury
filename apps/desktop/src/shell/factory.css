@@ -1,5 +1,5 @@
 .frame.factory {--fac-ease:cubic-bezier(0.23,1,0.32,1);--fac-blue:#3b82f6;--fac-sky:#60a5fa;--fac-amber:#f59e0b;--fac-red:#ef4444;--fac-mint:#5eead4;--fac-violet:#a78bfa;--fac-cell:rgba(255,255,255,.045);background:var(--base);overflow:hidden}
-:root[data-look="Light"] .frame.factory {--fac-cell:rgba(0,0,0,.055);--fac-blue:#2563eb;--fac-sky:#2563eb;--fac-amber:#d97706;--fac-red:#dc2626;--fac-mint:#0d9488;--fac-violet:#7c3aed}
+:root[data-look="Light"] .frame.factory {--fac-cell:rgba(0,0,0,.055);--fac-blue:#2563eb;--fac-sky:#2563eb;--fac-amber:#b45309;--fac-red:#dc2626;--fac-mint:#0d9488;--fac-violet:#7c3aed}
 
 .fac-shell {display:flex;flex-direction:column;height:100%;overflow:hidden}
 .fac-header {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 16px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--panel) 84%,var(--base));flex-shrink:0}

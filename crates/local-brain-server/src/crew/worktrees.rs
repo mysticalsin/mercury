@@ -96,7 +96,27 @@ fn find_approved_worktree(state: &CrewState, id: &str) -> Result<(PathBuf, Workt
     Err(Error::new(404, "Worktree was not found in approved local repositories."))
 }
 
-fn audit_worktree(state: &CrewState, actor: &str, wid: &str, kind: &str, destination: &str, mut arguments: Value, outcome: &str) {
+async fn find_approved_worktree_async(state: &CrewState, id: String) -> Result<(PathBuf, WorktreeInfo)> {
+    let state_clone = state.clone();
+    tokio::task::spawn_blocking(move || find_approved_worktree(&state_clone, &id))
+        .await
+        .map_err(|e| Error::new(500, format!("Worktree lookup task failed: {e}")))?
+}
+
+fn is_on_device_only(state: &CrewState) -> bool {
+    let root = state.store.config.root();
+    guard::policy::on_device_only(root.as_deref())
+}
+
+async fn audit_worktree(
+    state: &CrewState,
+    actor: &str,
+    wid: &str,
+    kind: &str,
+    destination: &str,
+    mut arguments: Value,
+    outcome: &str,
+) {
     let store = state.store.clone();
     let actor = actor.to_string();
     if let Some(obj) = arguments.as_object_mut() {
@@ -105,21 +125,29 @@ fn audit_worktree(state: &CrewState, actor: &str, wid: &str, kind: &str, destina
     let kind = kind.to_string();
     let destination = destination.to_string();
     let outcome = outcome.to_string();
-    let _ = store.write(move |db| {
-        actions::append(
-            db,
-            &actor,
-            &Act {
-                kind: &kind,
-                agent: "Worktree",
-                destination: &destination,
-                arguments: Some(&arguments),
-                decision: "approved",
-                outcome: &outcome,
-                ..Act::default()
-            },
-        )
-    });
+    let res = tokio::task::spawn_blocking(move || {
+        store.write(move |db| {
+            actions::append(
+                db,
+                &actor,
+                &Act {
+                    kind: &kind,
+                    agent: "Worktree",
+                    destination: &destination,
+                    arguments: Some(&arguments),
+                    decision: "approved",
+                    outcome: &outcome,
+                    ..Act::default()
+                },
+            )
+        })
+    })
+    .await;
+    match res {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!("worktree audit write failed: {}", e.message),
+        Err(e) => tracing::warn!("worktree audit task failed: {e}"),
+    }
 }
 
 async fn list_all(State(state): State<CrewState>, AxumPath(wid): AxumPath<String>) -> Reply<Json<Value>> {
@@ -131,6 +159,7 @@ async fn list_all(State(state): State<CrewState>, AxumPath(wid): AxumPath<String
 
     let state_clone = state.clone();
     let payload = tokio::task::spawn_blocking(move || {
+        let on_device = is_on_device_only(&state_clone);
         let approved = approved_git_repos(&state_clone);
         let mut repos_json = Vec::new();
         let mut worktrees_json = Vec::new();
@@ -163,9 +192,23 @@ async fn list_all(State(state): State<CrewState>, AxumPath(wid): AxumPath<String
                 }
             }
         }
-        let clis = detected_clis();
+        let clis: Vec<Value> = detected_clis()
+            .into_iter()
+            .map(|cli| {
+                let blocked = on_device && crew_core::worktrees::is_cloud_cli_program(&cli.command);
+                json!({
+                    "id": cli.id,
+                    "command": cli.command,
+                    "available": cli.available && !blocked,
+                    "installed": cli.available,
+                    "blockedByPolicy": blocked,
+                    "path": cli.path,
+                })
+            })
+            .collect();
         json!({
             "available": true,
+            "onDeviceOnly": on_device,
             "repos": repos_json,
             "worktrees": worktrees_json,
             "clis": clis,
@@ -198,7 +241,11 @@ async fn create_one(
     state.view(wid.clone(), |_| Ok(())).await?;
     ensure_local_desk(&state, &tid, &actor)?;
 
-    let (repo_label, repo_root) = resolve_approved_repo(&state, &body.repo)?;
+    let state_for_repo = state.clone();
+    let requested_repo = body.repo.clone();
+    let (repo_label, repo_root) = tokio::task::spawn_blocking(move || resolve_approved_repo(&state_for_repo, &requested_repo))
+        .await
+        .map_err(|e| Error::new(500, format!("Repo lookup task failed: {e}")))??;
     let branch = body.branch.clone();
     let base_ref = body.base_ref.clone();
     let context_query = body
@@ -238,7 +285,8 @@ async fn create_one(
         &format!("{repo_label}:{}", wt.branch),
         json!({"repo": repo_label, "branch": wt.branch, "worktreeId": wt.id}),
         "done",
-    );
+    )
+    .await;
 
     Ok(Json(json!({ "ok": true, "worktree": wt })))
 }
@@ -252,7 +300,7 @@ async fn show_diff(
     state.view(wid, |_| Ok(())).await?;
     ensure_local_desk(&state, &tid, &actor)?;
 
-    let (_, wt) = find_approved_worktree(&state, &id)?;
+    let (_, wt) = find_approved_worktree_async(&state, id).await?;
     let path = PathBuf::from(&wt.path);
     let diff = tokio::task::spawn_blocking(move || diff_worktree(&path))
         .await
@@ -269,7 +317,7 @@ async fn show_terminal(
     state.view(wid, |_| Ok(())).await?;
     ensure_local_desk(&state, &tid, &actor)?;
 
-    let (_, wt) = find_approved_worktree(&state, &id)?;
+    let (_, wt) = find_approved_worktree_async(&state, id).await?;
     Ok(Json(json!(state.worktrees.snapshot(&wt.id))))
 }
 
@@ -291,10 +339,11 @@ async fn run_command(
     state.view(wid.clone(), |_| Ok(())).await?;
     ensure_local_desk(&state, &tid, &actor)?;
 
-    let (_, wt) = find_approved_worktree(&state, &id)?;
+    let (_, wt) = find_approved_worktree_async(&state, id).await?;
+    let allow_cloud_cli = !is_on_device_only(&state);
     let snap = state
         .worktrees
-        .start(&wt.id, Path::new(&wt.path), &body.program, &body.args)
+        .start_with_policy(&wt.id, Path::new(&wt.path), &body.program, &body.args, allow_cloud_cli)
         .await?;
 
     audit_worktree(
@@ -305,7 +354,8 @@ async fn run_command(
         &format!("{}:{}", wt.branch, body.program),
         json!({"worktreeId": wt.id, "program": body.program, "args": body.args}),
         "done",
-    );
+    )
+    .await;
 
     Ok(Json(json!({ "ok": true, "terminal": snap })))
 }
@@ -319,7 +369,7 @@ async fn stop_command(
     state.view(wid, |_| Ok(())).await?;
     ensure_local_desk(&state, &tid, &actor)?;
 
-    let (_, wt) = find_approved_worktree(&state, &id)?;
+    let (_, wt) = find_approved_worktree_async(&state, id).await?;
     let stopped = state.worktrees.stop(&wt.id);
     Ok(Json(json!({ "ok": true, "stopped": stopped, "terminal": state.worktrees.snapshot(&wt.id) })))
 }
@@ -340,7 +390,7 @@ async fn revert_one(
     state.view(wid.clone(), |_| Ok(())).await?;
     ensure_local_desk(&state, &tid, &actor)?;
 
-    let (_, wt) = find_approved_worktree(&state, &id)?;
+    let (_, wt) = find_approved_worktree_async(&state, id).await?;
     let wt_path = PathBuf::from(&wt.path);
     let rel = body.path.clone();
     tokio::task::spawn_blocking(move || revert_file(&wt_path, &rel))
@@ -355,7 +405,8 @@ async fn revert_one(
         &format!("{}:{}", wt.branch, body.path),
         json!({"worktreeId": wt.id, "path": body.path}),
         "done",
-    );
+    )
+    .await;
 
     Ok(Json(json!({ "ok": true, "reverted": body.path })))
 }
@@ -378,7 +429,7 @@ async fn commit_one(
     state.view(wid.clone(), |_| Ok(())).await?;
     ensure_local_desk(&state, &tid, &actor)?;
 
-    let (_, wt) = find_approved_worktree(&state, &id)?;
+    let (_, wt) = find_approved_worktree_async(&state, id).await?;
     let wt_path = PathBuf::from(&wt.path);
     let msg = body.message.clone();
     let files = body.files.clone();
@@ -394,7 +445,8 @@ async fn commit_one(
         &format!("{}:{}", receipt.branch, receipt.sha),
         json!({"worktreeId": wt.id, "sha": receipt.sha, "filesCommitted": receipt.files_committed}),
         "done",
-    );
+    )
+    .await;
 
     Ok(Json(json!({ "ok": true, "receipt": receipt })))
 }
@@ -408,7 +460,7 @@ async fn delete_one(
     state.view(wid.clone(), |_| Ok(())).await?;
     ensure_local_desk(&state, &tid, &actor)?;
 
-    let (repo_root, wt) = find_approved_worktree(&state, &id)?;
+    let (repo_root, wt) = find_approved_worktree_async(&state, id.clone()).await?;
     if !wt.is_managed {
         return Err(Error::new(
             403,
@@ -416,7 +468,7 @@ async fn delete_one(
         )
         .into());
     }
-    let _ = state.worktrees.stop(&wt.id);
+    state.worktrees.remove(&wt.id);
     let wt_path = PathBuf::from(&wt.path);
     tokio::task::spawn_blocking(move || remove_worktree(&repo_root, &wt_path, true))
         .await
@@ -430,7 +482,8 @@ async fn delete_one(
         &wt.branch,
         json!({"worktreeId": wt.id, "branch": wt.branch}),
         "done",
-    );
+    )
+    .await;
 
     Ok(Json(json!({ "ok": true, "deleted": id })))
 }

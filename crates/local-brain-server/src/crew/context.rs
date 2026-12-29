@@ -127,6 +127,8 @@ async fn inspect_repos_off_thread(roots: Vec<PathBuf>) -> Vec<RepoSnapshot> {
 }
 
 async fn pack(State(state): State<CrewState>, Path(wid): Path<String>, Body(body): Body<PackBody>) -> Reply<Json<Value>> {
+    // Verify authenticated workspace membership before touching disk repos or vault.
+    state.view(wid.clone(), |_| Ok(())).await?;
     let tid = state.request_tenant_id();
     let actor = state.request_actor();
     let room_id = body.room_id.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
@@ -163,6 +165,8 @@ async fn pack(State(state): State<CrewState>, Path(wid): Path<String>, Body(body
 }
 
 async fn reflect(State(state): State<CrewState>, Path(wid): Path<String>, Body(body): Body<ReflectBody>) -> Reply<Json<Value>> {
+    // Verify authenticated workspace membership before touching disk repos or vault.
+    state.view(wid.clone(), |_| Ok(())).await?;
     let tid = state.request_tenant_id();
     let actor = state.request_actor();
     let room_id = body.room_id.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
