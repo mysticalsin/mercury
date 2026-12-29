@@ -1222,3 +1222,103 @@ fn context_pack_enforces_strict_token_budget_at_256_for_markdown_and_xml() {
         assert!(pack.formatted_prompt.ends_with("</mercury_context>"));
     }
 }
+
+#[test]
+fn context_pack_verifies_all_top_entities_before_sanitizing_earlier_entity_summaries() {
+    let (_dir, vault) = empty_vault();
+    // 3 open notes backing "AlphaAtlas Project" so it deterministically ranks ahead of "ZebraVault Secret".
+    vault
+        .save_note(NoteEdit {
+            title: Some("AlphaAtlas Overview".into()),
+            body: Some("AlphaAtlas Project core sync specification.".into()),
+            created: Some("2026-12-01T10:00:00Z".into()),
+            updated: Some("2026-12-01T10:00:00Z".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    vault
+        .save_note(NoteEdit {
+            title: Some("AlphaAtlas Telemetry".into()),
+            body: Some("AlphaAtlas Project sync latency metrics.".into()),
+            created: Some("2026-12-05T10:00:00Z".into()),
+            updated: Some("2026-12-05T10:00:00Z".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    // Freshest backing note for AlphaAtlas Project references [[ZebraVault Secret]] so it feeds
+    // AlphaAtlas Project's summary and co_occurring list.
+    vault
+        .save_note(NoteEdit {
+            title: Some("AlphaAtlas Latest Sync".into()),
+            body: Some("AlphaAtlas Project sync depends on [[ZebraVault Secret]] milestones.".into()),
+            created: Some("2026-12-20T10:00:00Z".into()),
+            updated: Some("2026-12-20T10:00:00Z".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    // Separate note sharing ZERO query words with "AlphaAtlas Project sync", so with include_graph=false
+    // it is absent from ranked candidates and ONLY verified during entity backing-node verification.
+    let zebra_note = vault
+        .save_note(NoteEdit {
+            title: Some("ZebraVault Secret".into()),
+            body: Some("ZebraVault Secret private rollout schedule.".into()),
+            created: Some("2026-12-10T10:00:00Z".into()),
+            updated: Some("2026-12-10T10:00:00Z".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    vault.sync_index().unwrap();
+
+    let outside = vault.for_assistants();
+    let req = ContextPackRequest {
+        query: "AlphaAtlas Project sync".into(),
+        include_graph: false,
+        ..Default::default()
+    };
+
+    // Warm RetrievalGraph and confirm ordering: AlphaAtlas Project is entity 0 and mentions ZebraVault Secret.
+    let warm = outside.context_pack(req.clone());
+    assert!(
+        warm.entities.first().is_some_and(|e| e.canonical_name.contains("AlphaAtlas Project")),
+        "expected AlphaAtlas Project first in ranked entities: {:?}",
+        warm.entities.iter().map(|e| &e.canonical_name).collect::<Vec<_>>()
+    );
+    assert!(
+        warm.entities.iter().skip(1).any(|e| e.canonical_name.contains("ZebraVault Secret")),
+        "expected ZebraVault Secret as a later ranked entity: {:?}",
+        warm.entities.iter().map(|e| &e.canonical_name).collect::<Vec<_>>()
+    );
+    assert!(warm.entities[0].summary.contains("ZebraVault Secret"));
+
+    // Externally lock zebra_note on disk within the 2s STALE window (without touching AlphaAtlas notes).
+    fs::write(
+        vault.root().join(&zebra_note.path),
+        format!(
+            "---\nid: {:?}\ntitle: \"ZebraVault Secret\"\nlocked: true\nencrypted_blob: \"rain-lock:v1:stub\"\n---\n\n[Locked Note]\n",
+            zebra_note.id
+        ),
+    )
+    .unwrap();
+
+    // Re-run with include_graph=false: Pass 1 must verify zebra_note BEFORE Pass 2 sanitizes AlphaAtlas Project.
+    let after = outside.context_pack(req);
+    assert!(
+        after.entities.iter().any(|e| e.canonical_name.contains("AlphaAtlas Project")),
+        "AlphaAtlas Project should remain present"
+    );
+    assert!(
+        !after.entities.iter().any(|e| e.canonical_name.contains("ZebraVault Secret")),
+        "newly locked note title must not remain as a packed entity: {:?}",
+        after.entities
+    );
+    assert!(
+        !after.mental_models.iter().any(|m| m.name.contains("ZebraVault Secret")),
+        "newly locked note title must not remain as a packed mental model: {:?}",
+        after.mental_models
+    );
+    let after_json = serde_json::to_string(&after).unwrap();
+    assert!(
+        !after_json.contains("ZebraVault Secret"),
+        "later entity's newly-locked note title must be redacted from earlier entity summary/co_occurring, models, evidence, and prompt: {after_json}"
+    );
+}

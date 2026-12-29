@@ -1731,23 +1731,34 @@ pub(crate) fn build_context_pack(
         res
     };
 
-    let mut packed_entities: Vec<PackedEntity> = Vec::new();
-    let mut surviving_ent_nodes: HashMap<usize, Vec<(usize, String, String, String)>> = HashMap::new();
+    // Pass 1: Verify ALL backing nodes of top ranked entities via Stamp::at BEFORE any redaction runs,
+    // so any externally newly-locked note discovered on a later entity sets hidden_dirty before
+    // earlier entities, mental models, contradictions, or evidence are sanitized.
+    type VerifiedBackingNode = (usize, String, String, String);
+    let mut verified_entities: Vec<(usize, Vec<VerifiedBackingNode>)> = Vec::new();
     for &(e_idx, _) in ranked_entities.iter().take(12) {
-        if packed_entities.len() >= 8 {
-            break;
-        }
         let e = &graph.entities[e_idx];
-        // Verify backing nodes via Stamp::at; drop entity immediately if zero live backing nodes remain.
-        let mut live_backing: Vec<(usize, String, String, String)> = Vec::new();
+        let mut live_backing: Vec<VerifiedBackingNode> = Vec::new();
         for &n_idx in e.nodes.iter().take(32) {
             if let Some((title, body, updated)) = ensure_verified(n_idx) {
                 live_backing.push((n_idx, title, body, updated));
             }
         }
-        if live_backing.is_empty() {
-            continue;
+        if !live_backing.is_empty() {
+            verified_entities.push((e_idx, live_backing));
         }
+    }
+    drop(ensure_verified);
+
+    // Pass 2: Now that every candidate & top-entity backing node has been verified live,
+    // sanitize and build packed_entities (up to 8) using the fully-refreshed hidden_titles.
+    let mut packed_entities: Vec<PackedEntity> = Vec::new();
+    let mut surviving_ent_nodes: HashMap<usize, Vec<VerifiedBackingNode>> = HashMap::new();
+    for (e_idx, live_backing) in verified_entities {
+        if packed_entities.len() >= 8 {
+            break;
+        }
+        let e = &graph.entities[e_idx];
         let canonical_name = sanitize_metadata_text(&e.canonical_name, &mut redact_hidden);
         if is_redacted_placeholder(&canonical_name) || canonical_name.starts_with("[QUARANTINED") {
             continue;
@@ -1784,7 +1795,6 @@ pub(crate) fn build_context_pack(
         });
         surviving_ent_nodes.insert(e_idx, live_backing);
     }
-    drop(ensure_verified);
 
     // Derive packed_models STRICTLY from surviving verified packed_entities & live backing nodes.
     let packed_models: Vec<PackedModel> = graph
