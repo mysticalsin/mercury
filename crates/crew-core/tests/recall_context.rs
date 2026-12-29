@@ -1047,3 +1047,167 @@ fn distill_run_fails_closed_when_vault_switched_away() {
         "distill must fail closed when the run's vault was switched away"
     );
 }
+
+#[test]
+fn tight_budget_reflect_prunes_bullets_rebuilds_summary_and_prevents_brain_provenance_leak() {
+    let (c, vault, _) = crew_with_notebook(BTreeMap::new());
+    let long_filler = "Helios latency telemetry calibration and regional failover architecture notes. ".repeat(14);
+    let mut vault_note_ids = Vec::new();
+    for i in 1..=8 {
+        let n = vault
+            .save_note(NoteEdit {
+                title: Some(format!("Helios Regional Gateway Cluster Specification Segment {i:02}")),
+                body: Some(format!("Helios gateway segment {i:02} primary specification. {long_filler}")),
+                ..NoteEdit::default()
+            })
+            .unwrap();
+        vault_note_ids.push(n.id);
+    }
+
+    // Add the ONLY Decision item in Brain (with lower score than exact-title vault notes) so
+    // `brief.summary` initially embeds `Active decision: [k] ADR-999 ... STRICT_BRAIN_DECISION_SENTINEL`.
+    // When tight-budget popping drops this trailing citation, BOTH `brief.summary` and `formattedPrompt`
+    // must purge it so zero Brain text leaks without citation provenance.
+    let brain_id = c
+        .act(
+            "brain.add",
+            json!({
+                "area": "Playbooks",
+                "title": "ADR-999 Cutoff",
+                "text": format!("Decision: Helios uses STRICT_BRAIN_DECISION_SENTINEL cutoff policy. {}", "Detailed rationale for cutoff rollout. ".repeat(10)),
+                "scope": "workspace"
+            }),
+        )
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let assert_aligned = |brief: &Value, label: &str| {
+        let cites = brief["citations"].as_array().expect("citations array");
+        let max_cite = cites.len();
+        assert!(max_cite >= 1, "{label}: expected at least 1 citation");
+        let summary = brief["summary"].as_str().unwrap_or_default();
+        assert!(
+            summary.contains(&format!("across {max_cite} cited source(s)")),
+            "{label}: summary count out of sync with {max_cite} citations: {summary}"
+        );
+        for field in ["worldFacts", "experiences", "decisions", "openRisks", "observations"] {
+            for line in brief[field].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                if let Some(rest) = line.strip_prefix('[')
+                    && let Some(end) = rest.find(']')
+                    && let Ok(n) = rest[..end].parse::<usize>()
+                {
+                    assert!(
+                        n >= 1 && n <= max_cite,
+                        "{label}: dangling citation [{n}] in {field} when citations.len()=={max_cite}: {line}"
+                    );
+                }
+            }
+        }
+    };
+
+    // 1. Direct merged reflect at tight budget (256 tokens) in both XML and Markdown.
+    for fmt in ["xml", "markdown"] {
+        let brief = c
+            .store
+            .view(&c.wid, OWNER, |ctx| {
+                reflect_context(
+                    ctx,
+                    &c.lead.id,
+                    None,
+                    Some(&vault),
+                    &[],
+                    ReflectRequest {
+                        topic: "Helios".into(),
+                        token_budget: 256,
+                        domain: None,
+                        format: fmt.into(),
+                    },
+                )
+            })
+            .unwrap();
+        assert_aligned(&brief, &format!("merged-{fmt}"));
+        let cites = brief["citations"].as_array().unwrap();
+        assert!(cites.len() < 9, "merged-{fmt}: expected tight budget to pop citations: {brief}");
+        let brain_survived = cites.iter().any(|ev| ev["id"].as_str() == Some(brain_id.as_str()));
+        let prompt = brief["formattedPrompt"].as_str().unwrap_or_default();
+        let summary = brief["summary"].as_str().unwrap_or_default();
+        if !brain_survived {
+            assert!(
+                !summary.contains("STRICT_BRAIN_DECISION_SENTINEL") && !prompt.contains("STRICT_BRAIN_DECISION_SENTINEL"),
+                "merged-{fmt}: popped Brain decision leaked into summary/prompt without citation: summary={summary} prompt={prompt}"
+            );
+        }
+    }
+
+    // 2. Agent tool `reflect_context` at tight budget (256, xml): if Brain text appears in output,
+    //    `brain_id` MUST be recorded in `job.citations` and `readers::seen_items`.
+    c.script.replies.lock().unwrap().extend([
+        uses(&[("reflect_context", json!({"topic": "Helios", "tokenBudget": 256, "format": "xml"}))]),
+        Reply::Text("Reflected under tight budget."),
+    ]);
+    let done = c.settle(&c.send("Reflect on Helios tightly"));
+    assert_eq!(done.text("status"), "completed");
+    let tool_out = &tool_results(&c)[0].0;
+    let recorded_cites: Vec<&str> = done.data["citations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v["id"].as_str())
+        .collect();
+    if tool_out.contains("STRICT_BRAIN_DECISION_SENTINEL") || tool_out.contains("ADR-999 Cutoff") {
+        assert!(
+            recorded_cites.contains(&brain_id.as_str()),
+            "Brain decision appeared in tight-budget reflect output without citation provenance: {recorded_cites:?}"
+        );
+    }
+    // Pre-trim vault provenance still records consulted vault notes even after tight popping.
+    let recorded_notes = done.strings("notes");
+    assert!(
+        vault_note_ids.iter().filter(|id| recorded_notes.contains(*id)).count() >= 4,
+        "expected pre-trim vault notes in provenance: {recorded_notes:?}"
+    );
+
+    // 3. Vault-only reflect path (fresh crew with zero Brain entries) at tight budget (256, xml):
+    //    bullets + summary stay aligned with popped citations.
+    let (c_vault, vault_only_store) = crew_with_vault();
+    vault_only_store
+        .save_note(NoteEdit {
+            title: Some("Helios Vault One".into()),
+            body: Some(format!("Helios Vault One primary spec. {long_filler}")),
+            ..NoteEdit::default()
+        })
+        .unwrap();
+    vault_only_store
+        .save_note(NoteEdit {
+            title: Some("Helios Vault Two".into()),
+            body: Some(format!("Decision: Helios Vault Two uses secondary mirror. {long_filler}")),
+            ..NoteEdit::default()
+        })
+        .unwrap();
+    let vault_only = c_vault
+        .store
+        .view(&c_vault.wid, OWNER, |ctx| {
+            reflect_context(
+                ctx,
+                &c_vault.lead.id,
+                None,
+                Some(&vault_only_store),
+                &[],
+                ReflectRequest {
+                    topic: "Helios".into(),
+                    token_budget: 256,
+                    domain: None,
+                    format: "xml".into(),
+                },
+            )
+        })
+        .unwrap();
+    assert!(
+        vault_only["citations"].as_array().unwrap().len() < 2,
+        "test setup must trigger tight-budget citation popping on vault-only path: {vault_only}"
+    );
+    assert_aligned(&vault_only, "vault-only-xml");
+}
+

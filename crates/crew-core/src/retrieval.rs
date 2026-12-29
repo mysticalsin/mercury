@@ -1357,6 +1357,16 @@ fn sort_bullets_by_citation(lines: &mut [String]) {
     lines.sort_by_key(|line| parse_leading_citation(line).map_or(usize::MAX, |(n, _)| n));
 }
 
+fn prune_bullets_for_citations(brief: &mut ReflectBrief) {
+    let max_cite = brief.citations.len();
+    let keep = |line: &String| parse_leading_citation(line).is_none_or(|(n, _)| n >= 1 && n <= max_cite);
+    brief.world_facts.retain(keep);
+    brief.experiences.retain(keep);
+    brief.decisions.retain(keep);
+    brief.open_risks.retain(keep);
+    brief.observations.retain(keep);
+}
+
 fn rebuild_reflect_summary(brief: &ReflectBrief) -> String {
     let safe_topic = escape_boundary_tag(&scrub_secrets(brief.topic.trim()).redacted_text);
     let mut parts: Vec<String> = Vec::new();
@@ -1993,6 +2003,8 @@ fn render_budgeted_reflect_prompt(brief: &mut ReflectBrief, format: &str, token_
 
     while brief.citations.len() > 1 && estimate_tokens(&prompt) > token_budget {
         brief.citations.pop();
+        prune_bullets_for_citations(brief);
+        brief.summary = rebuild_reflect_summary(brief);
         prompt = render(
             brief,
             topic_limit,
