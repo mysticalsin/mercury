@@ -495,7 +495,10 @@ fn shortcuts_open_the_notch_and_quick_ask_from_another_app() {
     until("quick ask to close", || visible("Ask Mercury").is_none().then_some(()));
 
     press("super+shift+space");
-    until("quick ask", || visible("Ask Mercury"));
+    let ask = until("quick ask", || visible("Ask Mercury"));
+    // GTK gives the window the keyboard about 50 ms after it shows. Another app used before that
+    // loses the keyboard to quick ask again, so wait until quick ask has it, as a person would.
+    until("quick ask to have the keyboard", || (out("xdotool", &["getwindowfocus"]) == ask).then_some(()));
     out("xdotool", &["windowactivate", "--sync", &tester]);
     until("quick ask to close when another app is used", || visible("Ask Mercury").is_none().then_some(()));
     assert_eq!(desktop.heard("notch", "front")["front"], false);
