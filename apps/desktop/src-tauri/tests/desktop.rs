@@ -266,10 +266,19 @@ impl Desktop {
         self.ask(view, script).unwrap_or_else(|error| panic!("{view}: {script}: {error}"))
     }
 
-    fn sync(&self, change: Value) {
-        let mut desk = json!({ "dock": null, "notch": false, "notchKey": null, "askKey": null, "askBeforeQuitting": true,
-            "badge": 0, "waiting": [], "working": [], "paused": false });
+    fn desk(change: Value) -> Value {
+        let mut desk = json!({
+            "dock": null, "notch": false, "notchKey": null, "askKey": null, "recordKey": null, "captureKey": null,
+            "askBeforeQuitting": true, "badge": 0, "waiting": [], "working": [], "paused": false,
+            "notchShown": false, "glass": false, "icon": "", "dockDisplay": "", "notchDisplay": "",
+            "notchEvery": false, "noticeCalls": false
+        });
         desk.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        desk
+    }
+
+    fn sync(&self, change: Value) {
+        let desk = Self::desk(change);
         assert_eq!(self.run("main", &format!("return invoke('sync', {{ desk: {desk} }})")), json!([]));
     }
 
@@ -469,8 +478,7 @@ fn clicks_pass_through_the_empty_parts_of_a_floating_window() {
 fn shortcuts_open_the_notch_and_quick_ask_from_another_app() {
     let desktop = Desktop::start();
     // The window manager of these tests holds this one.
-    let taken = json!({ "dock": null, "notch": true, "notchKey": "Meta+KeyD", "askKey": null, "askBeforeQuitting": true,
-        "badge": 0, "waiting": [], "working": [], "paused": false });
+    let taken = Desktop::desk(json!({ "notch": true, "notchKey": "Meta+KeyD" }));
     assert_eq!(desktop.run("main", &format!("return invoke('sync', {{ desk: {taken} }})")), json!(["Meta+KeyD"]));
     desktop.sync(json!({ "notch": true, "notchKey": "Alt+Space", "askKey": "Meta+Shift+Space" }));
     until("the notch", || visible("Agent activity"));
@@ -491,7 +499,8 @@ fn shortcuts_open_the_notch_and_quick_ask_from_another_app() {
     until("quick ask to close", || visible("Ask Mercury").is_none().then_some(()));
 
     press("super+shift+space");
-    until("quick ask", || visible("Ask Mercury"));
+    let ask = until("quick ask", || visible("Ask Mercury"));
+    until("quick ask to have the keyboard", || (out("xdotool", &["getwindowfocus"]) == ask).then_some(()));
     out("xdotool", &["windowactivate", "--sync", &tester]);
     until("quick ask to close when another app is used", || visible("Ask Mercury").is_none().then_some(()));
     assert_eq!(desktop.heard("notch", "front")["front"], false);
