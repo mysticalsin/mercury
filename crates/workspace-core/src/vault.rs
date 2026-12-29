@@ -1020,16 +1020,19 @@ impl WorkspaceVault {
 
     fn cached_overview(&self, key: &(CacheKey, bool)) -> Option<Arc<crate::VaultOverview>> {
         let mut cache = self.shared.overview_cache.lock().expect("overview cache");
-        cache.retain(|(k, _), _| k.cache_epoch == key.0.cache_epoch);
+        if self.shared.cache_epoch.load(Ordering::Acquire) != key.0.cache_epoch {
+            return None;
+        }
+        cache.retain(|(k, _), _| k.cache_epoch == key.0.cache_epoch && k.sidecar == key.0.sidecar);
         cache.get(key).cloned()
     }
 
     fn store_overview(&self, key: (CacheKey, bool), value: Arc<crate::VaultOverview>) {
+        let mut cache = self.shared.overview_cache.lock().expect("overview cache");
         if self.shared.cache_epoch.load(Ordering::Acquire) != key.0.cache_epoch {
             return;
         }
-        let mut cache = self.shared.overview_cache.lock().expect("overview cache");
-        cache.retain(|(k, _), _| k.cache_epoch == key.0.cache_epoch);
+        cache.retain(|(k, _), _| k.cache_epoch == key.0.cache_epoch && k.sidecar == key.0.sidecar);
         if cache.len() >= MAX_CACHE_ENTRIES && !cache.contains_key(&key) {
             cache.clear();
         }
@@ -1038,16 +1041,19 @@ impl WorkspaceVault {
 
     fn cached_hindsight(&self, key: &CacheKey) -> Option<Arc<crate::HindsightGraphPayload>> {
         let mut cache = self.shared.hindsight_cache.lock().expect("hindsight cache");
-        cache.retain(|k, _| k.cache_epoch == key.cache_epoch);
+        if self.shared.cache_epoch.load(Ordering::Acquire) != key.cache_epoch {
+            return None;
+        }
+        cache.retain(|k, _| k.cache_epoch == key.cache_epoch && k.sidecar == key.sidecar);
         cache.get(key).cloned()
     }
 
     fn store_hindsight(&self, key: CacheKey, value: Arc<crate::HindsightGraphPayload>) {
+        let mut cache = self.shared.hindsight_cache.lock().expect("hindsight cache");
         if self.shared.cache_epoch.load(Ordering::Acquire) != key.cache_epoch {
             return;
         }
-        let mut cache = self.shared.hindsight_cache.lock().expect("hindsight cache");
-        cache.retain(|k, _| k.cache_epoch == key.cache_epoch);
+        cache.retain(|k, _| k.cache_epoch == key.cache_epoch && k.sidecar == key.sidecar);
         if cache.len() >= MAX_CACHE_ENTRIES && !cache.contains_key(&key) {
             cache.clear();
         }
@@ -2502,5 +2508,38 @@ pub(crate) mod tests {
         assert!(reloaded.properties.is_empty(), "reloaded locked note must keep properties empty");
         let unlocked = vault.unlock_note(&locked.id, "strong-passphrase-2026", false).unwrap();
         assert_eq!(unlocked.properties.get("client").map(String::as_str), Some("Maison Horizon"));
+    }
+
+    #[test]
+    fn stale_epoch_cache_store_never_evicts_newer_epoch_entry() {
+        let (_dir, vault) = vault();
+        write(&vault, "Plan", "initial");
+        let stale_ov = vault.overview_arc(false);
+        let stale_hg = vault.hindsight_graph_arc();
+        let stale_key = vault.cache_key();
+
+        // Advance epoch and cache fresh entries under the newer epoch.
+        write(&vault, "Second", "newer");
+        let fresh_ov = vault.overview_arc(false);
+        let fresh_hg = vault.hindsight_graph_arc();
+        assert!(!Arc::ptr_eq(&stale_ov, &fresh_ov));
+        assert!(!Arc::ptr_eq(&stale_hg, &fresh_hg));
+
+        // A late-arriving lookup or store from the older epoch must not evict the newer epoch entries.
+        assert!(vault.cached_overview(&(stale_key, false)).is_none());
+        assert!(vault.cached_hindsight(&stale_key).is_none());
+        vault.store_overview((stale_key, false), Arc::clone(&stale_ov));
+        vault.store_hindsight(stale_key, Arc::clone(&stale_hg));
+
+        assert!(Arc::ptr_eq(&fresh_ov, &vault.overview_arc(false)));
+        assert!(Arc::ptr_eq(&fresh_hg, &vault.hindsight_graph_arc()));
+
+        // A sidecar change without an epoch bump evicts prior sidecar entries on the next store.
+        let mut sf = crate::load_smart_folders(vault.root()).remove(0);
+        sf.id = "sf_sidecar_evict".into();
+        crate::save_smart_folder(vault.root(), sf).unwrap();
+        let updated_ov = vault.overview_arc(false);
+        assert!(!Arc::ptr_eq(&fresh_ov, &updated_ov));
+        assert_eq!(vault.shared.overview_cache.lock().unwrap().len(), 1);
     }
 }

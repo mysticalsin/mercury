@@ -213,7 +213,7 @@ impl WorkspaceVault {
             left.extend(folders.iter().filter_map(|f| inside(f)));
         }
         self.save_folders(&left)?;
-        if moved_any && (sync || !failed.is_empty()) {
+        if (moved_any && sync) || !failed.is_empty() {
             self.bump_cache_epoch();
             let _ = self.sync_index();
         }
