@@ -496,23 +496,23 @@ async fn assistants_need_a_token_and_get_what_it_allows() {
         let body: Value = answer.json().await.unwrap();
         body["result"]["tools"].as_array().map(Vec::len)
     };
-    assert_eq!(count().await, Some(16), "the switch for safe assistants is on in a new vault");
+    assert_eq!(count().await, Some(18), "the switch for safe assistants is on in a new vault");
     let privacy = mercury.get("/api/privacy").await;
     let mut open = privacy.clone();
     let switch = open.as_object().unwrap().keys().find(|k| k.to_lowercase().contains("append")).unwrap().clone();
     open[&switch] = false.into();
     mercury.post("/api/privacy", open).await;
-    assert_eq!(count().await, Some(18));
+    assert_eq!(count().await, Some(20));
     let client = format!("/api/connect/clients/{}", id(&made["client"]));
     assert_eq!(mercury.ask(Method::PATCH, &client, json!({ "access": "read" })).await.0, 200);
-    assert_eq!(count().await, Some(13));
+    assert_eq!(count().await, Some(15));
     let listed = mercury.get("/api/connect/clients").await;
     assert!(listed["clients"][0]["name"] == "My script" && !listed.to_string().contains(token), "{listed}");
-    assert_eq!(mercury.get("/api/connect/tools").await["tools"].as_array().unwrap().len(), 18);
+    assert_eq!(mercury.get("/api/connect/tools").await["tools"].as_array().unwrap().len(), 20);
 
     // Mercury as a server for another Mercury.
     let added = mercury.post("/api/custom-mcp", json!({ "name": "Loopback", "url": format!("{}/mcp", mercury.base), "bearerToken": token })).await;
-    assert_eq!((added["server"]["status"].as_str(), added["server"]["tools"].as_array().unwrap().len()), (Some("connected"), 13), "{added}");
+    assert_eq!((added["server"]["status"].as_str(), added["server"]["tools"].as_array().unwrap().len()), (Some("connected"), 15), "{added}");
 
     assert_eq!(mercury.ask(Method::DELETE, &client, Value::Null).await.0, 200);
     assert_eq!(count().await, None);

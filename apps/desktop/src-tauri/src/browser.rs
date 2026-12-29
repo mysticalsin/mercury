@@ -54,9 +54,9 @@ fn open_folder<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
 
 /// Read at every page: the person or the organization may have switched it on since the window opened.
 /// A window follows links, so it cannot be allowed for one address only.
-/// Off while no folder is known.
+/// Off while no folder is known, except in debug desktop tests (`MERCURY_DEV_SITES`) running without an embedded vault.
 pub fn switched_off<R: Runtime>(app: &AppHandle<R>) -> bool {
-    open_folder(app).is_none_or(|folder| guard::policy::on_device_only(Some(&folder)))
+    open_folder(app).map_or(!testing(), |folder| guard::policy::on_device_only(Some(&folder)))
 }
 
 /// Why there is no window, and what to do about it.
