@@ -42,7 +42,12 @@ const ROLE_TEMPLATES=[
 let fetchedKey='', fetching=false, serverSnap=null, fetchError='', replayTimer=null
 
 function ui(){
-  return s.filters.factory??={layer:'All',q:'',slide:false,replayIndex:null,playing:false}
+  return s.filters.factory??={
+    layer:'All',q:'',slide:false,replayIndex:null,playing:false,
+    stage:'all',inspector:false,recallMode:'recall',recallQuery:'',
+    recallDomain:'',recallFormat:'markdown',recallBusy:false,
+    recallResult:null,recallError:''
+  }
 }
 
 function stopReplay(){
@@ -249,6 +254,10 @@ function localSnapshot(){
   const revertRatePct=totalTerminal?Math.round((reverted/totalTerminal)*1000)/10:0
   const members=(s.ws.members||[]).length||1
   const p=s.posture
+  const buildingCount=progressCards.filter(c=>c.stage==='building').length
+  const verifyingStage=Math.max(0,verifying-buildingCount)
+  const reviewQueueCount=all('knowledge').filter(k=>k.state==='pending'||k.state==='review').length
+  const pipeline=buildPipeline(knowledge+sources+rooms,todo,buildingCount,verifyingStage,completed,reverted,null)
 
   return {
     workspace:{id:s.ws.id,name:s.ws.name,actor:s.ws.actor,role:s.ws.role||'owner',admin:!!s.ws.admin,members},
@@ -275,6 +284,14 @@ function localSnapshot(){
       actionRecordProblems:[]
     },
     vault:{available:false,unlockedNotes:0,lockedNotes:0,meetings:0,openTasks:0,doneTasks:0,automations:0},
+    pipeline,
+    contextEngine:{
+      available:false,engine:'local-fallback',indexedDocs:0,entityCount:0,observationCount:0,
+      mentalModelCount:0,edgeCount:0,lastRecallMs:0,p50RecallMs:0,p95RecallMs:0,
+      cacheHits:0,cacheMisses:0,totalRecalls:0,recentMs:[]
+    },
+    knowledgeImpact:{mostCited:[],reviewQueueCount,staleCount:0,approvedCount:knowledge},
+    repos:[],
     daily:[...dailyMap.values()].sort((a,b)=>a.day.localeCompare(b.day)),
     waffle:waffle.slice(-240),
     board:{todo:todoCards.slice(0,60),inProgress:progressCards.slice(0,60),merged:mergedCards.slice(0,80)},
@@ -282,6 +299,28 @@ function localSnapshot(){
     factoryRoles,
     factoryRoom,
     recentReceipts:[]
+  }
+}
+
+function buildPipeline(intentCount,queued,building,verifyingStage,shipped,reverted,medianCycleMins){
+  const totalWork=queued+building+verifyingStage+shipped+reverted
+  const pct=(num,den)=>den?Math.round((Math.min(num,den)/den)*1000)/10:null
+  const activePlusShipped=building+verifyingStage+shipped
+  const verifiedPlusShipped=verifyingStage+shipped
+  const candidates=[['queued',queued],['building',building],['verifying',verifyingStage]].filter(([,c])=>c>0)
+  candidates.sort((a,b)=>b[1]-a[1])
+  return {
+    stages:[
+      {id:'intent',label:'Intent & Brain',count:intentCount,conversionPct:pct(totalWork,Math.max(intentCount,totalWork))},
+      {id:'queued',label:'Queued',count:queued,conversionPct:pct(activePlusShipped,totalWork)},
+      {id:'building',label:'Building',count:building,conversionPct:pct(verifiedPlusShipped,activePlusShipped)},
+      {id:'verifying',label:'Verifying & Proof',count:verifyingStage,conversionPct:pct(shipped,verifiedPlusShipped+reverted)},
+      {id:'shipped',label:'Shipped',count:shipped,conversionPct:pct(shipped,shipped+reverted)}
+    ],
+    medianCycleMins,
+    activeSlots:building,
+    maxSlots:3,
+    bottleneckStage:candidates[0]?.[0]||null
   }
 }
 
@@ -317,6 +356,12 @@ function applyReplay(data){
     dailyMap.set(day,row)
   }
   const daily=[...dailyMap.values()].sort((a,b)=>a.day.localeCompare(b.day))
+  const slicedTodo=data.board.todo.filter(c=>ids.has(c.id))
+  const slicedProg=data.board.inProgress.filter(c=>ids.has(c.id))
+  const slicedMerged=data.board.merged.filter(c=>ids.has(c.id))
+  const buildingCount=slicedProg.filter(c=>c.stage==='building').length
+  const verifyingStage=Math.max(0,verifying-buildingCount)
+  const intentCount=data.pipeline?.stages?.[0]?.count??((data.summary.knowledge||0)+(data.summary.sources||0)+(data.summary.rooms||0))
   return {
     replaying:true,
     step:idx+1,
@@ -329,12 +374,13 @@ function applyReplay(data){
         completed,verifying,todo,reverted,
         revertRatePct:totalTerm?Math.round((reverted/totalTerm)*1000)/10:0
       },
+      pipeline:buildPipeline(intentCount,todo,buildingCount,verifyingStage,completed,reverted,data.pipeline?.medianCycleMins??null),
       daily,
       waffle:slice,
       board:{
-        todo:data.board.todo.filter(c=>ids.has(c.id)),
-        inProgress:data.board.inProgress.filter(c=>ids.has(c.id)),
-        merged:data.board.merged.filter(c=>ids.has(c.id))
+        todo:slicedTodo,
+        inProgress:slicedProg,
+        merged:slicedMerged
       }
     }
   }
@@ -467,9 +513,194 @@ function rolePipeline(roles){
   </section>`
 }
 
+function pipelineStrip(pipeline){
+  if(!pipeline||!pipeline.stages?.length)return ''
+  const st=ui()
+  const activeStage=st.stage||'all'
+  const maxSlots=Math.max(1,pipeline.maxSlots||3)
+  const activeSlots=Math.max(0,pipeline.activeSlots||0)
+  const slotPips=Array.from({length:maxSlots},(_,i)=>`<i class="fac-slot-pip ${i<activeSlots?'busy':''}" aria-hidden="true"></i>`).join('')
+  const cycleText=pipeline.medianCycleMins!=null?`${Number(pipeline.medianCycleMins).toFixed(1)}m cycle`:'No cycle data'
+  return `<section class="fac-pipeline" aria-label="Five-stage software delivery pipeline">
+    <div class="fac-pipeline-track" role="group" aria-label="Filter board by delivery stage">
+      ${pipeline.stages.map((stage,idx)=>{
+        const selected=activeStage===stage.id
+        const bottleneck=pipeline.bottleneckStage===stage.id
+        const conv=stage.conversionPct!=null?`${Number(stage.conversionPct).toFixed(1)}%`:'—'
+        const arrow=idx>0?`<span class="fac-stage-arrow" aria-hidden="true">→<small>${conv}</small></span>`:''
+        return `${arrow}<button type="button" class="fac-stage-node ${selected?'active':''} ${bottleneck?'bottleneck':''}" data-cmd="factory-stage" data-key="${h(stage.id)}" aria-pressed="${selected}">
+          <span class="fac-stage-head">
+            <span class="fac-stage-name">${h(stage.label)}</span>
+            ${bottleneck?'<span class="fac-bottleneck-tag">Bottleneck</span>':''}
+          </span>
+          <span class="fac-stage-vals">
+            <strong class="fac-stage-count">${Number(stage.count||0).toLocaleString()}</strong>
+            <small class="fac-stage-conv">${conv}</small>
+          </span>
+        </button>`
+      }).join('')}
+    </div>
+    <div class="fac-pipeline-meta">
+      <span class="fac-meta-chip" title="Parallel agent build slots in use">${slotPips}<span>${activeSlots}/${maxSlots} slots</span></span>
+      <span class="fac-meta-chip" title="Median completed run cycle time">${h(cycleText)}</span>
+      ${activeStage!=='all'?button('Clear stage','factory-stage','all','fac-mini-btn'):''}
+    </div>
+  </section>`
+}
+
+function intelStrip(ce,ki,repos){
+  const engine=ce||{}
+  const impact=ki||{}
+  const repoList=Array.isArray(repos)?repos:[]
+  const hits=engine.cacheHits||0, misses=engine.cacheMisses||0
+  const hitRate=hits+misses?Math.round((hits/(hits+misses))*100):0
+  const p50=Number(engine.p50RecallMs||0).toFixed(1)
+  const p95=Number(engine.p95RecallMs||0).toFixed(1)
+  const cited=Array.isArray(impact.mostCited)?impact.mostCited:[]
+  const reviewCount=impact.reviewQueueCount||0
+  const staleCount=impact.staleCount||0
+  return `<section class="fac-intel-grid" aria-label="Hindsight context engine and knowledge impact">
+    <article class="fac-panel fac-ce-card">
+      <header class="fac-panel-head">
+        <div class="flex">${icon('Sparkles',14)}<span class="fac-label">Hindsight Context Engine</span></div>
+        ${button(icon('Search',12)+'Recall / Reflect','factory-inspector','','fac-mini-btn')}
+      </header>
+      <div class="fac-ce-main">
+        <div class="fac-ce-metrics">
+          <div class="fac-ce-latency">
+            <strong>${engine.available?`${p50} ms`:'Standby'}</strong>
+            <small>${engine.available?`p50 · ${p95} ms p95${hitRate?` · ${hitRate}% cache`:''}`:'Open local vault to warm 4-way index'}</small>
+          </div>
+          <div class="fac-ce-counts">
+            <span>${Number(engine.indexedDocs||0)} docs</span>
+            <span>${Number(engine.entityCount||0)} entities</span>
+            <span>${Number(engine.mentalModelCount||0)} models</span>
+            <span>${Number(engine.edgeCount||0)} edges</span>
+          </div>
+        </div>
+        ${sparklineSvg((engine.recentMs||[]).length?engine.recentMs:[0,0],'#5eead4','area')}
+      </div>
+    </article>
+
+    <article class="fac-panel fac-impact-card">
+      <header class="fac-panel-head">
+        <div class="flex">${icon('Brain',14)}<span class="fac-label">Knowledge Impact &amp; Repos</span></div>
+        <div class="fac-impact-pills">
+          ${button(`${reviewCount} in review`,'go','brain','fac-mini-btn'+(reviewCount?' warn':''))}
+          ${staleCount?`<span class="fac-stale-tag">${staleCount} stale</span>`:''}
+        </div>
+      </header>
+      <div class="fac-impact-body">
+        ${cited.length
+          ?`<div class="fac-cited-list">${cited.slice(0,3).map(item=>button(`<span class="clip">${h(item.title)}</span><small>${item.citations}×</small>`,'knowledge',item.id,'fac-cited-chip')).join('')}</div>`
+          :`<small class="fac-sub">Citations appear here as agents reference approved Brain notes.</small>`}
+        ${repoList.length
+          ?`<div class="fac-repo-chips">${repoList.slice(0,3).map(r=>button(`${icon('GitBranch',12)}<strong>${h(r.name||r.repoName)}</strong><span>${h(r.branch||'main')}</span><small>${Number(r.symbolsCount||0)} sym${r.dirtyCount?` · ${r.dirtyCount} dirty`:''}</small>`,'go','code','fac-repo-chip')).join('')}</div>`
+          :`<div class="fac-repo-chips">${button(`${icon('GitBranch',12)}<span>Open Code &amp; Worktrees</span>`,'go','code','fac-repo-chip')}</div>`}
+      </div>
+    </article>
+  </section>`
+}
+
+function recallInspector(){
+  const st=ui()
+  if(!st.inspector)return ''
+  const res=st.recallResult
+  const isReflect=res&&typeof res.summary==='string'
+  const items=isReflect?(res.citations||[]):(res?.evidence||[])
+  const contradictions=res?.contradictions||[]
+  const missing=res?.missingEntities||[]
+  const channels=res?.channelsUsed||[]
+  const domains=[['','All domains'],['engineering','Engineering'],['security','Security'],['product','Product'],['finance','Finance'],['legal','Legal'],['ops','Ops'],['personal','Personal']]
+
+  return `<section class="fac-inspector" aria-label="Embedded Hindsight Recall and Reflect Inspector">
+    <header class="fac-inspector-head">
+      <div class="flex">${icon('Sparkles',15)}<strong>Hindsight Recall &amp; Reflect Inspector</strong><small class="fac-sub">4-way BM25 · Vector · Graph · Temporal + MMR</small></div>
+      ${ib('X','Close inspector','factory-inspector','','fac-ctrl',15)}
+    </header>
+    <div class="fac-inspector-bar">
+      <label class="fac-search fac-inspector-search">${icon('Search',14)}<input type="search" data-factory-recall-input data-focus="factory-recall-input" placeholder="Query notes, Brain, meetings, decisions, or repo symbols…" value="${h(st.recallQuery||'')}" aria-label="Hindsight recall query"></label>
+      <select class="fac-inspector-select" data-factory-recall-domain aria-label="Filter domain">
+        ${domains.map(([val,label])=>`<option value="${val}" ${st.recallDomain===val?'selected':''}>${label}</option>`).join('')}
+      </select>
+      <select class="fac-inspector-select" data-factory-recall-format aria-label="Output format">
+        <option value="markdown" ${st.recallFormat!=='xml'?'selected':''}>Markdown</option>
+        <option value="xml" ${st.recallFormat==='xml'?'selected':''}>XML</option>
+      </select>
+      ${button(icon('Search',13)+'Recall','factory-recall','',st.recallMode!=='reflect'?'primary fac-action':'btn fac-action',st.recallBusy?'disabled':'')}
+      ${button(icon('Brain',13)+'Reflect','factory-reflect','',st.recallMode==='reflect'?'primary fac-action':'btn fac-action',st.recallBusy?'disabled':'')}
+    </div>
+    <div class="fac-inspector-out">
+      ${st.recallBusy?`<div class="fac-inspector-state" role="status">Running pure-Rust 4-way Hindsight ${st.recallMode==='reflect'?'reflection':'recall'}…</div>`
+        :st.recallError?`<div class="fac-proof-warn" role="alert">${h(st.recallError)}</div>`
+        :!res?`<div class="fac-inspector-state">Enter a question or topic to retrieve cited evidence, detect superseded ADRs/decisions, copy a bounded context pack for Claude/Codex/Cursor, or dispatch a cited ticket to Builder.</div>`
+        :`<div class="fac-inspector-res">
+            <div class="fac-inspector-meta">
+              <span class="fac-conf ${h(res.confidence||'low')}">Confidence: <b>${h(res.confidence||'low')}</b>${typeof res.confidenceScore==='number'?` (${Math.round(res.confidenceScore*100)}%)`:''}</span>
+              <span class="fac-meta-chip">${Number(res.elapsedMs||0).toFixed(1)} ms</span>
+              ${typeof res.estimatedTokens==='number'?`<span class="fac-meta-chip">${res.estimatedTokens}/${res.tokenBudget||4000} tok</span>`:''}
+              ${channels.map(ch=>`<span class="fac-chan-pill">${h(ch.toUpperCase())}</span>`).join('')}
+              <span class="fill"></span>
+              ${button(icon('Copy',12)+'Copy for Claude / Codex / Cursor','factory-copy-context','','fac-mini-btn')}
+              ${button(icon('Send',12)+'Dispatch to Builder','factory-dispatch-cited','','fac-mini-btn ok')}
+            </div>
+            ${contradictions.length?`<div class="fac-contradictions" role="alert">
+              <div class="fac-contradictions-head">${icon('TriangleAlert',14)}<strong>Supersession &amp; Contradiction Alerts (${contradictions.length})</strong></div>
+              ${contradictions.map(c=>`<div class="fac-contradiction-row">
+                <span class="fac-contradiction-old">${h(c.olderTitle)}${c.olderDate?` (${h(c.olderDate)})`:''}</span>
+                <span aria-hidden="true">→</span>
+                <strong class="fac-contradiction-new">${h(c.newerTitle)}${c.newerDate?` (${h(c.newerDate)})`:''}</strong>
+                <small>${h(c.reason)}</small>
+              </div>`).join('')}
+            </div>`:''}
+            ${missing.length?`<div class="fac-missing"><span>Knowledge gaps:</span>${missing.map(m=>`<span class="fac-missing-pill">${h(m)}</span>`).join('')}</div>`:''}
+            ${isReflect?`<div class="fac-reflect-brief">
+              <p class="fac-reflect-summary">${h(res.summary)}</p>
+              <div class="fac-reflect-cols">
+                ${(res.decisions||[]).length?`<div><h5>Decisions</h5><ul>${res.decisions.map(d=>`<li>${h(d)}</li>`).join('')}</ul></div>`:''}
+                ${(res.openRisks||[]).length?`<div><h5>Open risks</h5><ul>${res.openRisks.map(r=>`<li>${h(r)}</li>`).join('')}</ul></div>`:''}
+                ${(res.worldFacts||[]).length?`<div><h5>World facts</h5><ul>${res.worldFacts.map(f=>`<li>${h(f)}</li>`).join('')}</ul></div>`:''}
+                ${(res.observations||[]).length?`<div><h5>Observations</h5><ul>${res.observations.map(o=>`<li>${h(o)}</li>`).join('')}</ul></div>`:''}
+              </div>
+            </div>`:''}
+            ${items.length?`<div class="fac-evidence-list">
+              ${items.slice(0,8).map(ev=>`<article class="fac-ev-card">
+                <header class="fac-ev-head">
+                  <span class="fac-id">[${ev.citation}]</span>
+                  <strong>${h(ev.title)}</strong>
+                  <span class="fac-layer-tag">${h(ev.factType||ev.kind||'evidence')}</span>
+                  ${ev.hop?`<span class="fac-chan-pill">${ev.hop}-hop${ev.via?` via ${h(ev.via)}`:''}</span>`:''}
+                  ${ev.supersededBy?`<span class="fac-stale-tag">Superseded</span>`:''}
+                  ${ev.quarantined?`<span class="fac-stale-tag">Quarantined</span>`:''}
+                </header>
+                <p class="fac-ev-excerpt">${h(ev.excerpt||'')}</p>
+              </article>`).join('')}
+            </div>`:`<div class="fac-inspector-state">No matching evidence found in unlocked notes, Brain, or connected repos.</div>`}
+          </div>`}
+    </div>
+  </section>`
+}
+
+function filterBoardByStage(board,stage){
+  if(!stage||stage==='all'||stage==='intent')return board
+  const keep=card=>{
+    if(stage==='queued')return card.stage==='queued'
+    if(stage==='building')return card.stage==='building'
+    if(stage==='verifying')return card.stage==='verifying'||card.stage==='needs-you'
+    if(stage==='shipped')return card.stage==='verified'
+    return true
+  }
+  return {
+    todo:(board.todo||[]).filter(keep),
+    inProgress:(board.inProgress||[]).filter(keep),
+    merged:(board.merged||[]).filter(keep)
+  }
+}
+
 function kanbanCard(c,colKey){
   const catClass=c.category.toLowerCase()
   const ownTodo=c.kind==='todo'&&c.isMine!==false
+  const canDistill=c.kind==='job'&&(c.stage==='verified'||c.stage==='failed')
   const inlineActions=ownTodo&&colKey==='todo'
     ?`<div class="fac-ticket-actions">
         ${button(icon('Play',11)+'Run','factory-run-card',c.id,'fac-mini-btn',`aria-label="Run ${h(c.title)} with an agent"`)}
@@ -478,6 +709,10 @@ function kanbanCard(c,colKey){
     :ownTodo&&colKey==='done'
     ?`<div class="fac-ticket-actions">
         ${button(icon('RotateCcw',11)+'Reopen','factory-reopen',c.id,'fac-mini-btn',`aria-label="Reopen ${h(c.title)}"`)}
+      </div>`
+    :canDistill
+    ?`<div class="fac-ticket-actions">
+        ${button(icon('Sparkles',11)+'Distill','factory-distill',c.id,'fac-mini-btn',`aria-label="Distill learnings from ${h(c.title)} into Brain review queue"`)}
       </div>`
     :''
   return `<article class="fac-ticket ${h(c.stage)}" data-factory-card="${h(c.id)}">
@@ -540,6 +775,7 @@ export function factoryPage(){
   const missingRoles=raw.factoryRoles.filter(r=>!r.installed).length
   const roomReady=!!raw.factoryRoom?.exists
   const heading=/factory/i.test(view.workspace.name)?view.workspace.name:`${view.workspace.name} Software Factory`
+  const board=filterBoardByStage(view.board,st.stage)
 
   return frame('',`<div class="fac-shell ${st.slide?'is-slide':''}">
     <header class="fac-header">
@@ -564,6 +800,7 @@ export function factoryPage(){
           <span class="fac-date-pill">${h(rangeLabel)}</span>
           ${replaying?button('Live','factory-live','','fac-live-reset'):''}
         </div>
+        ${button(icon('Sparkles',14)+'Recall','factory-inspector','',st.inspector?'primary fac-action':'btn fac-action',`aria-pressed="${!!st.inspector}"`)}
         ${button(icon('Plus',14)+'Dispatch','factory-dispatch','','btn fac-action')}
         ${missingRoles||!roomReady
           ?button(icon('Bot',14)+(missingRoles?`4-Bot Setup (${4-missingRoles}/4)`:'Create Factory Room'),'factory-setup','','btn fac-action')
@@ -572,6 +809,9 @@ export function factoryPage(){
         ${button(icon(st.slide?'Minimize2':'Presentation',14)+(st.slide?'Exit slide':'Slide view'),'factory-slide','',st.slide?'primary fac-action':'btn fac-action',`aria-pressed="${!!st.slide}"`)}
       </div>
     </header>
+
+    ${pipelineStrip(view.pipeline)}
+    ${recallInspector()}
 
     <div class="fac-body" data-scroll="factory-body">
       <div class="fac-left">
@@ -602,6 +842,7 @@ export function factoryPage(){
           </article>
         </section>
 
+        ${intelStrip(view.contextEngine,view.knowledgeImpact,view.repos)}
         ${rolePipeline(view.factoryRoles)}
         ${waffleGrid(view.waffle,sum)}
         ${dailyChart(view.daily)}
@@ -609,9 +850,9 @@ export function factoryPage(){
       </div>
 
       <section class="fac-kanban" aria-label="Live factory board">
-        ${kanbanColumn('Todo','todo',view.board.todo,'factory-todo','Queue is clear','Add a scoped task or let your Lead planner split an objective into tickets.',button(icon('Plus',13)+'Dispatch task','factory-dispatch','','btn'))}
-        ${kanbanColumn('In Progress','progress',view.board.inProgress,'factory-progress','No active builds','Running agents, verifications, and approval gates stream here live.')}
-        ${kanbanColumn('Completed','done',view.board.merged,'factory-done','No verified runs yet','Finished runs, proof receipts, and completed tasks land here.')}
+        ${kanbanColumn('Todo','todo',board.todo,'factory-todo','Queue is clear','Add a scoped task or let your Lead planner split an objective into tickets.',button(icon('Plus',13)+'Dispatch task','factory-dispatch','','btn'))}
+        ${kanbanColumn('In Progress','progress',board.inProgress,'factory-progress','No active builds','Running agents, verifications, and approval gates stream here live.')}
+        ${kanbanColumn('Completed','done',board.merged,'factory-done','No verified runs yet','Finished runs, proof receipts, and completed tasks land here.')}
       </section>
     </div>
   </div>`,'factory')
@@ -638,6 +879,32 @@ async function syncFactory(){
   }
 }
 
+async function runContextQuery(mode){
+  const st=ui()
+  const query=(st.recallQuery||'').trim()
+  if(!query){
+    st.recallError='Enter a query or topic to search your Second Brain and workspace.'
+    draw()
+    return
+  }
+  st.recallMode=mode
+  st.recallBusy=true
+  st.recallError=''
+  draw()
+  try{
+    const payload=mode==='reflect'
+      ?{topic:query,format:st.recallFormat||'markdown',...(st.recallDomain?{domain:st.recallDomain}:{}),includeRepos:true}
+      :{query,format:st.recallFormat||'markdown',...(st.recallDomain?{domain:st.recallDomain}:{}),includeGraph:true,includeRepos:true}
+    st.recallResult=await api(path()+(mode==='reflect'?'/context/reflect':'/context/pack'),payload)
+    fetchedKey=''
+  }catch(err){
+    st.recallError=err?.message||'Could not run Hindsight recall.'
+  }finally{
+    st.recallBusy=false
+    draw()
+  }
+}
+
 afterDraw(()=>{
   const app=$('#app')
   const slideOn=s.page==='factory'&&!!ui().slide
@@ -654,14 +921,35 @@ document.addEventListener('input',e=>{
     stopReplay()
     ui().replayIndex=Number(e.target.value)
     draw()
+  }else if(e.target?.matches?.('[data-factory-recall-input]')){
+    ui().recallQuery=e.target.value
+  }
+})
+
+document.addEventListener('change',e=>{
+  if(e.target?.matches?.('[data-factory-recall-domain]')){
+    ui().recallDomain=e.target.value
+  }else if(e.target?.matches?.('[data-factory-recall-format]')){
+    ui().recallFormat=e.target.value
   }
 })
 
 document.addEventListener('keydown',e=>{
   if(s.page!=='factory'||e.defaultPrevented||$('#dialog[open]')||$('#popover'))return
+  if(e.target?.matches?.('[data-factory-recall-input]')&&e.key==='Enter'){
+    e.preventDefault()
+    void runContextQuery(ui().recallMode||'recall')
+    return
+  }
   if(e.key==='Escape'&&ui().slide){
     e.preventDefault()
     ui().slide=false
+    draw()
+    return
+  }
+  if(e.key==='Escape'&&ui().inspector){
+    e.preventDefault()
+    ui().inspector=false
     draw()
     return
   }
@@ -675,6 +963,74 @@ document.addEventListener('keydown',e=>{
 on('factory-layer',layer=>{ui().layer=layer;draw()})
 on('factory-slide',()=>{ui().slide=!ui().slide;draw()})
 on('factory-live',()=>{stopReplay();ui().replayIndex=null;draw()})
+
+on('factory-stage',stage=>{
+  const st=ui()
+  st.stage=(stage==='all'||st.stage===stage)?'all':stage
+  if(st.stage==='intent')st.layer='Intent'
+  else if(st.stage==='all'&&st.layer==='Intent')st.layer='All'
+  draw()
+})
+
+on('factory-inspector',key=>{
+  const st=ui()
+  if(key==='open'){
+    st.inspector=true
+    if(s.page!=='factory'){navigate('factory');return}
+  }else{
+    st.inspector=!st.inspector
+  }
+  draw()
+})
+
+on('factory-recall',()=>runContextQuery('recall'))
+on('factory-reflect',()=>runContextQuery('reflect'))
+
+on('factory-copy-context',async ()=>{
+  const text=ui().recallResult?.formattedPrompt||''
+  if(!text){toast('Run Recall or Reflect first');return}
+  try{
+    await navigator.clipboard?.writeText(text)
+    toast('Copied Hindsight context pack for external LLMs')
+  }catch{
+    toast('Could not access clipboard')
+  }
+})
+
+on('factory-dispatch-cited',async ()=>{
+  const st=ui()
+  const res=st.recallResult
+  if(!res){toast('Run Recall or Reflect first');return}
+  const topic=(st.recallQuery||res.query||res.topic||'Hindsight context task').trim()
+  const items=res.evidence||res.citations||[]
+  const citedTitles=items.slice(0,5).map(ev=>`[${ev.citation}] ${ev.title}`).join('\n')
+  const details=[
+    citedTitles?`Cited context:\n${citedTitles}`:'',
+    res.formattedPrompt?res.formattedPrompt.slice(0,3000):''
+  ].filter(Boolean).join('\n\n')
+  await action('todo.create',{
+    title:clip(`Implement: ${topic}`,140),
+    text:details,
+    due:'',
+    zone:userZone()
+  },{nonce:crypto.randomUUID()})
+  fetchedKey=''
+  toast('Dispatched cited ticket to Builder queue')
+  draw()
+})
+
+on('factory-distill',async id=>{
+  if(!id)return
+  const res=await action('brain.distill',{jobId:id})
+  fetchedKey=''
+  if(res?.deduplicated){
+    toast('Run already distilled · open Brain review queue')
+  }else{
+    const count=res?.count??(res?.ids?.length||1)
+    toast(`Distilled ${count} candidate${count===1?'':'s'} into Brain review queue`)
+  }
+  draw()
+})
 
 on('factory-step',delta=>{
   const total=(currentData().waffle||[]).length

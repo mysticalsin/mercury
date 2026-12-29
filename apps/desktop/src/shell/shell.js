@@ -178,7 +178,8 @@ on('diagnostics',async ()=>{
 function searchable(q) {
   const targets=[
     ['Today','go','today','Sun'],
-    ['Software Factory','go','factory','Factory','Factory slide showcase kanban telemetry'],
+    ['Software Factory','go','factory','Factory','Factory slide showcase kanban telemetry pipeline'],
+    ['Recall context','factory-inspector','open','Sparkles','Hindsight 4-way recall reflect contradictions memory context'],
     ...destinations.map((v,i)=>[v,'go',v.toLowerCase(),nav[i][0]]),
     ...mindShown().map(([k,v])=>[v.label,'go','mind/'+k,v.icon,'Mercury mind','Mercury mind']),
     ...Object.values(shownSettings()).flatMap(group=>Object.entries(group).map(([k,v])=>[v,'go','settings/'+k,'Settings'])),

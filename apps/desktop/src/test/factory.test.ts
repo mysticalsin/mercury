@@ -73,6 +73,47 @@ const factoryPayload = {
     { role: "gardener", title: "Gardener", job: "Turns repeated mistakes into rules", installed: false, agentId: "", agentName: "", runs: 0, status: "Not hired" },
   ],
   factoryRoom: { exists: false, roomId: "", roomName: "", agentCount: 0, hasRules: false },
+  pipeline: {
+    stages: [
+      { id: "intent", label: "Intent & Brain", count: 18, conversionPct: 100.0 },
+      { id: "queued", label: "Queued", count: 2, conversionPct: 95.8 },
+      { id: "building", label: "Building", count: 1, conversionPct: 97.8 },
+      { id: "verifying", label: "Verifying & Proof", count: 2, conversionPct: 93.3 },
+      { id: "shipped", label: "Shipped", count: 42, conversionPct: 97.7 },
+    ],
+    medianCycleMins: 14.5,
+    activeSlots: 1,
+    maxSlots: 3,
+    bottleneckStage: "verifying",
+  },
+  contextEngine: {
+    available: true,
+    engine: "hindsight-4way-mmr",
+    indexedDocs: 48,
+    entityCount: 19,
+    observationCount: 11,
+    mentalModelCount: 4,
+    edgeCount: 62,
+    lastRecallMs: 2.1,
+    p50RecallMs: 2.4,
+    p95RecallMs: 4.1,
+    cacheHits: 14,
+    cacheMisses: 2,
+    totalRecalls: 16,
+    recentMs: [3.2, 2.8, 2.4, 2.1, 4.1, 2.3],
+  },
+  knowledgeImpact: {
+    mostCited: [
+      { id: "k-adr-42", title: "ADR-042 Pure-Rust Hindsight Recall", area: "Playbooks", citations: 9 },
+      { id: "k-sec-12", title: "Fail-Closed Tenant Isolation", area: "Learnings", citations: 5 },
+    ],
+    reviewQueueCount: 3,
+    staleCount: 1,
+    approvedCount: 14,
+  },
+  repos: [
+    { name: "mercury", repoName: "mercury", path: "/tmp/mercury", branch: "tony/join-next", headSha: "a8b77b6", dirtyCount: 0, symbolsCount: 142, docsCount: 12, scannedFiles: 88 },
+  ],
   recentReceipts: [
     { seq: 38, at: 1766793600000, kind: "approval", agent: "Builder", destination: "local", decision: "approved", outcome: "ok", chainPrefix: "9f8e7d6c5b4a" },
   ],
@@ -93,6 +134,110 @@ function answer(path: string): unknown {
   if (path === "w/studio/action/todo.decide") return { id: "t1", version: 4, state: "done" };
   if (path === "w/studio/action/agent.hire") return { id: "a-new-" + sent.length, name: "Specialist" };
   if (path === "w/studio/action/room.save") return { id: "r-factory", name: "Software Factory" };
+  if (path === "w/studio/action/brain.distill") {
+    return { jobId: "j3", ids: ["k-distilled-1"], created: ["k-distilled-1"], existing: [], deduplicated: false, count: 1, candidates: [] };
+  }
+  if (path === "w/studio/context/pack") {
+    return {
+      query: "auth migration strategy",
+      engine: "hindsight-4way-mmr",
+      elapsedMs: 2.3,
+      format: "markdown",
+      tokenBudget: 4000,
+      estimatedTokens: 320,
+      confidence: "high",
+      confidenceScore: 0.91,
+      channelsUsed: ["bm25", "vector", "graph", "temporal"],
+      entities: [{ id: "e1", canonicalName: "Auth Gateway", entityType: "service", mentionCount: 6, summary: "Handles scoped tokens", lastSeen: "2026-12-28", coOccurring: ["SQLite"] }],
+      mentalModels: [{ id: "m1", name: "Engineering", domain: "engineering", summary: "Pure Rust zero-sidecar core.", status: "active", openRisks: [], refreshedAt: "2026-12-28" }],
+      evidence: [
+        {
+          citation: 1,
+          id: "n-adr-42",
+          kind: "note",
+          factType: "decision",
+          title: "ADR-042 Pure-Rust Hindsight Recall",
+          path: "ADR-042.md",
+          excerpt: "Use 4-way RRF + MMR rerank in Rust with zero locked-note leakage.",
+          occurredAt: "2026-12-27",
+          updatedAt: "2026-12-28",
+          score: 0.94,
+          channels: ["bm25", "vector", "graph"],
+          hop: 0,
+          quarantined: false,
+          secretsRedacted: 0,
+          estimatedTokens: 110,
+        },
+      ],
+      contradictions: [
+        {
+          entity: "Auth Gateway",
+          olderId: "n-adr-19",
+          olderTitle: "ADR-019 Legacy Cookie Auth",
+          olderDate: "2025-11-01",
+          newerId: "n-adr-42",
+          newerTitle: "ADR-042 Pure-Rust Hindsight Recall",
+          newerDate: "2026-12-27",
+          reason: "ADR-042 explicitly supersedes ADR-019",
+        },
+      ],
+      missingEntities: ["ZeroTrustProxy"],
+      quarantinedCount: 0,
+      secretsRedacted: 0,
+      formattedPrompt: "<mercury_context>\n[1] ADR-042 Pure-Rust Hindsight Recall\n</mercury_context>",
+    };
+  }
+  if (path === "w/studio/context/reflect") {
+    return {
+      topic: "auth migration strategy",
+      engine: "hindsight-4way-mmr",
+      elapsedMs: 3.1,
+      confidence: "high",
+      confidenceScore: 0.89,
+      summary: "Auth Gateway moved to pure-Rust scoped session tokens per ADR-042.",
+      worldFacts: ["Auth Gateway validates every loopback and server-door request."],
+      experiences: ["Completed enterprise isolation verification run."],
+      observations: ["Cache hit rate exceeded 87% across warm recalls."],
+      decisions: ["ADR-042 supersedes ADR-019 for authentication."],
+      openRisks: ["ZeroTrustProxy documentation is not yet indexed."],
+      entities: [],
+      mentalModels: [],
+      contradictions: [
+        {
+          entity: "Auth Gateway",
+          olderId: "n-adr-19",
+          olderTitle: "ADR-019 Legacy Cookie Auth",
+          olderDate: "2025-11-01",
+          newerId: "n-adr-42",
+          newerTitle: "ADR-042 Pure-Rust Hindsight Recall",
+          newerDate: "2026-12-27",
+          reason: "ADR-042 explicitly supersedes ADR-019",
+        },
+      ],
+      missingEntities: ["ZeroTrustProxy"],
+      citations: [
+        {
+          citation: 1,
+          id: "n-adr-42",
+          kind: "note",
+          factType: "decision",
+          title: "ADR-042 Pure-Rust Hindsight Recall",
+          path: "ADR-042.md",
+          excerpt: "Use 4-way RRF + MMR rerank in Rust.",
+          occurredAt: "2026-12-27",
+          updatedAt: "2026-12-28",
+          score: 0.94,
+          channels: ["bm25", "graph"],
+          hop: 1,
+          via: "Auth Gateway",
+          quarantined: false,
+          secretsRedacted: 0,
+          estimatedTokens: 90,
+        },
+      ],
+      formattedPrompt: "<mercury_reflect>\nSummary: Auth Gateway moved to ADR-042.\n</mercury_reflect>",
+    };
+  }
   return {};
 }
 
@@ -197,4 +342,77 @@ it("dispatches a real scoped ticket and hires missing 4-Bot Factory specialists 
     expect(payload.tools).toEqual(["Brain", "Attachments", "Artifacts", "Drafts", "Memory", "Delegation"]);
   }
   await waitFor(() => expect(sent.some(([p, b]) => p === "w/studio/action/room.save" && b.name === "Software Factory")).toBe(true));
+});
+
+it("renders 5-stage delivery pipeline with conversion rates, replay sync, knowledge impact, and stage filtering", async () => {
+  const stages = qa(".fac-stage-node");
+  expect(stages).toHaveLength(5);
+  expect(q(".fac-pipeline").textContent).toContain("Intent & Brain");
+  expect(q(".fac-pipeline").textContent).toContain("Verifying & Proof");
+  expect(q(".fac-pipeline").textContent).toContain("1/3");
+  expect(q(".fac-pipeline").textContent).toContain("14.5m");
+  expect(q('[data-cmd="factory-stage"][data-key="verifying"]').classList.contains("bottleneck")).toBe(true);
+
+  // Hindsight Context Engine & Knowledge Impact telemetry
+  expect(q(".fac-intel-grid").textContent).toContain("2.4 ms");
+  expect(q(".fac-intel-grid").textContent).toContain("19 entities");
+  expect(q(".fac-intel-grid").textContent).toContain("ADR-042 Pure-Rust Hindsight Recall");
+  expect(q(".fac-intel-grid").textContent).toContain("3 in review");
+  expect(q(".fac-intel-grid").textContent).toContain("tony/join-next");
+
+  // Stage filtering narrows Kanban to matching stage and resets cleanly
+  fireEvent.click(q('[data-cmd="factory-stage"][data-key="verifying"]'));
+  await waitFor(() => expect(q('[data-cmd="factory-stage"][data-key="verifying"]').getAttribute("aria-pressed")).toBe("true"));
+  expect(q(".fac-kanban").textContent).toContain("Verify enterprise isolation");
+  expect(q(".fac-kanban").textContent).not.toContain("Cut cold launch by 100 ms");
+
+  fireEvent.click(q('[data-cmd="factory-stage"][data-key="verifying"]'));
+  await waitFor(() => expect(q(".fac-kanban").textContent).toContain("Cut cold launch by 100 ms"));
+
+  // Replay synchronizes pipeline shipped count cleanly
+  fireEvent.click(q('[data-cmd="factory-step"][data-key="-1"]'));
+  await waitFor(() => expect(q('[data-cmd="factory-stage"][data-key="shipped"] .fac-stage-count').textContent).toBe("1"));
+  fireEvent.click(q('[data-cmd="factory-live"]'));
+  await waitFor(() => expect(q('[data-cmd="factory-stage"][data-key="shipped"] .fac-stage-count').textContent).toBe("42"));
+});
+
+it("runs embedded Hindsight Recall & Reflect inspector, shows contradiction alerts, dispatches cited Builder ticket, and distills a completed run", async () => {
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+  fireEvent.click(q('[data-cmd="factory-inspector"]'));
+  const recallInput = await waitFor(() => {
+    const el = q("[data-factory-recall-input]") as HTMLInputElement | null;
+    expect(el).not.toBeNull();
+    return el!;
+  });
+  fireEvent.input(recallInput, { target: { value: "auth migration strategy" } });
+  fireEvent.click(q('[data-cmd="factory-recall"]'));
+
+  await waitFor(() => expect(q(".fac-inspector-out").textContent).toContain("ADR-042 Pure-Rust Hindsight Recall"));
+  expect(q(".fac-inspector-out").textContent).toContain("ADR-019 Legacy Cookie Auth");
+  expect(q(".fac-inspector-out").textContent).toContain("ZeroTrustProxy");
+  expect(q(".fac-inspector-out").textContent).toContain("high");
+  expect(sent.some(([p, b]) => p === "w/studio/context/pack" && b.query === "auth migration strategy")).toBe(true);
+
+  // Copy for external LLMs (Claude / Codex / Cursor)
+  fireEvent.click(q('[data-cmd="factory-copy-context"]'));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("<mercury_context>")));
+
+  // Dispatch cited ticket to Builder queue
+  fireEvent.click(q('[data-cmd="factory-dispatch-cited"]'));
+  await waitFor(() => expect(sent.some(([p, b]) => p === "w/studio/action/todo.create" && String(b.title).includes("auth migration strategy") && String(b.text).includes("ADR-042"))).toBe(true));
+
+  // Switch to Reflect synthesis
+  fireEvent.click(q('[data-cmd="factory-reflect"]'));
+  await waitFor(() => expect(q(".fac-inspector-out").textContent).toContain("Auth Gateway moved to pure-Rust scoped session tokens"));
+  expect(sent.some(([p, b]) => p === "w/studio/context/reflect" && b.topic === "auth migration strategy")).toBe(true);
+
+  // Distill a completed run into the Brain review queue
+  fireEvent.click(q('[data-cmd="factory-distill"][data-key="j3"]'));
+  await waitFor(() => expect(sent.some(([p, b]) => p === "w/studio/action/brain.distill" && b.jobId === "j3")).toBe(true));
+
+  // Close inspector cleanly
+  fireEvent.click(q('[data-cmd="factory-inspector"]'));
+  await waitFor(() => expect(document.querySelector(".fac-inspector")).toBeNull());
 });

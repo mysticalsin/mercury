@@ -29,7 +29,7 @@ export const areas={
 }
 export const sourceIcons={Memory:'FileText',Webpage:'Globe',File:'Files',Imported:'Download'}
 export const known=area=>all('knowledge').filter(k=>(!area||k.area===area)&&k.state==='approved'&&get(k.source)?.enabled).sort((a,b)=>b.updated-a.updated)
-export const pending=()=>all('knowledge').filter(k=>k.state==='pending')
+export const pending=()=>all('knowledge').filter(k=>k.state==='pending'||k.state==='review')
 export const mayManage=k=>k.scope==='workspace'?s.ws.admin:mine(k)
 export const mayReview=k=>mayManage(k)||k.room&&mine(get(k.room))
 export const folders=()=>new Set([...all('source').map(v=>v.folder).filter(Boolean),...all('folder').map(f=>f.name)])

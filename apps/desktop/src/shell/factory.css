@@ -165,6 +165,76 @@ button.fac-cell:active {transform:scale(.88)}
 .fac-receipt-list {display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto}
 .fac-receipt-row {display:flex;align-items:center;gap:8px;padding:6px 9px;border-radius:7px;background:var(--panel);border:1px solid var(--line);font-size:.81rem}
 
+/* 5-Stage Software Delivery Pipeline Strip */
+.fac-pipeline {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--panel) 60%,var(--base));flex-shrink:0}
+.fac-pipeline-track {display:flex;align-items:center;gap:6px;flex:1;min-width:0;overflow-x:auto}
+.fac-stage-arrow {display:inline-flex;flex-direction:column;align-items:center;gap:1px;color:var(--quiet);font-size:.78rem;line-height:1;flex-shrink:0;padding:0 2px}
+.fac-stage-arrow small {font-size:.66rem;color:var(--muted);font-variant-numeric:tabular-nums}
+.fac-stage-node {display:flex;flex-direction:column;gap:4px;min-width:118px;flex:1;padding:7px 10px;border-radius:9px;background:var(--card);border:1px solid var(--edge);text-align:left;transition:transform 150ms var(--fac-ease),border-color 140ms ease,background-color 140ms ease}
+.fac-stage-node:active {transform:scale(.98)}
+.fac-stage-node.active {border-color:color-mix(in srgb,var(--fac-sky) 65%,var(--edge));background:color-mix(in srgb,var(--fac-blue) 14%,var(--card))}
+.fac-stage-node.bottleneck {border-color:color-mix(in srgb,var(--fac-amber) 55%,var(--edge))}
+.fac-stage-head {display:flex;align-items:center;justify-content:space-between;gap:6px}
+.fac-stage-name {font-size:.73rem;font-weight:550;color:var(--soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fac-bottleneck-tag {font-size:.65rem;font-weight:600;padding:1px 5px;border-radius:4px;color:var(--fac-amber);background:color-mix(in srgb,var(--fac-amber) 16%,transparent);white-space:nowrap}
+.fac-stage-vals {display:flex;align-items:baseline;justify-content:space-between;gap:6px}
+.fac-stage-count {font-size:1.18rem;line-height:1.1;letter-spacing:-.03em;font-variant-numeric:tabular-nums;color:var(--text)}
+.fac-stage-conv {font-size:.7rem;color:var(--muted);font-variant-numeric:tabular-nums}
+.fac-pipeline-meta {display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex-shrink:0}
+.fac-meta-chip {display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:7px;font-size:.74rem;color:var(--soft);background:var(--raised);border:1px solid var(--line);font-variant-numeric:tabular-nums;white-space:nowrap}
+.fac-slot-pip {width:6px;height:6px;border-radius:50%;background:var(--border);display:inline-block}
+.fac-slot-pip.busy {background:var(--fac-sky)}
+
+/* Hindsight Context Engine & Knowledge Impact Cards */
+.fac-intel-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.fac-ce-main {display:flex;align-items:flex-end;justify-content:space-between;gap:10px}
+.fac-ce-metrics {display:flex;flex-direction:column;gap:5px;min-width:0}
+.fac-ce-latency {display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.fac-ce-latency strong {font-size:1.2rem;line-height:1.1;letter-spacing:-.03em;font-variant-numeric:tabular-nums;color:var(--text)}
+.fac-ce-latency small {font-size:.73rem;color:var(--muted);font-variant-numeric:tabular-nums}
+.fac-ce-counts {display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:.73rem;color:var(--soft);font-variant-numeric:tabular-nums}
+.fac-impact-pills {display:flex;align-items:center;gap:6px}
+.fac-mini-btn.warn {color:var(--fac-amber);border-color:color-mix(in srgb,var(--fac-amber) 40%,var(--line))}
+.fac-stale-tag {font-size:.7rem;font-weight:550;padding:2px 6px;border-radius:5px;color:var(--fac-amber);background:color-mix(in srgb,var(--fac-amber) 14%,transparent)}
+.fac-impact-body {display:flex;flex-direction:column;gap:7px}
+.fac-cited-list,.fac-repo-chips {display:flex;flex-wrap:wrap;gap:6px}
+.fac-cited-chip,.fac-repo-chip {display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:3px 8px;min-height:24px;border-radius:7px;font-size:.74rem;color:var(--soft);background:var(--raised);border:1px solid var(--line);transition:border-color 140ms ease,background-color 140ms ease}
+.fac-cited-chip small,.fac-repo-chip small {color:var(--muted);font-variant-numeric:tabular-nums}
+.fac-repo-chip strong {color:var(--text);font-weight:600}
+
+/* Embedded Hindsight Recall & Reflect Inspector */
+.fac-inspector {display:flex;flex-direction:column;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--panel) 92%,var(--base));flex-shrink:0;max-height:46vh;overflow:auto}
+.fac-inspector-head {display:flex;align-items:center;justify-content:space-between;gap:10px}
+.fac-inspector-bar {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.fac-inspector-search {flex:1;min-width:220px}
+.fac-inspector-select {height:30px;padding:0 8px;border-radius:7px;background:var(--input);border:1px solid var(--edge);color:var(--text);font-size:.8rem}
+.fac-inspector-out {display:flex;flex-direction:column;gap:8px}
+.fac-inspector-state {font-size:.82rem;color:var(--muted);padding:8px 2px}
+.fac-inspector-res {display:flex;flex-direction:column;gap:10px}
+.fac-inspector-meta {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.fac-conf {display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:7px;font-size:.74rem;background:var(--raised);border:1px solid var(--line);color:var(--soft)}
+.fac-conf.high b {color:var(--good)}
+.fac-conf.medium b {color:var(--fac-amber)}
+.fac-conf.low b {color:var(--danger)}
+.fac-chan-pill {font-size:.69rem;font-weight:600;padding:2px 6px;border-radius:5px;background:color-mix(in srgb,var(--fac-sky) 14%,transparent);color:var(--fac-sky);letter-spacing:.02em}
+.fac-contradictions {display:flex;flex-direction:column;gap:6px;padding:9px 11px;border-radius:9px;background:color-mix(in srgb,var(--fac-amber) 11%,var(--card));border:1px solid color-mix(in srgb,var(--fac-amber) 40%,var(--edge))}
+.fac-contradictions-head {display:flex;align-items:center;gap:6px;font-size:.8rem;color:var(--fac-amber)}
+.fac-contradiction-row {display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:.78rem;color:var(--soft)}
+.fac-contradiction-old {text-decoration:line-through;color:var(--muted)}
+.fac-contradiction-new {color:var(--text)}
+.fac-contradiction-row small {color:var(--muted);width:100%}
+.fac-missing {display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:.76rem;color:var(--muted)}
+.fac-missing-pill {padding:2px 7px;border-radius:5px;background:var(--raised);border:1px solid var(--line);color:var(--soft);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.72rem}
+.fac-reflect-brief {display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:9px;background:var(--card);border:1px solid var(--edge)}
+.fac-reflect-summary {font-size:.85rem;line-height:1.48;color:var(--text)}
+.fac-reflect-cols {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.fac-reflect-cols h5 {font-size:.74rem;font-weight:600;color:var(--muted);margin-bottom:4px;text-transform:uppercase;letter-spacing:.04em}
+.fac-reflect-cols ul {margin:0;padding-left:16px;display:flex;flex-direction:column;gap:3px;font-size:.79rem;color:var(--soft)}
+.fac-evidence-list {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.fac-ev-card {display:flex;flex-direction:column;gap:5px;padding:9px 10px;border-radius:9px;background:var(--card);border:1px solid var(--edge)}
+.fac-ev-head {display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:.79rem}
+.fac-ev-excerpt {font-size:.78rem;line-height:1.42;color:var(--muted);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+
 /* Presentation / Slide Showcase mode */
 #app.factory-slide,
 #app.factory-slide:has(.dock-assembly.right),
@@ -179,10 +249,10 @@ button.fac-cell:active {transform:scale(.88)}
 #app.factory-slide .notch {display:none}
 #app.factory-slide .work-area {height:100%;padding:0}
 #app.factory-slide .frame.factory {border-radius:0;border:0}
-#app.factory-slide .fac-col {max-height:calc(100vh - 96px)}
+#app.factory-slide .fac-col {max-height:calc(100vh - 156px)}
 
 @media (hover: hover) and (pointer: fine) {
-  .fac-role-card:hover,.fac-ticket:hover {border-color:var(--border);background:var(--raised)}
+  .fac-role-card:hover,.fac-ticket:hover,.fac-stage-node:hover,.fac-cited-chip:hover,.fac-repo-chip:hover {border-color:var(--border);background:var(--raised)}
   .fac-row:hover {background:var(--hover)}
   button.fac-cell:hover {transform:scale(1.35);z-index:2;position:relative}
 }
@@ -192,10 +262,10 @@ button.fac-cell:active {transform:scale(.88)}
   .fac-col {max-height:460px;min-height:240px}
 }
 @media (max-width: 760px) {
-  .fac-kpis,.fac-roles,.fac-kanban {grid-template-columns:1fr}
+  .fac-kpis,.fac-roles,.fac-kanban,.fac-intel-grid,.fac-reflect-cols,.fac-evidence-list {grid-template-columns:1fr}
   .fac-waffle {grid-template-columns:repeat(14,minmax(0,1fr))}
 }
 @media (prefers-reduced-motion: reduce) {
   .fac-live-pill.live i,.fac-role-dot.working {animation:none}
-  .fac-action,.fac-role-card,.fac-ticket,.fac-cell,.fac-bar-stack,.fac-pill {transition:none}
+  .fac-action,.fac-role-card,.fac-ticket,.fac-cell,.fac-bar-stack,.fac-pill,.fac-stage-node,.fac-cited-chip,.fac-repo-chip {transition:none}
 }
