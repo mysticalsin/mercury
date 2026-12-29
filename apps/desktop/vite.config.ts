@@ -18,7 +18,16 @@ export default defineConfig({
   define: { __MERCURY_VERSION__: JSON.stringify(version), __MERCURY_BUILD__: JSON.stringify(buildName()) },
   build: {
     modulePreload: { polyfill: false },
-    rollupOptions: { input: ["index.html", "signed-out.html", "closed.html", "sign-in.html", "join.html"] },
+    rollupOptions: {
+      input: ["index.html", "signed-out.html", "closed.html", "sign-in.html", "join.html"],
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules/react/") || id.includes("node_modules/react-dom/") || id.includes("node_modules/scheduler/")) {
+            return "react-vendor";
+          }
+        },
+      },
+    },
   },
   worker: { format: "es" },
   server: {

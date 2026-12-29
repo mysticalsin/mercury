@@ -54,9 +54,25 @@ export function segment(values,current,cmd,label,cls='') {
 }
 
 const commands=new Map()
+const lazyLoaders=new Map()
 export function on(name,fn) {
-  if (commands.has(name)) throw new Error('Duplicate command '+name)
+  if (commands.has(name) && !lazyLoaders.has(name)) throw new Error('Duplicate command '+name)
+  lazyLoaders.delete(name)
   commands.set(name,fn)
+}
+export function lazyOn(names,loader) {
+  let pending=null
+  const ensure=()=>pending || (pending=Promise.resolve().then(()=>loader()))
+  for (const name of names) {
+    if (commands.has(name)) continue
+    lazyLoaders.set(name,ensure)
+    commands.set(name,async (key,el,event)=>{
+      await ensure()
+      const real=commands.get(name)
+      if (!real || lazyLoaders.has(name)) throw new Error('Missing command '+name)
+      return await real(key,el,event)
+    })
+  }
 }
 export async function fire(cmd,key,el,event) {
   const handler=commands.get(cmd)
@@ -236,6 +252,7 @@ let tipTimer
 function showTip(el) {
   clearTimeout(tipTimer)
   const tip=$('#tip')
+  if (!tip) return
   tip.hidden=true
   if (!el || $('#popover') || $('#dialog[open]')) return
   tipTimer=setTimeout(()=>{

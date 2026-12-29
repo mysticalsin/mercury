@@ -152,3 +152,4 @@ dialog::backdrop {background:#0007}
 @media(max-width:540px){.field-row{grid-template-columns:1fr}.dialog-body{padding:15px}.menu-item{min-height:36px}}
 
 .disk-full{position:fixed;inset:0 0 auto 0;z-index:1000;margin:0;padding:8px 16px;text-align:center;background:#8a1c1c;color:#fff}
+.roster-row,.fac-ticket {content-visibility:auto;contain-intrinsic-size:auto 64px}

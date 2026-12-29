@@ -255,3 +255,4 @@ li.task {list-style:none}
 .every .every-list{max-height:320px;overflow:auto;align-items:stretch}
 .every .check .fill small{display:block}
 .history>.connect-model {align-self:flex-start;margin-top:12px}
+.turn {content-visibility:auto;contain-intrinsic-size:auto 120px}

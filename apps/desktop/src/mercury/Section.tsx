@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   changePrivacy as savePrivacy,
   client,
@@ -11,20 +11,22 @@ import {
 import { runsTheCompany } from "../place";
 import { openFolder } from "./kept";
 import { type BrainMotionMode, type Place, places } from "./places";
-import { AlertsView } from "./views/AlertsView";
-import { BrainStudioView } from "./views/BrainStudioView";
-import { ConnectionsView } from "./views/ConnectionsView";
-import { EnterpriseGatewayView } from "./views/EnterpriseGatewayView";
-import { GenUiStudio } from "./views/GenUiStudio";
-import { GraphExplorer } from "./views/GraphExplorer";
-import { MeetingsView } from "./views/MeetingsView";
-import { MindHomeView } from "./views/MindHomeView";
-import { ModelsView } from "./views/ModelsView";
-import { NotesStudio } from "./views/NotesStudio";
-import { OrbsConsole } from "./views/OrbsConsole";
-import { SignInView } from "./views/SignInView";
-import { TasksBoard, type OneTask } from "./views/TasksBoard";
-import { VaultView } from "./views/VaultView";
+import type { OneTask } from "./views/TasksBoard";
+
+const AlertsView = lazy(() => import("./views/AlertsView").then((m) => ({ default: m.AlertsView })));
+const BrainStudioView = lazy(() => import("./views/BrainStudioView").then((m) => ({ default: m.BrainStudioView })));
+const ConnectionsView = lazy(() => import("./views/ConnectionsView").then((m) => ({ default: m.ConnectionsView })));
+const EnterpriseGatewayView = lazy(() => import("./views/EnterpriseGatewayView").then((m) => ({ default: m.EnterpriseGatewayView })));
+const GenUiStudio = lazy(() => import("./views/GenUiStudio").then((m) => ({ default: m.GenUiStudio })));
+const GraphExplorer = lazy(() => import("./views/GraphExplorer").then((m) => ({ default: m.GraphExplorer })));
+const MeetingsView = lazy(() => import("./views/MeetingsView").then((m) => ({ default: m.MeetingsView })));
+const MindHomeView = lazy(() => import("./views/MindHomeView").then((m) => ({ default: m.MindHomeView })));
+const ModelsView = lazy(() => import("./views/ModelsView").then((m) => ({ default: m.ModelsView })));
+const NotesStudio = lazy(() => import("./views/NotesStudio").then((m) => ({ default: m.NotesStudio })));
+const OrbsConsole = lazy(() => import("./views/OrbsConsole").then((m) => ({ default: m.OrbsConsole })));
+const SignInView = lazy(() => import("./views/SignInView").then((m) => ({ default: m.SignInView })));
+const TasksBoard = lazy(() => import("./views/TasksBoard").then((m) => ({ default: m.TasksBoard })));
+const VaultView = lazy(() => import("./views/VaultView").then((m) => ({ default: m.VaultView })));
 
 /** What the shell lends the section. */
 export interface Host {
@@ -327,7 +329,9 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
   // Another vault folder starts every page afresh.
   return (
     <div key={overview.workspace_path} className={`lb-scroll${FLUSH.includes(page) ? " flush" : ""}`}>
-      {body()}
+      <Suspense fallback={<p role="status" className="mind-note">Loading view…</p>}>
+        {body()}
+      </Suspense>
     </div>
   );
 }

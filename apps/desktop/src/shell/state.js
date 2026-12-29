@@ -3,14 +3,67 @@ import {pruneDrafts,restoreDrafts,reconcileDrafts} from './session-drafts.js'
 import {useZone} from './time.js'
 import {api,root} from './api.js'
 import {$,$$,announce,dismiss,fail,on,toast} from './ui.js'
+import {morphChildren} from './morph.js'
 
 export const s={
-  session:null, archive:null, catalog:null, ws:null, objects:new Map(), page:'agents', id:'', sub:'',
+  session:null, archive:null, catalog:null, ws:null, objects:new Map(), byKind:new Map(), page:'agents', id:'', sub:'',
   pane:null, rail:'', previousPanel:'Agent', extra:[], paneThreads:{}, branch:null, float:'', notch:false, narrowList:false,
   drafts:new Map(), filters:{}, offline:false, busy:false, error:'', callbacks:[], renders:0
 }
+const workspaceCache=new Map()
+const MAX_CACHED_WORKSPACES=4
+let indexedRef=null, indexedLen=-1
+export function rebuildIndex(ws=s.ws) {
+  const objects=new Map()
+  const byKind=new Map()
+  const entries=ws?.entries || []
+  for (const o of entries) {
+    objects.set(o.id,o)
+    let list=byKind.get(o.kind)
+    if (!list) {list=[];byKind.set(o.kind,list)}
+    list.push(o)
+  }
+  s.objects=objects
+  s.byKind=byKind
+  indexedRef=entries
+  indexedLen=entries.length
+}
+export function applyDelta(ws, delta) {
+  if (!ws || !delta || delta.full !== false) return ws
+  const byId=new Map((ws.entries || []).map(o=>[o.id,o]))
+  for (const item of (delta.upserted || [])) {
+    if (item && item.id) byId.set(item.id, item)
+  }
+  const nextEntries=[]
+  for (const id of (delta.ids || [])) {
+    const found=byId.get(id)
+    if (found) nextEntries.push(found)
+  }
+  ws.entries=nextEntries
+  if (typeof delta.revision==='number') ws.revision=delta.revision
+  if (typeof delta.userRevision==='number') ws.userRevision=delta.userRevision
+  if (delta.inbox !== undefined) ws.inbox=delta.inbox
+  if (delta.notch !== undefined) ws.notch=delta.notch
+  if (delta.resting !== undefined) ws.resting=delta.resting
+  if (s.ws===ws) rebuildIndex(ws)
+  return ws
+}
+function rememberWorkspace(ws) {
+  if (!ws?.id) return
+  if (workspaceCache.has(ws.id)) workspaceCache.delete(ws.id)
+  workspaceCache.set(ws.id, ws)
+  if (workspaceCache.size > MAX_CACHED_WORKSPACES) {
+    const oldest=workspaceCache.keys().next().value
+    if (oldest) workspaceCache.delete(oldest)
+  }
+}
 const localKey=()=> 'workspace-'+s.session.user.address
-export const all=kind=>s.ws?.entries.filter(o=>o.kind===kind) || []
+export const all=kind=>{
+  const entries=s.ws?.entries
+  if (!entries) return []
+  if (entries!==indexedRef || entries.length!==indexedLen) rebuildIndex(s.ws)
+  return s.byKind.get(kind) || []
+}
 export const get=id=>s.objects.get(id)
 export const lead=()=>all('agent').find(a=>a.lead)
 export const mine=obj=>obj?.owner===s.ws.actor
@@ -47,15 +100,21 @@ export const draft=id=>{
 }
 let renderer, settingUp=false, epoch=0, checking=false, writing=0, pushed=false, nextPoll=0, lastUser=0, nextWelcomeCheck=0, held=0
 export function afterDraw(fn) {s.callbacks.push(fn)}
-// A React root lives in [data-live]. Its page is redrawn around it. Detaching the
-// root would lose its focus, scroll positions and half-typed text.
+// A React root lives in [data-live]. Morphing keeps its subtree, focus and scroll positions intact.
 function paint(app,html) {
-  const live=$('[data-live]',app)
   const next=document.createElement('template')
-  if(live)next.innerHTML=html
+  next.innerHTML=html
+  const live=$('[data-live]',app)
   const slot=$('[data-live]',next.content)
-  if(slot)redrawAround(app,next.content,live,slot)
-  else app.innerHTML=html
+  if(live && slot) {
+    redrawAround(app,next.content,live,slot)
+    return
+  }
+  if (!app.firstChild) {
+    app.innerHTML=html
+    return
+  }
+  morphChildren(app,next.content)
 }
 function redrawAround(old,next,live,slot) {
   if(old===live)return
@@ -116,49 +175,79 @@ function offline(state) {
   draw()
   announce(state?'Offline. Your unsent text stays in this window.':'Reconnected')
 }
+async function fetchWorkspaceOrDelta(wid, previous) {
+  if (previous && previous.id===wid && typeof previous.revision==='number' && previous.revision>0) {
+    try {
+      const resp=await api(root(wid)+'/delta?since='+previous.revision)
+      if (resp && resp.full===false && Array.isArray(resp.upserted) && Array.isArray(resp.ids)) {
+        return {delta:resp, data:null}
+      }
+      if (resp && resp.full===true && resp.workspace) {
+        return {delta:null, data:resp.workspace}
+      }
+    } catch {
+      // Fall back to full workspace snapshot if /delta is unsupported or unavailable.
+    }
+  }
+  return {delta:null, data:await api(root(wid))}
+}
 async function install(wid, reset=false, background=false) {
   const generation=epoch
-  const data=await api(root(wid))
+  const priorWs=s.ws
+  const fetched=await fetchWorkspaceOrDelta(wid, priorWs)
   // A poll and the refresh following a command can overlap. A pending poll
   // must never suppress the command result before it reaches the UI.
   if(generation!==epoch)return
   const previous=s.ws
-  if(previous && (previous.id!==wid || previous.revision>data.revision ||
-     (previous.revision===data.revision && previous.userRevision>data.userRevision)))return
-  // A poll can reach the server after an overlapping edit has already painted
-  // the very same revision. Replacing its DOM here would interrupt a gesture.
-  if(background && !s.offline && !s.error && previous?.revision===data.revision &&
-     previous.userRevision===data.userRevision)return
-  s.ws=data
+  let data=fetched.data
+  let oldMap=null
+  if (fetched.delta) {
+    if (!previous || previous.id!==wid) return
+    const rev=fetched.delta.revision, urev=fetched.delta.userRevision
+    if (previous.revision>rev || (previous.revision===rev && previous.userRevision>urev)) return
+    if (background && !s.offline && !s.error && previous.revision===rev && previous.userRevision===urev) return
+    oldMap=new Map(previous.entries.map(o=>[o.id,o]))
+    applyDelta(previous, fetched.delta)
+    data=previous
+  } else {
+    if(previous && (previous.id!==wid || previous.revision>data.revision ||
+       (previous.revision===data.revision && previous.userRevision>data.userRevision)))return
+    // A poll can reach the server after an overlapping edit has already painted
+    // the very same revision. Replacing its DOM here would interrupt a gesture.
+    if(background && !s.offline && !s.error && previous?.revision===data.revision &&
+       previous.userRevision===data.userRevision)return
+    if (previous && previous.id===wid) oldMap=new Map(previous.entries.map(o=>[o.id,o]))
+    s.ws=data
+    rebuildIndex(data)
+  }
+  rememberWorkspace(data)
   useZone(data.personal.zone)
-  s.objects=new Map(data.entries.map(o=>[o.id,o]))
   s.extra=s.extra.filter(id=>get(id))
   if(!previous)restoreDrafts(s)
   reconcileDrafts(s,draw)
   s.offline=false
   s.error=''
-  if (previous && previous.id===wid) {
-    const old=new Map(previous.entries.map(o=>[o.id,o]))
-    const changed=all('job').filter(j=>j.status!==old.get(j.id)?.status || j.wait!==old.get(j.id)?.wait)
+  if (oldMap) {
+    const changed=all('job').filter(j=>j.status!==oldMap.get(j.id)?.status || j.wait!==oldMap.get(j.id)?.wait)
     for (const j of changed) {
       tell(j,j.agentName+' '+(j.wait||j.status))
     }
     for(const item of all('roomTask')){
-      const prior=old.get(item.id)
+      const prior=oldMap.get(item.id)
       if(needsAction(item)&&(!prior||!needsAction(prior)||prior.nudges<item.nudges||prior.state!==item.state)){
         tell(item,'Room task · '+item.state)
       }
     }
     for(const item of all('todo')){
-      const prior=old.get(item.id)
+      const prior=oldMap.get(item.id)
       if(prior&&needsAction(item)&&!needsAction(prior)){
         tell(item,'A reminder is due')
       }
     }
-    for(const check of all('noteCheck'))if(!old.has(check.id)){
+    for(const check of all('noteCheck'))if(!oldMap.has(check.id)){
       tell(check,'Out-of-date note')
     }
-    for(const p of all('workflowProposal'))if(!old.has(p.id)&&needsAction(p)){
+    for(const p of all('workflowProposal'))if(!oldMap.has(p.id)&&needsAction(p)){
       tell(p,'Workflow proposal needs you')
     }
   }
@@ -261,8 +350,10 @@ export async function switchWorkspace(wid, preserve=false) {
   window.dispatchEvent(new Event('workspace-changing'))
   const companion=window.mercuryCompanion
   dismiss()
-  Object.assign(s,{ws:null,objects:new Map(),busy:true,filters:{},extra:[],paneThreads:{},pane:null,
+  const cached=wid ? workspaceCache.get(wid) : null
+  Object.assign(s,{ws:cached||null,objects:new Map(),byKind:new Map(),busy:!cached,filters:{},extra:[],paneThreads:{},pane:null,
     float:'',branch:null,rail:'',notch:false,drafts:companion?.drafts||new Map(),error:''})
+  if (cached) rebuildIndex(cached)
   if (!preserve && !companion) history.replaceState(null,'','#agents')
   applyRoute()
   try {
@@ -386,6 +477,7 @@ window.addEventListener('storage',event=>{
 })
 async function reloadTenantSession() {
   const generation = ++epoch
+  workspaceCache.clear()
   try {
     const session = await api('session')
     if (generation !== epoch) return
@@ -397,8 +489,9 @@ async function reloadTenantSession() {
       const data = await api(root(nextWid))
       if (generation !== epoch) return
       s.ws = data
+      rebuildIndex(data)
+      rememberWorkspace(data)
       useZone(data.personal.zone)
-      s.objects = new Map(data.entries.map(o => [o.id, o]))
       s.offline = false
       s.error = ''
       draw(false)
