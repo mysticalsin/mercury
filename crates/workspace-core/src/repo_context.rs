@@ -120,6 +120,8 @@ fn hash_meta(hash: u64, path: &Path) -> u64 {
     }
 }
 
+const CACHE_TTL: Duration = Duration::from_secs(1);
+
 /// Resolves the `.git` directory for both normal repos and linked git worktrees.
 fn resolve_git_dir(canon_root: &Path) -> Option<PathBuf> {
     let dot_git = canon_root.join(".git");
@@ -138,20 +140,39 @@ fn resolve_git_dir(canon_root: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Resolves `commondir` for linked git worktrees (where `refs/` and `packed-refs` live).
+fn resolve_common_git_dir(git_dir: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(git_dir.join("commondir")).ok()?;
+    let rel = text.lines().next()?.trim();
+    if rel.is_empty() {
+        return None;
+    }
+    let path = if Path::new(rel).is_absolute() { PathBuf::from(rel) } else { git_dir.join(rel) };
+    path.is_dir().then_some(path)
+}
+
 fn compute_fingerprint(canon_root: &Path, git_dir: &Path) -> RepoFingerprint {
     let mut hash = FNV_OFFSET;
+    let common_dir = resolve_common_git_dir(git_dir);
     let head_path = git_dir.join("HEAD");
     hash = hash_meta(hash, &head_path);
     if let Ok(head_text) = fs::read_to_string(&head_path) {
         let trimmed = head_text.trim();
         hash = fnv1a_bytes(hash, trimmed.as_bytes());
         if let Some(ref_rel) = trimmed.strip_prefix("ref:") {
-            let ref_path = git_dir.join(ref_rel.trim());
-            hash = hash_meta(hash, &ref_path);
+            let rel = ref_rel.trim();
+            hash = hash_meta(hash, &git_dir.join(rel));
+            if let Some(common) = &common_dir {
+                hash = hash_meta(hash, &common.join(rel));
+            }
         }
     }
     hash = hash_meta(hash, &git_dir.join("index"));
     hash = hash_meta(hash, &git_dir.join("packed-refs"));
+    if let Some(common) = &common_dir {
+        hash = hash_meta(hash, &common.join("packed-refs"));
+        hash = hash_meta(hash, &common.join("refs/heads"));
+    }
     hash = hash_meta(hash, canon_root);
     for sub in ["docs", "src", "crates", "apps"] {
         hash = hash_meta(hash, &canon_root.join(sub));
@@ -160,6 +181,13 @@ fn compute_fingerprint(canon_root: &Path, git_dir: &Path) -> RepoFingerprint {
         hash = hash_meta(hash, &canon_root.join(doc));
     }
     RepoFingerprint(hash)
+}
+
+struct CachedRepo {
+    fingerprint: RepoFingerprint,
+    watched: Vec<(PathBuf, u64)>,
+    cached_at: Instant,
+    snapshot: RepoSnapshot,
 }
 
 /// Inspects a local git repository in strictly read-only mode.
@@ -175,14 +203,16 @@ pub fn inspect_repo(root: &Path) -> Option<RepoSnapshot> {
     let git_dir = resolve_git_dir(&canon_root)?;
     let fp = compute_fingerprint(&canon_root, &git_dir);
 
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (RepoFingerprint, RepoSnapshot)>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedRepo>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     {
         let guard = cache.lock().expect("repo snapshot cache");
-        if let Some((cached_fp, snap)) = guard.get(&canon_root)
-            && *cached_fp == fp
+        if let Some(entry) = guard.get(&canon_root)
+            && entry.fingerprint == fp
+            && entry.cached_at.elapsed() < CACHE_TTL
+            && entry.watched.iter().all(|(p, h)| hash_meta(FNV_OFFSET, p) == *h)
         {
-            return Some(snap.clone());
+            return Some(entry.snapshot.clone());
         }
     }
 
@@ -195,8 +225,19 @@ pub fn inspect_repo(root: &Path) -> Option<RepoSnapshot> {
     let branch = read_branch(&canon_root, &git_dir);
     let dirty_files = read_dirty_files(&canon_root);
     let recent_commits = read_recent_commits(&canon_root);
-    let docs = scan_architecture_docs(&canon_root);
-    let (symbols, scanned_files) = scan_source_symbols(&canon_root);
+    let mut watched_paths: Vec<PathBuf> = Vec::new();
+    let docs = scan_architecture_docs(&canon_root, &mut watched_paths);
+    let (symbols, scanned_files) = scan_source_symbols(&canon_root, &mut watched_paths);
+
+    watched_paths.sort();
+    watched_paths.dedup();
+    let watched: Vec<(PathBuf, u64)> = watched_paths
+        .into_iter()
+        .map(|p| {
+            let h = hash_meta(FNV_OFFSET, &p);
+            (p, h)
+        })
+        .collect();
 
     let snap = RepoSnapshot {
         name,
@@ -213,7 +254,15 @@ pub fn inspect_repo(root: &Path) -> Option<RepoSnapshot> {
     if guard.len() >= MAX_CACHED_REPOS && !guard.contains_key(&canon_root) {
         guard.clear();
     }
-    guard.insert(canon_root, (fp, snap.clone()));
+    guard.insert(
+        canon_root,
+        CachedRepo {
+            fingerprint: fp,
+            watched,
+            cached_at: Instant::now(),
+            snapshot: snap.clone(),
+        },
+    );
     Some(snap)
 }
 
@@ -380,7 +429,7 @@ fn heading_or_stem(path: &str, content: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
-fn scan_architecture_docs(canon_root: &Path) -> Vec<RepoDoc> {
+fn scan_architecture_docs(canon_root: &Path, watched: &mut Vec<PathBuf>) -> Vec<RepoDoc> {
     let mut docs = Vec::new();
     let mut seen_canon = HashSet::new();
 
@@ -390,6 +439,7 @@ fn scan_architecture_docs(canon_root: &Path) -> Vec<RepoDoc> {
             && seen_canon.insert(canon.clone())
             && let Some(raw) = read_bounded_utf8(canon_root, &candidate, MAX_DOC_BYTES)
         {
+            watched.push(canon);
             let scrubbed = scrub_secrets(&raw).redacted_text;
             let title = heading_or_stem(name, &scrubbed);
             docs.push(RepoDoc { path: (*name).to_string(), title, content: scrubbed });
@@ -403,6 +453,7 @@ fn scan_architecture_docs(canon_root: &Path) -> Vec<RepoDoc> {
         let mut found: Vec<(String, PathBuf)> = Vec::new();
         let mut visited_dirs = HashSet::new();
         visited_dirs.insert(canon_docs.clone());
+        watched.push(canon_docs.clone());
         let mut stack = vec![canon_docs];
         while let Some(dir) = stack.pop() {
             let Ok(entries) = fs::read_dir(&dir) else { continue };
@@ -418,6 +469,7 @@ fn scan_architecture_docs(canon_root: &Path) -> Vec<RepoDoc> {
                         continue;
                     }
                     if visited_dirs.insert(canon.clone()) {
+                        watched.push(canon.clone());
                         stack.push(canon);
                     }
                 } else if meta.is_file()
@@ -437,6 +489,7 @@ fn scan_architecture_docs(canon_root: &Path) -> Vec<RepoDoc> {
                 continue;
             }
             if let Some(raw) = read_bounded_utf8(canon_root, &canon, MAX_DOC_BYTES) {
+                watched.push(canon);
                 let scrubbed = scrub_secrets(&raw).redacted_text;
                 let title = heading_or_stem(&rel, &scrubbed);
                 docs.push(RepoDoc { path: rel, title, content: scrubbed });
@@ -465,7 +518,7 @@ fn lang_for_ext(ext: &str) -> Option<Lang> {
     }
 }
 
-fn scan_source_symbols(canon_root: &Path) -> (Vec<CodeSymbol>, usize) {
+fn scan_source_symbols(canon_root: &Path, watched: &mut Vec<PathBuf>) -> (Vec<CodeSymbol>, usize) {
     let mut symbols = Vec::new();
     let mut scanned_files = 0usize;
     let mut visited_dirs = HashSet::new();
@@ -496,6 +549,9 @@ fn scan_source_symbols(canon_root: &Path) -> (Vec<CodeSymbol>, usize) {
             let Ok(meta) = fs::metadata(&canon) else { continue };
             if meta.is_dir() {
                 if visited_dirs.insert(canon.clone()) {
+                    if watched.len() < 400 {
+                        watched.push(canon.clone());
+                    }
                     queue.push_back(canon);
                 }
                 continue;
@@ -510,6 +566,7 @@ fn scan_source_symbols(canon_root: &Path) -> (Vec<CodeSymbol>, usize) {
             }
             let Some(rel) = rel_slash(canon_root, &canon) else { continue };
             let Some(source) = read_bounded_utf8(canon_root, &canon, MAX_SOURCE_BYTES) else { continue };
+            watched.push(canon);
             scanned_files += 1;
             extract_symbols_from_source(lang, &rel, &source, &mut symbols);
         }

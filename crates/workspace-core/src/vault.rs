@@ -1092,7 +1092,7 @@ impl WorkspaceVault {
         if let Some(hit) = self.cached_retrieval_graph(&key) {
             return (hit, true);
         }
-        let (mut notes, tasks, mut meetings, mut skills, orbs, stamps, hidden, store_key) = {
+        let (mut notes, tasks, mut meetings, mut skills, mut orbs, stamps, hidden, store_key) = {
             let files = self.files();
             let store_key = self.cache_key();
             let stamps: HashMap<String, Stamp> = files.items.iter().map(|(rel, (stamp, _))| (rel.clone(), *stamp)).collect();
@@ -1108,6 +1108,12 @@ impl WorkspaceVault {
             for note in &mut notes {
                 titles.hide(&mut note.title);
                 titles.hide(&mut note.body);
+                for tag in &mut note.tags {
+                    titles.hide(tag);
+                }
+                if let Some(dept) = &mut note.department {
+                    titles.hide(dept);
+                }
                 for link in &mut note.outgoing_links {
                     titles.hide(link);
                 }
@@ -1116,6 +1122,13 @@ impl WorkspaceVault {
                 titles.hide(&mut meeting.title);
                 titles.hide(&mut meeting.summary);
                 titles.hide(&mut meeting.transcript);
+                for a in &mut meeting.attendees {
+                    titles.hide(a);
+                }
+                for c in &mut meeting.ontology_candidates {
+                    titles.hide(&mut c.title);
+                    titles.hide(&mut c.snippet);
+                }
                 for d in &mut meeting.decisions {
                     titles.hide(d);
                 }
@@ -1127,6 +1140,12 @@ impl WorkspaceVault {
                 titles.hide(&mut skill.name);
                 titles.hide(&mut skill.description);
                 titles.hide(&mut skill.body);
+            }
+            for orb in &mut orbs {
+                titles.hide(&mut orb.name);
+                titles.hide(&mut orb.instructions);
+                titles.hide(&mut orb.memory_md);
+                titles.hide(&mut orb.heartbeat_md);
             }
         }
         let graph = Arc::new(crate::context_pack::RetrievalGraph::build(&notes, &meetings, &tasks, &orbs, &skills, &stamps, store_key.today));
@@ -1183,7 +1202,10 @@ impl WorkspaceVault {
                     _ => LivePathStatus::Drop,
                 }
             }
-            Err(FormatError::Unavailable(_)) if self.for_assistants => LivePathStatus::Drop,
+            Err(FormatError::Unavailable(_)) if self.for_assistants => {
+                self.bump_cache_epoch();
+                LivePathStatus::Drop
+            }
             Err(FormatError::NotFound(_)) => {
                 {
                     let mut files = self.shared.files.lock().expect("vault files");
@@ -1230,12 +1252,13 @@ impl WorkspaceVault {
             base_limit
         };
         let channels = index.search_channels(&lexical_query, channel_limit);
-        let hidden = if self.for_assistants {
+        let hidden = std::cell::RefCell::new(if self.for_assistants {
             let files = self.shared.files.lock().expect("vault files");
             self.hidden_titles(&files)
         } else {
             None
-        };
+        });
+        let hidden_dirty = std::cell::Cell::new(false);
 
         let mut pack = crate::context_pack::build_context_pack(
             &graph,
@@ -1243,9 +1266,19 @@ impl WorkspaceVault {
             repos,
             &req,
             today,
-            |rel, stamp| self.verify_live_path(rel, stamp),
+            |rel, stamp| {
+                let status = self.verify_live_path(rel, stamp);
+                if !matches!(status, crate::context_pack::LivePathStatus::Fresh) {
+                    hidden_dirty.set(true);
+                }
+                status
+            },
             |text| {
-                if let Some(titles) = &hidden {
+                if self.for_assistants && hidden_dirty.replace(false) {
+                    let files = self.shared.files.lock().expect("vault files");
+                    *hidden.borrow_mut() = self.hidden_titles(&files);
+                }
+                if let Some(titles) = hidden.borrow().as_ref() {
                     titles.hide(text);
                 }
             },
