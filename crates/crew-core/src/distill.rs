@@ -185,7 +185,7 @@ fn existing_for_job(ctx: &Ctx, job_id: &str) -> Result<Vec<Entry>> {
     let ids: Vec<String> = {
         let mut stmt = ctx.db.prepare_cached(
             "SELECT id FROM entries WHERE workspace=?1 AND kind='knowledge' \
-             AND json_extract(data,'$.distilledFrom')=?2 ORDER BY created ASC, id ASC",
+             AND json_extract(data,'$.distilledFrom')=?2 ORDER BY rowid ASC",
         )?;
         stmt.query_map(params![ctx.wid, job_id], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?
