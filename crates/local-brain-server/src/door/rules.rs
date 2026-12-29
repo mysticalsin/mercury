@@ -376,6 +376,15 @@ pub const RULES: &[Rule] = &[
     never("/api/coding-chats/resume"),
     never("/api/coding-chats/discard"),
     never("/api/w/{wid}/coding-chats/hire"),
+    // Parallel git worktrees run local git & dev CLIs on the person's Mac only.
+    never("/api/w/{wid}/worktrees"),
+    never("/api/w/{wid}/worktrees/{id}"),
+    never("/api/w/{wid}/worktrees/{id}/diff"),
+    never("/api/w/{wid}/worktrees/{id}/terminal"),
+    never("/api/w/{wid}/worktrees/{id}/run"),
+    never("/api/w/{wid}/worktrees/{id}/stop"),
+    never("/api/w/{wid}/worktrees/{id}/revert"),
+    never("/api/w/{wid}/worktrees/{id}/commit"),
     // The switch for the computer's own prompt has no place here: a server asks for the password at
     // its door. The check changes nothing. A window asks it before a download, so that the question
     // for the password comes first.

@@ -74,7 +74,7 @@ macro_rules! features {
 }
 
 features! {
-    actions, apps, backups, brain_client, company, computer, context, diagnostics, drafting, factory, files, folders, full_backup, model_setup, people, tools, web,
+    actions, apps, backups, brain_client, company, computer, context, diagnostics, drafting, factory, files, folders, full_backup, model_setup, people, tools, web, worktrees,
 }
 
 pub struct Inner {
@@ -89,6 +89,8 @@ pub struct Inner {
     pub rate_limiter: crate::tenant_guard::TenantRateLimiter,
     quota_cache: Mutex<HashMap<String, (Instant, TenantQuotaPolicy)>>,
     delta_cache: Mutex<HashMap<(String, String, String), VecDeque<DeltaBaseline>>>,
+    /// Bounded streaming terminal runner per parallel git worktree.
+    pub worktrees: crew_core::worktrees::WorktreeTerminalManager,
     /// The saved choice as it was when this server started.
     chosen: computer::Choice,
     pub(crate) instance: String,
@@ -203,6 +205,7 @@ impl CrewState {
             rate_limiter: crate::tenant_guard::TenantRateLimiter::new(),
             quota_cache: Mutex::new(HashMap::new()),
             delta_cache: Mutex::new(HashMap::new()),
+            worktrees: crew_core::worktrees::WorktreeTerminalManager::new(),
             instance,
             token: guard::Token::new(&unused)?,
             contact: Contact::default(),
@@ -289,6 +292,7 @@ impl CrewState {
             rate_limiter: crate::tenant_guard::TenantRateLimiter::new(),
             quota_cache: Mutex::new(HashMap::new()),
             delta_cache: Mutex::new(HashMap::new()),
+            worktrees: crew_core::worktrees::WorktreeTerminalManager::new(),
             instance,
             token: guard::Token::new(token)?,
             contact: Contact::default(),

@@ -183,6 +183,11 @@ enum Commands {
         #[arg(long)]
         workspace: Option<String>,
     },
+    /// Manage isolated parallel git worktrees (list, create, diff, remove)
+    Worktree {
+        #[command(subcommand)]
+        action: WorktreeAction,
+    },
     /// 1-click plug-and-play install into claude-desktop, claude-code, cursor, or windsurf
     Connect {
         client: String,
@@ -200,6 +205,41 @@ enum Commands {
     Backup(admin::Backup),
     /// Put a backup of a server back, with the server stopped
     Restore(admin::Restore),
+}
+
+#[derive(Subcommand)]
+enum WorktreeAction {
+    /// List all worktrees for a local git repository
+    List {
+        #[arg(long)]
+        repo: PathBuf,
+    },
+    /// Create an isolated worktree under <repo>/.mercury-worktrees/
+    Create {
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long)]
+        branch: String,
+        #[arg(long)]
+        base: Option<String>,
+        /// Optional query to inject a Hindsight Context Pack into .mercury-context.md
+        #[arg(long)]
+        context_query: Option<String>,
+    },
+    /// Output structured JSON diff for a worktree path
+    Diff {
+        #[arg(long)]
+        path: PathBuf,
+    },
+    /// Remove a managed worktree inside <repo>/.mercury-worktrees/
+    Remove {
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long)]
+        path: PathBuf,
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 fn current_binary_path() -> String {
@@ -516,6 +556,48 @@ async fn program() -> launch::Outcome {
                 println!("{output_text}");
             }
         }
+        Commands::Worktree { action } => match action {
+            WorktreeAction::List { repo } => {
+                let list = crew_core::worktrees::list_worktrees(&repo).map_err(|e| e.message)?;
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            }
+            WorktreeAction::Create { repo, branch, base, context_query } => {
+                let prompt = if let Some(q) = context_query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    let vault = open("Mercury")?;
+                    let repos: Vec<_> = workspace_core::inspect_repo(&repo).into_iter().collect();
+                    let pack = vault.for_assistants().context_pack_with_repos(
+                        workspace_core::ContextPackRequest {
+                            query: q.chars().take(4_000).collect(),
+                            token_budget: 3_000,
+                            max_items: 12,
+                            domain: Some("engineering".into()),
+                            format: "markdown".into(),
+                            include_graph: true,
+                        },
+                        &repos,
+                    );
+                    Some(pack.formatted_prompt)
+                } else {
+                    None
+                };
+                let wt = crew_core::worktrees::create_worktree(
+                    &repo,
+                    &branch,
+                    base.as_deref(),
+                    prompt.as_deref(),
+                )
+                .map_err(|e| e.message)?;
+                println!("{}", serde_json::to_string_pretty(&wt)?);
+            }
+            WorktreeAction::Diff { path } => {
+                let diff = crew_core::worktrees::diff_worktree(&path).map_err(|e| e.message)?;
+                println!("{}", serde_json::to_string_pretty(&diff)?);
+            }
+            WorktreeAction::Remove { repo, path, force } => {
+                crew_core::worktrees::remove_worktree(&repo, &path, force).map_err(|e| e.message)?;
+                println!("{}", serde_json::json!({ "ok": true, "removed": path.display().to_string() }));
+            }
+        },
         Commands::Connect { client, hook_snippet } => {
             if hook_snippet {
                 let snippet = mcp_server::connect::context_hook_snippet(

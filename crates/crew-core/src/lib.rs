@@ -150,6 +150,7 @@ pub mod ways;
 pub mod work_plan;
 pub mod workflows;
 pub mod workspaces;
+pub mod worktrees;
 mod xml;
 
 pub use entry::Entry;

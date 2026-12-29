@@ -598,3 +598,140 @@ fn cli_recall_and_reflect_output_formats_and_write_out_file() {
     assert_eq!(hook["readOnly"], true);
 }
 
+#[tokio::test]
+async fn worktrees_http_lifecycle_enforces_auth_repo_approval_and_cli_commands() {
+    let case = Case::new();
+    let approved_repo = case.folder().join("approved-repo");
+    let unapproved_repo = case.folder().join("unapproved-repo");
+    for repo in [&approved_repo, &unapproved_repo] {
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/main.rs"), "fn main() {\n    println!(\"v1\");\n}\n").unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo)
+                .env("GIT_AUTHOR_NAME", "Mercury Test")
+                .env("GIT_AUTHOR_EMAIL", "test@mercury.invalid")
+                .env("GIT_COMMITTER_NAME", "Mercury Test")
+                .env("GIT_COMMITTER_EMAIL", "test@mercury.invalid")
+                .output()
+                .expect("git");
+            assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.name", "Mercury Test"]);
+        git(&["config", "user.email", "test@mercury.invalid"]);
+        git(&["add", "."]);
+        git(&["commit", "-m", "initial commit"]);
+    }
+
+    let mut folders = std::collections::BTreeMap::new();
+    folders.insert("approved-repo".into(), approved_repo.clone());
+    let cfg = Config {
+        models: RwLock::new(vec!["Local tools".into()]),
+        user: OWNER.into(),
+        folders,
+        ..Config::default()
+    };
+    let owner = case.serve_with(cfg, 0, None).await;
+    let made = owner.post("/api/workspaces", json!({"name": "Code WS"})).await;
+    let wid = made["id"].as_str().unwrap();
+
+    // 1. Outsider is refused (403/404).
+    let outsider = case.serve(OTHER).await;
+    let denied = outsider.try_get(&format!("/api/w/{wid}/worktrees")).await;
+    assert!(matches!(denied.status().as_u16(), 403 | 404));
+
+    // 2. Listing shows approved repo only.
+    let listed = owner.get(&format!("/api/w/{wid}/worktrees")).await;
+    assert_eq!(listed["available"], true);
+    let repos = listed["repos"].as_array().unwrap();
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0]["name"], "approved-repo");
+
+    // 3. Unapproved arbitrary repo directory MUST be refused (403).
+    let bad_repo = owner
+        .http
+        .post(format!("{}/api/w/{wid}/worktrees", owner.base))
+        .bearer_auth(TOKEN)
+        .header("x-mercury", "local")
+        .json(&json!({"repo": unapproved_repo.to_str().unwrap(), "branch": "feat/sneaky"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_repo.status().as_u16(), 403, "unapproved repo must return 403");
+
+    // 4. Create worktree on approved repo -> edit file -> inspect diff -> run terminal command -> commit -> delete.
+    let created = owner
+        .post(
+            &format!("/api/w/{wid}/worktrees"),
+            json!({"repo": "approved-repo", "branch": "feat/http-wt", "baseRef": "main"}),
+        )
+        .await;
+    let wt_id = created["worktree"]["id"].as_str().unwrap().to_string();
+    let wt_path = PathBuf::from(created["worktree"]["path"].as_str().unwrap());
+    assert!(wt_path.exists());
+
+    std::fs::write(wt_path.join("src/main.rs"), "fn main() {\n    println!(\"v2\");\n}\n").unwrap();
+    let diff = owner.get(&format!("/api/w/{wid}/worktrees/{wt_id}/diff")).await;
+    assert_eq!(diff["totalFiles"], 1);
+    assert_eq!(diff["files"][0]["path"], "src/main.rs");
+
+    // Run allowlisted `git status --short` inside worktree terminal.
+    let _ = owner
+        .post(
+            &format!("/api/w/{wid}/worktrees/{wt_id}/run"),
+            json!({"program": "git", "args": ["status", "--short"]}),
+        )
+        .await;
+    let mut saw_status = false;
+    for _ in 0..40 {
+        let term = owner.get(&format!("/api/w/{wid}/worktrees/{wt_id}/terminal")).await;
+        if term["running"] == false {
+            assert_eq!(term["exitCode"], 0);
+            saw_status = term["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l["text"].as_str().unwrap_or("").contains("src/main.rs"));
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(saw_status, "expected git status output in worktree terminal");
+
+    // Commit reviewed change cleanly.
+    let committed = owner
+        .post(
+            &format!("/api/w/{wid}/worktrees/{wt_id}/commit"),
+            json!({"message": "feat: update main to v2", "files": ["src/main.rs"]}),
+        )
+        .await;
+    assert!(!committed["receipt"]["sha"].as_str().unwrap_or_default().is_empty());
+    let clean_diff = owner.get(&format!("/api/w/{wid}/worktrees/{wt_id}/diff")).await;
+    assert_eq!(clean_diff["totalFiles"], 0);
+
+    // Delete managed worktree cleanly.
+    let deleted = owner
+        .http
+        .delete(format!("{}/api/w/{wid}/worktrees/{wt_id}", owner.base))
+        .bearer_auth(TOKEN)
+        .header("x-mercury", "local")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status().as_u16(), 200);
+    assert!(!wt_path.exists());
+
+    // 5. CLI `local-brain worktree list --repo <path>` outputs JSON array cleanly.
+    let bin = env!("CARGO_BIN_EXE_local-brain");
+    let cli_out = std::process::Command::new(bin)
+        .args(["worktree", "list", "--repo", approved_repo.to_str().unwrap()])
+        .output()
+        .expect("run local-brain worktree list");
+    assert!(cli_out.status.success(), "worktree list failed: {}", String::from_utf8_lossy(&cli_out.stderr));
+    let parsed: serde_json::Value = serde_json::from_slice(&cli_out.stdout).unwrap();
+    assert_eq!(parsed.as_array().unwrap().len(), 1);
+}
+
+
