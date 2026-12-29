@@ -1,14 +1,16 @@
-//! Halos Pro Proactive Insights & Daily Brief Engine.
-//! Scans local notes, meetings, tasks, unlinked mentions, and security findings
-//! to surface high-signal actionable cards without asking.
+//! Cards for the overview, each computed from something that is in the vault now.
 
-use chrono::Utc;
+use chrono::{Duration, Local, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::defense::scan_prompt_threats;
 use crate::format::{NoteItem, TaskItem};
-use crate::index::MentionRecord;
+use crate::graph::{MentionRecord, at_least};
 use crate::meetings::MeetingRecord;
+use crate::vault::due_date;
+
+/// How far ahead a due date counts as soon.
+const SOON_DAYS: i64 = 3;
+const PER_KIND: usize = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,172 +32,179 @@ pub struct ProactiveInsight {
 pub struct DailyBrief {
     pub generated_at: String,
     pub headline: String,
+    /// Open tasks that are overdue or due within three days.
     pub due_soon_count: usize,
+    /// Notes and meetings with a department that were not sent to it yet.
     pub unpushed_enterprise_count: usize,
     pub meeting_actions_count: usize,
     pub unlinked_bridges_count: usize,
     pub insights: Vec<ProactiveInsight>,
 }
 
+fn open(task: &TaskItem) -> bool {
+    task.status != "done" && task.status != "cancelled"
+}
+
+pub(crate) fn when(due: NaiveDate, today: NaiveDate) -> String {
+    match (due - today).num_days() {
+        0 => "Due today".into(),
+        1 => "Due tomorrow".into(),
+        -1 => "Due yesterday".into(),
+        days if days < 0 => format!("{} days overdue", -days),
+        _ => format!("Due {due}"),
+    }
+}
+
+pub(crate) fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// `connected` is whether this vault is signed in to a department brain.
 pub fn generate_proactive_insights(
     notes: &[NoteItem],
     tasks: &[TaskItem],
     meetings: &[MeetingRecord],
     unlinked: &[MentionRecord],
+    connected: bool,
 ) -> DailyBrief {
+    brief_on(Local::now().date_naive(), notes, tasks, meetings, unlinked, connected)
+}
+
+pub(crate) fn brief_on(today: NaiveDate, notes: &[NoteItem], tasks: &[TaskItem], meetings: &[MeetingRecord], unlinked: &[MentionRecord], connected: bool) -> DailyBrief {
     let mut insights = Vec::new();
-    let today = Utc::now().format("%Y-%m-%d").to_string();
-
-    // 1. Deadlines & open high-priority tasks
-    let mut due_soon_count = 0usize;
-    for t in tasks {
-        if t.status == "done" || t.status == "cancelled" {
-            continue;
-        }
-        let urgent_due = t
-            .due
-            .as_deref()
-            .map(|d| d <= today.as_str() || t.priority == "urgent" || t.priority == "high")
-            .unwrap_or(t.priority == "urgent");
-        if urgent_due {
-            due_soon_count += 1;
-            if insights.len() < 3 {
-                insights.push(ProactiveInsight {
-                    id: format!("ins_task_{}", t.id),
-                    kind: "deadline".into(),
-                    urgency: if t.priority == "urgent" || t.priority == "high" {
-                        "high"
-                    } else {
-                        "medium"
-                    }
-                    .into(),
-                    title: t.title.clone(),
-                    detail: format!(
-                        "Priority: {}{}",
-                        t.priority,
-                        t.due
-                            .as_deref()
-                            .map(|d| format!(" · Due {d}"))
-                            .unwrap_or_default()
-                    ),
-                    action_label: "Open Tasks".into(),
-                    target_tab: "tasks".into(),
-                    item_id: Some(t.id.clone()),
-                });
-            }
-        }
-    }
-
-    // 2. High-value department notes ready to push via Privacy Firewall
-    let mut unpushed_enterprise_count = 0usize;
-    for n in notes {
-        if n.locked {
-            continue;
-        }
-        let has_dept = n.department.is_some()
-            || n.tags.iter().any(|t| {
-                matches!(
-                    t.to_ascii_lowercase().as_str(),
-                    "rfp" | "playbook" | "decision" | "dora" | "enterprise" | "client"
-                )
-            });
-        if has_dept {
-            unpushed_enterprise_count += 1;
-            if insights.iter().filter(|i| i.kind == "enterprise_push").count() < 2 {
-                insights.push(ProactiveInsight {
-                    id: format!("ins_push_{}", n.id),
-                    kind: "enterprise_push".into(),
-                    urgency: "medium".into(),
-                    title: format!("Ready for Enterprise: {}", n.title),
-                    detail: format!(
-                        "{} · {} words in {}",
-                        n.department.as_deref().unwrap_or("Cross-Department"),
-                        n.word_count,
-                        n.folder
-                    ),
-                    action_label: "Review & Push".into(),
-                    target_tab: "gateway".into(),
-                    item_id: Some(n.id.clone()),
-                });
-            }
-        }
-    }
-
-    // 3. Unfinished meeting action items
-    let mut meeting_actions_count = 0usize;
-    for m in meetings {
-        let open_actions: Vec<_> = m.action_items.iter().filter(|a| !a.done).collect();
-        meeting_actions_count += open_actions.len();
-        if !open_actions.is_empty() && insights.iter().filter(|i| i.kind == "meeting_followup").count() < 2 {
-            let count = open_actions.len();
-            let noun = if count == 1 { "follow-up" } else { "follow-ups" };
-            insights.push(ProactiveInsight {
-                id: format!("ins_mtg_{}", m.id),
-                kind: "meeting_followup".into(),
-                urgency: "high".into(),
-                title: format!("{count} {noun} from {}", m.title),
-                detail: open_actions[0].text.chars().take(120).collect(),
-                action_label: "Open Meeting".into(),
-                target_tab: "meetings".into(),
-                item_id: Some(m.id.clone()),
-            });
-        }
-    }
-
-    // 4. Unlinked knowledge bridges
-    if let Some(first_unlinked) = unlinked.first() {
-        let count = unlinked.len();
-        let noun = if count == 1 { "mention" } else { "mentions" };
-        insights.push(ProactiveInsight {
-            id: format!("ins_link_{}", first_unlinked.source_note_id),
-            kind: "knowledge_bridge".into(),
-            urgency: "low".into(),
-            title: format!("{count} unlinked {noun} found"),
-            detail: format!(
-                "{} references '{}' without a [[wikilink]].",
-                first_unlinked.source_title, first_unlinked.target_title
-            ),
-            action_label: "Connect Graph".into(),
-            target_tab: "graph".into(),
-            item_id: Some(first_unlinked.target_note_id.clone()),
-        });
-    }
-
-    // 5. Security / prompt injection scan on imported content
-    for n in notes.iter().filter(|n| !n.locked).take(30) {
-        let findings = scan_prompt_threats(&n.body);
-        if !findings.is_empty() {
-            insights.push(ProactiveInsight {
-                id: format!("ins_sec_{}", n.id),
-                kind: "security".into(),
-                urgency: "high".into(),
-                title: format!("Memory Defense flag in {}", n.title),
-                detail: format!("{} ({})", findings[0].title, findings[0].rule_id),
-                action_label: "Inspect Note".into(),
-                target_tab: "notes".into(),
-                item_id: Some(n.id.clone()),
-            });
-            break;
-        }
-    }
-
-    let plural = |n: usize, one: &str, many: &str| {
-        if n == 1 { format!("{n} {one}") } else { format!("{n} {many}") }
+    let card = |id: String, kind: &str, urgency: &str, title: String, detail: String, action: &str, tab: &str, item: &str| ProactiveInsight {
+        id,
+        kind: kind.into(),
+        urgency: urgency.into(),
+        title,
+        detail,
+        action_label: action.into(),
+        target_tab: tab.into(),
+        item_id: Some(item.into()),
     };
-    let headline = format!(
-        "{}, {}, {}",
-        plural(due_soon_count, "priority task", "priority tasks"),
-        plural(unpushed_enterprise_count, "enterprise-ready note", "enterprise-ready notes"),
-        plural(meeting_actions_count, "meeting action", "meeting actions"),
-    );
 
+    let mut due: Vec<(NaiveDate, &TaskItem)> = tasks
+        .iter()
+        .filter(|t| open(t))
+        .filter_map(|t| Some((t.due.as_deref().and_then(due_date)?, t)))
+        .filter(|(date, _)| *date <= today + Duration::days(SOON_DAYS))
+        .collect();
+    due.sort_by_key(|(date, t)| (*date, t.title.clone()));
+    for (date, t) in due.iter().take(PER_KIND) {
+        let urgency = if *date <= today || matches!(t.priority.as_str(), "urgent" | "high") { "high" } else { "medium" };
+        insights.push(card(format!("ins_task_{}", t.id), "deadline", urgency, t.title.clone(), when(*date, today), "Open task", "tasks", &t.id));
+    }
+
+    let flagged: Vec<&NoteItem> = notes.iter().filter(|n| !n.locked && !n.findings.threats.is_empty()).collect();
+    for n in flagged.iter().take(PER_KIND) {
+        let detail = format!("It contains text that tries to instruct an AI: {}.", n.findings.threats[0]);
+        insights.push(card(format!("ins_sec_{}", n.id), "security", "high", format!("Check {}", n.title), detail, "Open note", "notes", &n.id));
+    }
+
+    let mut meeting_actions_count = 0;
+    for m in meetings {
+        let actions: Vec<_> = m.action_items.iter().filter(|a| !a.done).collect();
+        meeting_actions_count += actions.len();
+        if !actions.is_empty() && insights.iter().filter(|i| i.kind == "meeting_followup").count() < PER_KIND {
+            let title = format!("{} from {}", counted(actions.len(), "open action", "open actions"), m.title);
+            let detail = actions[0].text.chars().take(120).collect();
+            insights.push(card(format!("ins_mtg_{}", m.id), "meeting_followup", "medium", title, detail, "Open meeting", "meetings", &m.id));
+        }
+    }
+
+    let mut unpushed_enterprise_count = 0;
+    if connected {
+        let ready = notes.iter().filter(|n| !n.locked && n.pushed_to.is_none()).filter_map(|n| Some((n.department.as_ref()?, "note", &n.id, &n.title)));
+        let ready = ready.chain(meetings.iter().filter(|m| m.pushed_to.is_none()).filter_map(|m| Some((m.department.as_ref()?, "meeting", &m.id, &m.title))));
+        for (department, kind, id, title) in ready {
+            unpushed_enterprise_count += 1;
+            if unpushed_enterprise_count <= PER_KIND {
+                let detail = format!("This {kind} belongs to {department} and has not been sent there.");
+                insights.push(card(format!("ins_push_{id}"), "enterprise_push", "low", title.clone(), detail, "Review", "gateway", id));
+            }
+        }
+    }
+
+    if let Some(first) = unlinked.first() {
+        let title = at_least(unlinked.len(), "mention could be a link", "mentions could be links");
+        let detail = format!("{} mentions {} without linking to it.", first.source_title, first.target_title);
+        insights.push(card(format!("ins_link_{}", first.source_note_id), "knowledge_bridge", "low", title, detail, "Show in graph", "graph", &first.target_note_id));
+    }
+
+    let mut parts = Vec::new();
+    if !due.is_empty() {
+        parts.push(counted(due.len(), "task due soon", "tasks due soon"));
+    }
+    if meeting_actions_count > 0 {
+        parts.push(counted(meeting_actions_count, "open meeting action", "open meeting actions"));
+    }
+    if unpushed_enterprise_count > 0 {
+        parts.push(counted(unpushed_enterprise_count, "item to send to a department", "items to send to a department"));
+    }
+    if !flagged.is_empty() {
+        parts.push(counted(flagged.len(), "note to check", "notes to check"));
+    }
     DailyBrief {
         generated_at: Utc::now().to_rfc3339(),
-        headline,
-        due_soon_count,
+        headline: if parts.is_empty() { "Nothing is due and no action is open.".into() } else { parts.join(", ") },
+        due_soon_count: due.len(),
         unpushed_enterprise_count,
         meeting_actions_count,
         unlinked_bridges_count: unlinked.len(),
         insights,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vault::tests::{meeting, note, task};
+
+    fn day(text: &str) -> NaiveDate {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn an_empty_vault_has_no_cards_and_no_numbers() {
+        let brief = generate_proactive_insights(&[], &[], &[], &[], true);
+        assert!(brief.insights.is_empty());
+        assert_eq!(brief.due_soon_count + brief.unpushed_enterprise_count + brief.meeting_actions_count + brief.unlinked_bridges_count, 0);
+        assert_eq!(brief.headline, "Nothing is due and no action is open.");
+    }
+
+    #[test]
+    fn only_open_tasks_with_a_near_date_are_due_soon() {
+        let mut urgent = task("urgent", "todo", None);
+        urgent.priority = "urgent".into();
+        let tasks = [
+            task("late", "todo", Some("2026-03-07")),
+            task("soon", "in-progress", Some("2026-03-12")),
+            task("later", "todo", Some("2026-03-13")),
+            task("done", "done", Some("2026-03-01")),
+            urgent,
+        ];
+        let brief = brief_on(day("2026-03-09"), &[], &tasks, &[], &[], false);
+        assert_eq!(brief.due_soon_count, 2);
+        let cards: Vec<_> = brief.insights.iter().map(|i| (i.item_id.as_deref().unwrap(), i.detail.as_str())).collect();
+        assert_eq!(cards, [("late", "2 days overdue"), ("soon", "Due 2026-03-12")]);
+    }
+
+    #[test]
+    fn departments_count_only_when_signed_in_and_not_sent() {
+        let mut ready = note("a", "Plan", "text #rfp");
+        ready.department = Some("Sales".into());
+        let mut sent = ready.clone();
+        sent.pushed_to = Some("Sales".into());
+        let tagged = note("b", "Tagged", "#rfp #playbook");
+        let notes = [ready, sent, tagged];
+        assert_eq!(generate_proactive_insights(&notes, &[], &[], &[], true).unpushed_enterprise_count, 1);
+        assert_eq!(generate_proactive_insights(&notes, &[], &[], &[], false).unpushed_enterprise_count, 0);
+    }
+
+    #[test]
+    fn finished_actions_do_not_count() {
+        let m = meeting("m", "Review", "Action: Send it\n- [x] Done already\n");
+        let brief = generate_proactive_insights(&[], &[], &[m], &[], false);
+        assert_eq!((brief.meeting_actions_count, brief.headline.as_str()), (1, "1 open meeting action"));
     }
 }

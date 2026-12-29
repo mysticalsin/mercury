@@ -14,27 +14,28 @@
 //! - Zero plaintext tokens ever touch `.rain/oauth_connections.json`.
 //! - Every outbound token exchange passes `security::validate_outbound_url_ssrf` with redirects disabled.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
 use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
+use crew_core::actions::{self, Act};
 use reqwest::Client;
-use ring::digest::{SHA256, digest};
-use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::keychain::{delete_secret, open_secret, seal_secret};
+use crate::keychain::{OpenError, delete_of_vault, open_bound, seal_bound, vault_account, vault_field};
 use crate::security::validate_outbound_url_ssrf;
 
 const CONNECTIONS_FILE: &str = ".rain/oauth_connections.json";
 const APP_CONFIGS_FILE: &str = ".rain/oauth_apps.json";
 const PENDING_TTL_SECS: i64 = 600;
+/// The broker address a person entered on this computer. The one in the vault counts only if it
+/// is the same, so that editing the vault cannot send sign-ins to another server.
+const APPROVED_BROKER: &str = "oauth_broker.txt";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -115,14 +116,14 @@ impl OAuthProvider {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::GoogleGmail => "Sync inbox threads into local Markdown with read-only Gmail OAuth.",
-            Self::GoogleCalendar => "Feed Today's live Schedule and meeting prep directly from Google Calendar.",
-            Self::GoogleDrive => "Index recently modified Google Docs locally with incremental watermarks.",
-            Self::Microsoft365 => "Connect Outlook mail and calendar with Microsoft Entra ID PKCE.",
-            Self::Github => "Sync assigned issues, PRs, and code reviews into Tasks & Notes.",
-            Self::Linear => "Bring assigned Linear issues and cycle priorities into Mercury Brain.",
-            Self::Slack => "Import unread channel discussions into searchable local memory.",
-            Self::Notion => "Sync Notion pages into local Markdown notes and the Hindsight graph.",
+            Self::GoogleGmail => "Copies recent mail into your vault as notes.",
+            Self::GoogleCalendar => "Brings your calendar into Mercury, so it can prepare meetings.",
+            Self::GoogleDrive => "Copies recently changed Google Docs into your vault.",
+            Self::Microsoft365 => "Copies Outlook mail and calendar events into your vault.",
+            Self::Github => "Copies the issues and pull requests assigned to you into your vault as notes.",
+            Self::Linear => "Copies the Linear issues assigned to you into your vault as notes.",
+            Self::Slack => "Copies recent channel messages into your vault, so you can search them.",
+            Self::Notion => "Copies Notion pages into your vault as notes.",
         }
     }
 
@@ -220,6 +221,8 @@ impl OAuthProvider {
 pub struct PendingOAuthFlow {
     pub state: String,
     pub provider: OAuthProvider,
+    /// The vault that asked. The sign-in is saved nowhere else.
+    pub vault: PathBuf,
     pub code_verifier: String,
     pub redirect_uri: String,
     pub token_url_override: Option<String>,
@@ -266,6 +269,8 @@ pub struct OAuthAppFamilyStatus {
 #[serde(rename_all = "camelCase")]
 pub struct OAuthAppsSummary {
     pub broker_url: Option<String>,
+    /// A broker the vault names that was not entered on this computer. It is not used.
+    pub unapproved_broker_url: Option<String>,
     pub families: Vec<OAuthAppFamilyStatus>,
 }
 
@@ -301,6 +306,20 @@ pub struct StoredOAuthConnection {
     #[serde(default = "default_interval")]
     pub sync_interval_mins: u32,
     pub connected_at: String,
+    /// Documents that could not be read, each to be tried again on its own.
+    #[serde(default)]
+    pub failed: Vec<FailedCopy>,
+    /// Set when a first copy took over a day and was started again. Cleared by a copy that ends.
+    #[serde(default)]
+    pub restarted_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FailedCopy {
+    pub reference: String,
+    /// Empty when a copy is already in the vault, which then names it.
+    pub name: String,
+    pub why: String,
 }
 
 fn default_interval() -> u32 {
@@ -329,6 +348,8 @@ pub struct OAuthProviderView {
     pub watermark: Option<String>,
     pub paused: bool,
     pub sync_interval_mins: u32,
+    pub failed: Vec<FailedCopy>,
+    pub restarted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -342,24 +363,12 @@ pub struct StartOAuthResponse {
     pub launched_browser: bool,
 }
 
-/// Cryptographically random PKCE verifier + S256 challenge (RFC 7636).
 pub fn generate_pkce_pair() -> Result<(String, String), String> {
-    let mut raw = [0u8; 32];
-    SystemRandom::new()
-        .fill(&mut raw)
-        .map_err(|_| "CSPRNG failure generating PKCE verifier".to_string())?;
-    let verifier = URL_SAFE_NO_PAD.encode(raw);
-    let hash = digest(&SHA256, verifier.as_bytes());
-    let challenge = URL_SAFE_NO_PAD.encode(hash.as_ref());
-    Ok((verifier, challenge))
+    app_directory::oauth::pkce().map_err(|e| e.to_string())
 }
 
 pub fn generate_oauth_state() -> Result<String, String> {
-    let mut raw = [0u8; 24];
-    SystemRandom::new()
-        .fill(&mut raw)
-        .map_err(|_| "CSPRNG failure generating OAuth state".to_string())?;
-    Ok(URL_SAFE_NO_PAD.encode(raw))
+    app_directory::oauth::state().map_err(|e| e.to_string())
 }
 
 pub fn url_encode(input: &str) -> String {
@@ -378,72 +387,136 @@ pub fn url_encode(input: &str) -> String {
     out
 }
 
-fn load_apps_disk(vault_root: &Path) -> OAuthAppsDisk {
-    let p = vault_root.join(APP_CONFIGS_FILE);
-    fs::read(&p)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+/// One change to the sign-in files at a time: each is read, changed and written whole.
+fn alone() -> MutexGuard<'static, ()> {
+    static CHANGING: Mutex<()> = Mutex::new(());
+    CHANGING.lock().unwrap_or_else(|held| held.into_inner())
 }
 
-fn save_apps_disk(vault_root: &Path, cfg: &OAuthAppsDisk) -> Result<(), String> {
-    let p = vault_root.join(APP_CONFIGS_FILE);
-    if let Some(parent) = p.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    workspace_core::write_private(path, &bytes).map_err(|e| e.to_string())
+}
+
+/// The vaults of people on a server, each with the company's folder. The app registrations and the
+/// privacy setting there count for them, not ones beside their notes.
+fn companies() -> MutexGuard<'static, BTreeMap<PathBuf, PathBuf>> {
+    static SERVED: Mutex<BTreeMap<PathBuf, PathBuf>> = Mutex::new(BTreeMap::new());
+    SERVED.lock().unwrap_or_else(|held| held.into_inner())
+}
+
+pub(crate) fn served_by(vault: &Path, company: PathBuf) {
+    companies().insert(vault.to_path_buf(), company);
+}
+
+/// Where app registrations and settings of this vault are kept: beside it, on a person's own computer.
+fn company_of(vault: &Path) -> PathBuf {
+    companies().get(vault).cloned().unwrap_or_else(|| vault.to_path_buf())
+}
+
+/// The address a sign-in comes back to. A server has one for all of them.
+fn redirect_for(public_url: &str, provider: OAuthProvider) -> String {
+    let base = public_url.trim_end_matches('/');
+    if guard::policy::on_server() {
+        format!("{base}{}", crate::door::RETURN_PATH)
+    } else {
+        format!("{base}/api/oauth/{}/callback", provider.id())
     }
-    let bytes = serde_json::to_vec_pretty(cfg).map_err(|e| e.to_string())?;
-    fs::write(&p, bytes).map_err(|e| e.to_string())
 }
 
-pub fn load_all_connections(vault_root: &Path) -> HashMap<String, StoredOAuthConnection> {
-    let p = vault_root.join(CONNECTIONS_FILE);
-    fs::read(&p)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+fn load_apps_disk(vault_root: &Path) -> Result<OAuthAppsDisk, String> {
+    let vault_root = &company_of(vault_root);
+    Ok(workspace_core::files::settings(&vault_root.join(APP_CONFIGS_FILE))?.unwrap_or_default())
+}
+
+/// Whether saving `req` would replace or remove a client secret that is stored.
+pub fn replaces_app_secret(vault_root: &Path, req: &SaveOAuthAppRequest) -> Result<bool, String> {
+    let disk = load_apps_disk(vault_root)?;
+    let family = req.family.trim().to_ascii_lowercase();
+    let stored = disk.families.get(&family).is_some_and(|app| app.client_secret_sealed.is_some());
+    let blank = |value: &Option<String>| value.as_deref().is_none_or(|value| value.trim().is_empty());
+    Ok(stored && (blank(&req.client_id) || !blank(&req.client_secret)))
+}
+
+pub fn load_all_connections(vault_root: &Path) -> Result<HashMap<String, StoredOAuthConnection>, String> {
+    Ok(workspace_core::files::settings(&vault_root.join(CONNECTIONS_FILE))?.unwrap_or_default())
 }
 
 pub fn save_all_connections(
     vault_root: &Path,
     map: &HashMap<String, StoredOAuthConnection>,
 ) -> Result<(), String> {
-    let p = vault_root.join(CONNECTIONS_FILE);
-    if let Some(parent) = p.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let bytes = serde_json::to_vec_pretty(map).map_err(|e| e.to_string())?;
-    fs::write(&p, bytes).map_err(|e| e.to_string())
+    write_json(&vault_root.join(CONNECTIONS_FILE), map)
 }
 
+/// Whether a new sign-in would take the place of one that is stored. A damaged file may hold one.
+pub(crate) fn signed_in(vault_root: &Path, provider: OAuthProvider) -> bool {
+    load_all_connections(vault_root).map_or(true, |all| all.get(provider.id()).is_some_and(|stored| stored.connected))
+}
+
+/// Loads, changes and saves the connections as one step. Nothing is saved when `change` refuses.
+pub(crate) fn change_connections<T>(
+    vault_root: &Path,
+    change: impl FnOnce(&mut HashMap<String, StoredOAuthConnection>) -> Result<T, String>,
+) -> Result<T, String> {
+    let _alone = alone();
+    let mut map = load_all_connections(vault_root)?;
+    let done = change(&mut map)?;
+    save_all_connections(vault_root, &map)?;
+    Ok(done)
+}
+
+fn address(raw: &str) -> Option<String> {
+    Some(raw.trim().trim_end_matches('/').to_string()).filter(|s| !s.is_empty())
+}
+
+/// The broker set in this computer's environment.
+fn env_broker() -> Option<String> {
+    std::env::var("MERCURY_OAUTH_BROKER_URL").ok().and_then(|url| address(&url))
+}
+
+fn approval_file(vault_root: &Path) -> PathBuf {
+    workspace_core::state::dir_for(&company_of(vault_root)).join(APPROVED_BROKER)
+}
+
+/// The broker the settings name, entered here or not.
+fn configured_broker(vault_root: &Path) -> Option<String> {
+    env_broker().or_else(|| load_apps_disk(vault_root).ok()?.broker_url.as_deref().and_then(address))
+}
+
+/// The broker the settings name while this computer does not use it.
+fn unapproved_broker(vault_root: &Path) -> Option<String> {
+    configured_broker(vault_root).filter(|_| resolve_broker_url(vault_root).is_none())
+}
+
+/// The broker that new sign-ins may use.
 fn resolve_broker_url(vault_root: &Path) -> Option<String> {
-    if let Ok(env_url) = std::env::var("MERCURY_OAUTH_BROKER_URL")
-        && !env_url.trim().is_empty()
-    {
-        return Some(env_url.trim().trim_end_matches('/').to_string());
-    }
-    load_apps_disk(vault_root)
-        .broker_url
-        .map(|s| s.trim().trim_end_matches('/').to_string())
-        .filter(|s| !s.is_empty())
+    let approved = || fs::read_to_string(approval_file(vault_root)).ok();
+    env_broker().or_else(|| configured_broker(vault_root).filter(|url| approved().as_deref() == Some(url)))
 }
 
 fn resolve_provider_client(
     vault_root: &Path,
     provider: OAuthProvider,
 ) -> (Option<String>, Option<String>, &'static str) {
+    let vault_root = &company_of(vault_root);
     // 1. Check Rain Edge OAuth Broker first (zero client IDs needed on desktop!)
     if resolve_broker_url(vault_root).is_some() {
         return (Some("broker".into()), None, "broker");
     }
     // 2. Check Settings-stored OAuth app credentials (sealed in Keychain)
-    let disk = load_apps_disk(vault_root);
+    let disk = load_apps_disk(vault_root).unwrap_or_default();
     if let Some(rec) = disk.families.get(provider.app_family())
         && !rec.client_id.trim().is_empty()
     {
         let sec = rec
             .client_secret_sealed
             .as_deref()
-            .and_then(|s| open_secret(vault_root, s).ok())
+            .and_then(|s| {
+                let field = vault_field(vault_root, &secret_field(provider.app_family()), s);
+                let address = family_address(provider.app_family());
+                open_bound(vault_root, &field, s, address, &[address]).ok()
+            })
             .filter(|s| !s.trim().is_empty());
         return (Some(rec.client_id.trim().to_string()), sec, "settings");
     }
@@ -494,6 +567,7 @@ pub fn get_oauth_apps_summary(vault_root: &Path) -> OAuthAppsSummary {
         })
         .collect();
     OAuthAppsSummary {
+        unapproved_broker_url: unapproved_broker(vault_root),
         broker_url,
         families,
     }
@@ -503,26 +577,34 @@ pub async fn save_oauth_app_config(
     vault_root: &Path,
     req: SaveOAuthAppRequest,
 ) -> Result<OAuthAppsSummary, String> {
-    let mut disk = load_apps_disk(vault_root);
-    if let Some(broker) = req.broker_url {
-        let trimmed = broker.trim().to_string();
-        if trimmed.is_empty() {
-            disk.broker_url = None;
-        } else {
-            let validated = validate_outbound_url_ssrf(&trimmed, true).await?;
-            disk.broker_url = Some(validated);
+    let broker = match req.broker_url.as_deref().map(str::trim) {
+        Some(url) if !url.is_empty() => Some(Some(validate_outbound_url_ssrf(url, true).await?)),
+        Some(_) => Some(None),
+        None => None,
+    };
+    let vault_root = &company_of(vault_root);
+    let alone = alone();
+    let mut disk = load_apps_disk(vault_root)?;
+    // The form is blank for a broker that was not entered here, so blank does not mean remove it.
+    if let Some(broker) = broker.filter(|url| url.is_some() || unapproved_broker(vault_root).is_none()) {
+        let approval = approval_file(vault_root);
+        match &broker {
+            Some(url) => workspace_core::write_private(&approval, url.as_bytes()).map_err(|e| e.to_string())?,
+            None => drop(fs::remove_file(approval)),
         }
+        disk.broker_url = broker;
     }
     let fam = req.family.trim().to_ascii_lowercase();
     if matches!(fam.as_str(), "google" | "microsoft" | "github" | "linear" | "slack" | "notion") {
         let cid = req.client_id.unwrap_or_default().trim().to_string();
         if cid.is_empty() {
             disk.families.remove(&fam);
-            delete_secret(&format!("oauth_app_{fam}_secret"));
+            delete_of_vault(vault_root, &secret_field(&fam));
         } else {
             let sealed_sec = match req.client_secret.map(|s| s.trim().to_string()) {
                 Some(s) if !s.is_empty() => {
-                    Some(seal_secret(vault_root, &format!("oauth_app_{fam}_secret"), &s)?)
+                    let account = vault_account(vault_root, &secret_field(&fam));
+                    Some(seal_bound(vault_root, &account, &s, family_address(&fam))?)
                 }
                 _ => disk
                     .families
@@ -538,7 +620,8 @@ pub async fn save_oauth_app_config(
             );
         }
     }
-    save_apps_disk(vault_root, &disk)?;
+    write_json(&vault_root.join(APP_CONFIGS_FILE), &disk)?;
+    drop(alone);
     Ok(get_oauth_apps_summary(vault_root))
 }
 
@@ -547,7 +630,10 @@ pub fn list_oauth_providers(
     public_url: &str,
     pending: &PendingOAuthStore,
 ) -> Vec<OAuthProviderView> {
-    let conns = load_all_connections(vault_root);
+    let (conns, damaged) = match load_all_connections(vault_root) {
+        Ok(conns) => (conns, None),
+        Err(why) => (HashMap::new(), Some(why)),
+    };
     let now = Utc::now();
     let pending_providers: std::collections::HashSet<OAuthProvider> = pending
         .read()
@@ -564,11 +650,7 @@ pub fn list_oauth_providers(
         .map(|&p| {
             let (cid, _, src) = resolve_provider_client(vault_root, p);
             let stored = conns.get(p.id());
-            let redirect_uri = format!(
-                "{}/api/oauth/{}/callback",
-                public_url.trim_end_matches('/'),
-                p.id()
-            );
+            let redirect_uri = redirect_for(public_url, p);
             OAuthProviderView {
                 id: p.id().to_string(),
                 name: p.display_name().to_string(),
@@ -584,8 +666,10 @@ pub fn list_oauth_providers(
                 account_email: stored.and_then(|s| s.account_email.clone()),
                 account_name: stored.and_then(|s| s.account_name.clone()),
                 synced_count: stored.map(|s| s.synced_count).unwrap_or(0),
+                failed: stored.map(|s| s.failed.clone()).unwrap_or_default(),
+                restarted: stored.is_some_and(|s| s.restarted_at.is_some()),
                 last_sync_at: stored.and_then(|s| s.last_sync_at.clone()),
-                last_error: stored.and_then(|s| s.last_error.clone()),
+                last_error: damaged.clone().or_else(|| stored.and_then(|s| s.last_error.clone())),
                 watermark: stored.and_then(|s| s.watermark.clone()),
                 paused: stored.map(|s| s.paused).unwrap_or(false),
                 sync_interval_mins: stored.map(|s| s.sync_interval_mins).unwrap_or(30),
@@ -594,8 +678,52 @@ pub fn list_oauth_providers(
         .collect()
 }
 
+/// Whether the organization allows this account app.
+pub(crate) fn may_use(vault_root: &Path, provider: OAuthProvider) -> Result<(), String> {
+    let policy = guard::policy::Policy::current(Some(&company_of(vault_root)));
+    policy.app(&[provider.display_name(), provider.id()]).map_err(|why| why.message)
+}
+
+/// "On-device only" covers sign-ins and what they read, not just models.
+pub(crate) fn may_leave(vault_root: &Path, address: &str) -> Result<(), String> {
+    let vault_root = &company_of(vault_root);
+    let Err(why) = guard::policy::outbound(Some(vault_root), address, false) else { return Ok(()) };
+    if guard::policy::Policy::current(Some(vault_root)).on_device_only {
+        return Err(why.message);
+    }
+    let host = reqwest::Url::parse(address).ok().and_then(|url| url.host_str().map(str::to_owned));
+    let host = host.unwrap_or_else(|| "another computer".into());
+    Err(format!("On-device only is on, so nothing was sent to {host}. To connect and sync accounts, {}.", guard::policy::switch()))
+}
+
+/// What the client secret of an app family is sealed for.
+fn family_address(family: &str) -> &'static str {
+    let provider = OAuthProvider::ALL.iter().find(|provider| provider.app_family() == family);
+    provider.map_or("", |provider| provider.token_url())
+}
+
+fn secret_field(family: &str) -> String {
+    format!("oauth_app_{family}_secret")
+}
+
+/// The access token of a connection, also one an earlier version saved without an address.
+fn open_access(vault_root: &Path, provider: OAuthProvider, sealed: &str) -> Option<String> {
+    let field = vault_field(vault_root, &format!("oauth_{}_access", provider.id()), sealed);
+    let address = provider.token_url();
+    open_bound(vault_root, &field, sealed, address, &[address]).ok().filter(|token| !token.trim().is_empty())
+}
+
+fn seal_access(vault_root: &Path, provider: OAuthProvider, token: &str) -> Result<String, String> {
+    let account = vault_account(vault_root, &format!("oauth_{}_access", provider.id()));
+    seal_bound(vault_root, &account, token, provider.token_url())
+}
+
 /// Launches the user's real OS browser to complete OAuth consent (never blocks).
 pub fn launch_system_browser(url: &str) -> bool {
+    // A server opens nothing on its own machine.
+    if guard::policy::on_server() {
+        return false;
+    }
     if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1") && !url.starts_with("http://localhost") {
         return false;
     }
@@ -630,7 +758,13 @@ pub fn start_oauth_flow(
     open_browser: bool,
     token_url_override: Option<String>,
 ) -> Result<StartOAuthResponse, String> {
+    load_apps_disk(vault_root)?;
     let broker_url = resolve_broker_url(vault_root);
+    if let Some(other) = unapproved_broker(vault_root) {
+        return Err(format!(
+            "This vault names a sign-in broker ({other}) that was not entered on this computer. Enter its address in Settings → OAuth Apps if you trust it."
+        ));
+    }
     let (client_id_opt, _, _) = resolve_provider_client(vault_root, provider);
     let client_id = client_id_opt.ok_or_else(|| {
         format!(
@@ -641,13 +775,13 @@ pub fn start_oauth_flow(
         )
     })?;
 
+    let exchange = token_url_override.clone().or_else(|| broker_url.as_ref().map(|broker| format!("{broker}/exchange")));
+    may_use(vault_root, provider)?;
+    may_leave(vault_root, exchange.as_deref().unwrap_or(provider.token_url()))?;
+
     let (code_verifier, code_challenge) = generate_pkce_pair()?;
     let state = generate_oauth_state()?;
-    let redirect_uri = format!(
-        "{}/api/oauth/{}/callback",
-        public_url.trim_end_matches('/'),
-        provider.id()
-    );
+    let redirect_uri = redirect_for(public_url, provider);
 
     let authorize_url = if let Some(ref broker) = broker_url {
         format!(
@@ -695,6 +829,7 @@ pub fn start_oauth_flow(
             PendingOAuthFlow {
                 state: state.clone(),
                 provider,
+                vault: vault_root.to_path_buf(),
                 code_verifier,
                 redirect_uri: redirect_uri.clone(),
                 token_url_override,
@@ -720,10 +855,9 @@ pub fn start_oauth_flow(
     })
 }
 
-fn hardened_http_client() -> Result<Client, String> {
-    Client::builder()
+pub(crate) fn hardened_http_client() -> Result<Client, String> {
+    guard::net::client_builder()
         .timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none())
         .user_agent("Mercury-by-Rain/0.2")
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))
@@ -751,6 +885,9 @@ pub async fn complete_oauth_callback(
     }
     .ok_or_else(|| "OAuth state expired, invalid, or already consumed. Start the connection again.".to_string())?;
 
+    if flow.vault != vault_root {
+        return Err("You switched vaults while signing in. Start the connection again.".into());
+    }
     if flow.provider != provider {
         return Err("OAuth callback provider mismatch (rejected for CSRF safety).".into());
     }
@@ -771,6 +908,7 @@ pub async fn complete_oauth_callback(
     let allow_loopback = flow.token_url_override.is_some() || flow.use_broker_url.is_some();
     let validated_token_url = validate_outbound_url_ssrf(&token_endpoint, allow_loopback).await?;
 
+    may_leave(vault_root, &validated_token_url)?;
     let client = hardened_http_client()?;
     let mut form: Vec<(&str, String)> = vec![
         ("grant_type", "authorization_code".to_string()),
@@ -817,10 +955,9 @@ pub async fn complete_oauth_callback(
     };
 
     let status = resp.status();
-    let body: Value = resp
-        .json()
+    let body: Value = crate::body::json(resp)
         .await
-        .map_err(|_| format!("Provider token endpoint returned non-JSON response ({status})"))?;
+        .ok_or_else(|| format!("Provider token endpoint returned non-JSON response ({status})"))?;
     if !status.is_success() || body.get("error").is_some() {
         let msg = body
             .get("error_description")
@@ -874,17 +1011,18 @@ pub async fn complete_oauth_callback(
         }
     }
 
-    let access_sealed = seal_secret(vault_root, &format!("oauth_{}_access", provider.id()), &access_token)?;
+    let saved = change_connections(vault_root, |conns| {
+    let access_sealed = seal_access(vault_root, provider, &access_token)?;
     let refresh_sealed = match refresh_token {
-        Some(rt) => Some(seal_secret(
+        // The refresh token goes only where the sign-in was completed.
+        Some(rt) => Some(seal_bound(
             vault_root,
-            &format!("oauth_{}_refresh", provider.id()),
+            &vault_account(vault_root, &format!("oauth_{}_refresh", provider.id())),
             &rt,
+            &validated_token_url,
         )?),
         None => None,
     };
-
-    let mut conns = load_all_connections(vault_root);
     let existing = conns.get(provider.id());
     let rec = StoredOAuthConnection {
         provider,
@@ -902,10 +1040,15 @@ pub async fn complete_oauth_callback(
         paused: false,
         sync_interval_mins: existing.map(|e| e.sync_interval_mins).unwrap_or(30),
         connected_at: Utc::now().to_rfc3339(),
+        failed: Vec::new(),
+        restarted_at: None,
     };
     conns.insert(provider.id().to_string(), rec.clone());
-    save_all_connections(vault_root, &conns)?;
     Ok(rec)
+    })?;
+    let act = Act { kind: "sign-in", destination: provider.display_name(), outcome: "connected", ..Act::default() };
+    actions::noted(vault_root, &act);
+    Ok(saved)
 }
 
 async fn fetch_provider_identity(
@@ -920,7 +1063,7 @@ async fn fetch_provider_identity(
                 .bearer_auth(access_token)
                 .send()
                 .await
-                && let Ok(v) = r.json::<Value>().await
+                && let Some(v) = crate::body::json(r).await
             {
                 return (
                     v.get("email").and_then(Value::as_str).map(String::from),
@@ -934,7 +1077,7 @@ async fn fetch_provider_identity(
                 .bearer_auth(access_token)
                 .send()
                 .await
-                && let Ok(v) = r.json::<Value>().await
+                && let Some(v) = crate::body::json(r).await
             {
                 let em = v
                     .get("mail")
@@ -952,7 +1095,7 @@ async fn fetch_provider_identity(
                 .header("Accept", "application/vnd.github+json")
                 .send()
                 .await
-                && let Ok(v) = r.json::<Value>().await
+                && let Some(v) = crate::body::json(r).await
             {
                 return (
                     v.get("email")
@@ -973,7 +1116,7 @@ async fn fetch_provider_identity(
                 .json(&serde_json::json!({"query": "{ viewer { name email } }"}))
                 .send()
                 .await
-                && let Ok(v) = r.json::<Value>().await
+                && let Some(v) = crate::body::json(r).await
             {
                 return (
                     v.pointer("/data/viewer/email").and_then(Value::as_str).map(String::from),
@@ -991,12 +1134,14 @@ pub async fn ensure_fresh_access_token(
     vault_root: &Path,
     provider: OAuthProvider,
 ) -> Result<String, String> {
-    let mut conns = load_all_connections(vault_root);
-    let rec = conns
-        .get(provider.id())
+    // Two refreshes at once would spend the same refresh token twice.
+    static REFRESHING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = REFRESHING.lock().await;
+    let name = provider.display_name();
+    let rec = load_all_connections(vault_root)?
+        .remove(provider.id())
         .filter(|c| c.connected)
-        .cloned()
-        .ok_or_else(|| format!("{} is not connected. Click Connect to sign in via browser.", provider.display_name()))?;
+        .ok_or_else(|| format!("{name} is not connected. Click Connect to sign in via browser."))?;
 
     let needs_refresh = rec
         .expires_at
@@ -1007,78 +1152,104 @@ pub async fn ensure_fresh_access_token(
 
     if !needs_refresh
         && let Some(ref sealed) = rec.access_token_sealed
-        && let Ok(tok) = open_secret(vault_root, sealed)
-        && !tok.trim().is_empty()
+        && let Some(tok) = open_access(vault_root, provider, sealed)
     {
         return Ok(tok);
     }
 
     // Attempt transparent refresh using refresh_token
-    if let Some(ref rt_sealed) = rec.refresh_token_sealed
-        && let Ok(rt) = open_secret(vault_root, rt_sealed)
-    {
-        let broker_url = resolve_broker_url(vault_root);
-        let (cid_opt, sec_opt, _) = resolve_provider_client(vault_root, provider);
-        let refresh_url = if let Some(ref b) = broker_url {
-            format!("{b}/refresh/{}", provider.id())
-        } else {
-            provider.token_url().to_string()
+    if let Some(ref rt_sealed) = rec.refresh_token_sealed {
+        let broker_url = configured_broker(vault_root);
+        let through = |broker: &str| format!("{broker}/refresh/{}", provider.id());
+        let refresh_url = broker_url.as_deref().map_or_else(|| provider.token_url().to_string(), through);
+        // A broker from the environment was chosen on this computer.
+        let env = env_broker().map(|broker| through(&broker));
+        let known: Vec<&str> = [Some(provider.token_url()), env.as_deref()].into_iter().flatten().collect();
+        let field = vault_field(vault_root, &format!("oauth_{}_refresh", provider.id()), rt_sealed);
+        let rt = match open_bound(vault_root, &field, rt_sealed, &refresh_url, &known) {
+            Ok(rt) => Some(rt),
+            Err(OpenError::Unreadable(_)) => None,
+            Err(OpenError::OtherAddress(why)) => return Err(format!("Connect {name} again. {why}")),
         };
-        let validated = validate_outbound_url_ssrf(&refresh_url, broker_url.is_some()).await?;
-        let client = hardened_http_client()?;
-        let mut form: Vec<(&str, String)> = vec![
-            ("grant_type", "refresh_token".to_string()),
-            ("refresh_token", rt),
-        ];
-        if broker_url.is_none()
-            && let Some(cid) = cid_opt
-        {
-            form.push(("client_id", cid));
-        }
-        if broker_url.is_none()
-            && let Some(sec) = sec_opt
-        {
-            form.push(("client_secret", sec));
-        }
-        if let Ok(resp) = client
-            .post(&validated)
-            .header("Accept", "application/json")
-            .form(&form)
-            .send()
-            .await
-            && resp.status().is_success()
-            && let Ok(body) = resp.json::<Value>().await
-            && let Some(new_access) = body.get("access_token").and_then(Value::as_str)
-        {
-            let sealed_new = seal_secret(
-                vault_root,
-                &format!("oauth_{}_access", provider.id()),
-                new_access,
-            )?;
-            let mut updated = rec.clone();
-            updated.access_token_sealed = Some(sealed_new);
-            if let Some(secs) = body.get("expires_in").and_then(Value::as_i64) {
-                updated.expires_at =
-                    Some((Utc::now() + chrono::Duration::seconds(secs)).to_rfc3339());
+        if let Some(rt) = rt {
+            let (cid_opt, sec_opt, _) = resolve_provider_client(vault_root, provider);
+            let validated = validate_outbound_url_ssrf(&refresh_url, broker_url.is_some()).await?;
+            may_leave(vault_root, &validated)?;
+            let client = hardened_http_client()?;
+            let mut form: Vec<(&str, String)> = vec![
+                ("grant_type", "refresh_token".to_string()),
+                ("refresh_token", rt),
+            ];
+            if broker_url.is_none()
+                && let Some(cid) = cid_opt
+            {
+                form.push(("client_id", cid));
             }
-            updated.last_error = None;
-            conns.insert(provider.id().to_string(), updated);
-            let _ = save_all_connections(vault_root, &conns);
-            return Ok(new_access.to_string());
+            if broker_url.is_none()
+                && let Some(sec) = sec_opt
+            {
+                form.push(("client_secret", sec));
+            }
+            if let Ok(resp) = client
+                .post(&validated)
+                .header("Accept", "application/json")
+                .form(&form)
+                .send()
+                .await
+                && resp.status().is_success()
+                && let Some(body) = crate::body::json(resp).await
+            {
+                let token = |key: &str| {
+                    body.pointer(&format!("/authed_user/{key}"))
+                        .or_else(|| body.get(key))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                };
+                if let Some(new_access) = token("access_token") {
+                    keep_refreshed(vault_root, provider, &rec, new_access, token("refresh_token"), &validated, body.get("expires_in").and_then(Value::as_i64))?;
+                    return Ok(new_access.to_string());
+                }
+            }
         }
     }
 
     // Fall back to existing access token if refresh wasn't supported
     if let Some(ref sealed) = rec.access_token_sealed
-        && let Ok(tok) = open_secret(vault_root, sealed)
+        && let Some(tok) = open_access(vault_root, provider, sealed)
     {
         return Ok(tok);
     }
 
-    Err(format!(
-        "{} session expired. Click Reconnect to sign in again.",
-        provider.display_name()
-    ))
+    Err(format!("{name} session expired. Click Reconnect to sign in again."))
+}
+
+/// Saves what a refresh gave, into the connection as it is now. The person may have paused,
+/// disconnected or signed in again while the provider was answering.
+fn keep_refreshed(
+    vault_root: &Path,
+    provider: OAuthProvider,
+    before: &StoredOAuthConnection,
+    access: &str,
+    rotated: Option<&str>,
+    asked: &str,
+    expires_in: Option<i64>,
+) -> Result<(), String> {
+    change_connections(vault_root, |conns| {
+        let now = conns
+            .get_mut(provider.id())
+            .filter(|c| c.connected && c.connected_at == before.connected_at)
+            .ok_or_else(|| format!("{} was disconnected meanwhile.", provider.display_name()))?;
+        now.access_token_sealed = Some(seal_access(vault_root, provider, access)?);
+        if let Some(rotated) = rotated {
+            let account = vault_account(vault_root, &format!("oauth_{}_refresh", provider.id()));
+            now.refresh_token_sealed = Some(seal_bound(vault_root, &account, rotated, asked)?);
+        }
+        if let Some(secs) = expires_in {
+            now.expires_at = Some((Utc::now() + chrono::Duration::seconds(secs)).to_rfc3339());
+        }
+        now.last_error = None;
+        Ok(())
+    })
 }
 
 pub fn update_oauth_connection_settings(
@@ -1087,28 +1258,34 @@ pub fn update_oauth_connection_settings(
     paused: Option<bool>,
     sync_interval_mins: Option<u32>,
 ) -> Result<(), String> {
-    let mut conns = load_all_connections(vault_root);
-    let rec = conns
-        .get_mut(provider.id())
-        .ok_or_else(|| format!("{} is not connected.", provider.display_name()))?;
-    if let Some(p) = paused {
-        rec.paused = p;
-    }
-    if let Some(mins) = sync_interval_mins {
-        rec.sync_interval_mins = mins.clamp(0, 1440);
-    }
-    save_all_connections(vault_root, &conns)
+    change_connections(vault_root, |conns| {
+        let rec = conns
+            .get_mut(provider.id())
+            .ok_or_else(|| format!("{} is not connected.", provider.display_name()))?;
+        if let Some(p) = paused {
+            rec.paused = p;
+        }
+        if let Some(mins) = sync_interval_mins {
+            rec.sync_interval_mins = mins.clamp(0, 1440);
+        }
+        Ok(())
+    })
 }
 
 pub fn disconnect_oauth_provider(
     vault_root: &Path,
     provider: OAuthProvider,
 ) -> Result<(), String> {
-    delete_secret(&format!("oauth_{}_access", provider.id()));
-    delete_secret(&format!("oauth_{}_refresh", provider.id()));
-    let mut conns = load_all_connections(vault_root);
+    let _alone = alone();
+    // Read first: with a damaged file the sign-in stays whole.
+    let mut conns = load_all_connections(vault_root)?;
+    delete_of_vault(vault_root, &format!("oauth_{}_access", provider.id()));
+    delete_of_vault(vault_root, &format!("oauth_{}_refresh", provider.id()));
     conns.remove(provider.id());
-    save_all_connections(vault_root, &conns)
+    save_all_connections(vault_root, &conns)?;
+    let act = Act { kind: "disconnect", destination: provider.display_name(), outcome: "disconnected", ..Act::default() };
+    actions::noted(vault_root, &act);
+    Ok(())
 }
 
 /// Renders a polished Obsidian-dark HTML completion page for the loopback OAuth callback tab.
@@ -1116,6 +1293,7 @@ pub fn render_callback_html(title: &str, detail: &str, ok: bool) -> String {
     let accent = if ok { "#C7DF4E" } else { "#FF9A62" };
     let safe_title = title.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let safe_detail = detail.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let kept = if guard::policy::on_server() { "The sign-in is kept sealed on this server" } else { "Credentials sealed in local Keychain" };
     format!(
         r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>{safe_title} · Mercury Brain</title>
@@ -1131,9 +1309,8 @@ pub fn render_callback_html(title: &str, detail: &str, ok: bool) -> String {
   <div style="font-size:12px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:{accent}"><span class="dot"></span>Mercury Brain</div>
   <h1>{safe_title}</h1>
   <p>{safe_detail}</p>
-  <p class="foot">Credentials sealed in local Keychain · You may safely close this tab and return to Mercury.</p>
+  <p class="foot">{kept} · You may safely close this tab and return to Mercury.</p>
 </div>
-<script>try {{ if (window.opener) window.opener.postMessage({{ type: "mercury:oauth:complete", ok: {ok} }}, "*"); }} catch (e) {{}}</script>
 </body></html>"#
     )
 }
@@ -1142,6 +1319,8 @@ pub fn render_callback_html(title: &str, detail: &str, ok: bool) -> String {
 mod tests {
     use super::*;
     use axum::{Json, Router, routing::post};
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use ring::digest::{SHA256, digest};
     use tempfile::tempdir;
 
     #[test]
@@ -1162,8 +1341,8 @@ mod tests {
                     "access_token": "ya29.test_live_gmail_token_999",
                     "refresh_token": "1//0g_test_refresh_secret_777",
                     "expires_in": 3600,
-                    "email": "tony@mercury.local",
-                    "name": "Tony Walteur"
+                    "email": "person@example.com",
+                    "name": "A Person"
                 }))
             }),
         );
@@ -1201,6 +1380,8 @@ mod tests {
         assert!(started.authorize_url.contains("accounts.google.com/o/oauth2/v2/auth"));
         assert!(started.authorize_url.contains("code_challenge_method=S256"));
         assert!(started.authorize_url.contains("gmail.readonly"));
+        // Nothing is stored yet, so a first sign-in replaces nothing.
+        assert!(!signed_in(dir.path(), OAuthProvider::GoogleGmail));
 
         // Complete callback -> exchanges code & seals tokens off plaintext disk!
         let conn = complete_oauth_callback(
@@ -1213,7 +1394,8 @@ mod tests {
         .await
         .unwrap();
         assert!(conn.connected);
-        assert_eq!(conn.account_email.as_deref(), Some("tony@mercury.local"));
+        assert!(signed_in(dir.path(), OAuthProvider::GoogleGmail));
+        assert_eq!(conn.account_email.as_deref(), Some("person@example.com"));
 
         // Verify ZERO plaintext token leaked to disk JSON
         let raw_disk = fs::read_to_string(dir.path().join(CONNECTIONS_FILE)).unwrap();
@@ -1236,5 +1418,9 @@ mod tests {
         )
         .await;
         assert!(replay.is_err());
+
+        // A damaged file may hold a sign-in, so it counts as one.
+        fs::write(dir.path().join(CONNECTIONS_FILE), "{").unwrap();
+        assert!(signed_in(dir.path(), OAuthProvider::GoogleGmail));
     }
 }

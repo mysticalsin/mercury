@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>dev.rain.mercury.link</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>mercury</string>
+      </array>
+    </dict>
+  </array>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Mercury turns your speech into text on this Mac when you dictate, talk to it or record a meeting.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Mercury turns what you say into text on this Mac when you talk to it. The sound is not kept and is not sent anywhere.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Mercury records the sound of other apps when you record a meeting. Hover takes a picture of a window in memory to read its words, and never keeps or sends it.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Mercury changes a Mac setting, such as dark mode, when you approve it in Hover.</string>
+  <key>NSAppDataUsageDescription</key>
+  <string>Mercury reads the apps you connect, such as Notes or Messages. It never changes their data.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Mercury reads this folder when you connect it or something inside it.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Mercury reads this folder when you connect it or something inside it.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Mercury saves your downloads here, and reads this folder when you connect it.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>Mercury reads this disk when you connect a folder on it.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>Mercury reads this disk when you connect a folder on it.</string>
+  <!-- Local networking: the windows load Mercury's own server over http on this Mac.
+       Arbitrary loads in web content: agent browser windows open public websites, http ones too
+       (src/browser.rs). It covers pages in web views only, not requests made by the app itself. -->
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+    <key>NSAllowsArbitraryLoadsInWebContent</key>
+    <true/>
+  </dict>
+</dict>
+</plist>

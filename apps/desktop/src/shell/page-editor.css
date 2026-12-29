@@ -1,0 +1,57 @@
+.page-surface {display:flex;flex-direction:column;min-height:100%}
+.page-bar {position:sticky;top:0;z-index:2;gap:6px;padding:8px 16px;background:var(--base);border-bottom:1px solid var(--line)}
+.page-name {min-width:180px;flex:1;background:none;border:0;font-size:1.15rem;font-weight:600;color:var(--text)}
+.page-state {color:var(--muted)}
+.page-conflict {margin:12px 16px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card);display:flex;gap:8px;flex-wrap:wrap}
+.page-conflict p {width:100%;margin:0}
+.block-editor {width:min(820px,100%);margin:0 auto;padding:28px 24px 80px}
+.block {display:flex;align-items:flex-start;gap:4px}
+.block-handle {flex:none;width:20px;opacity:0;color:var(--muted);cursor:grab;padding:4px 0;background:none;border:0}
+.block:hover .block-handle,.block-handle:focus-visible {opacity:1}
+.block-view.page-text {flex:1;min-width:0;max-width:none;min-height:1.6em;margin:0;padding:3px 6px;border-radius:6px;cursor:text}
+.block-view.page-text>* {margin:0}
+.block-view.page-text>h1,.block-view.page-text>h2,.block-view.page-text>h3 {margin-top:.6em}
+.block-view:hover {background:var(--hover)}
+.block-field {flex:1;min-width:0;resize:none;overflow:hidden;font:inherit;line-height:1.6;padding:3px 6px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--text)}
+.block-add {margin:12px 0 0 24px;color:var(--muted);background:none;border:0}
+.page-source {width:100%;min-height:60vh;font-family:ui-monospace,monospace;padding:16px;border:0;background:var(--base);color:var(--text);resize:vertical}
+.page-text>h1 {font-size:2rem;margin:1em 0 .38em;line-height:1.3}
+.page-text>h5,.page-text>h6 {font-size:1.05rem}
+.page-text blockquote {margin-left:0;padding-left:14px;border-left:2px solid var(--edge);color:var(--soft)}
+.page-picture {max-width:100%;border-radius:8px}
+.picker-list {max-height:50vh;overflow:auto}
+.page-kinds h4 {margin:10px 0 0;color:var(--muted);font-weight:500}
+.pfolder-head {display:flex;align-items:center;justify-content:space-between}
+.pfolder-row {display:flex;align-items:center;padding-left:calc(var(--depth) * 12px)}
+.pfolder-row .file-category {flex:1;min-width:0}
+.pfolder-row .ib {opacity:0}
+.pfolder-row:hover .ib,.pfolder-row .ib:focus-visible {opacity:1}
+.sheet {display:flex;flex-direction:column;min-height:0;flex:1}
+.sheet-tools {gap:8px;padding:8px 16px;color:var(--muted)}
+.sheet-bar {gap:10px;padding:4px 16px;border-block:1px solid var(--line);min-height:30px;align-items:center}
+.sheet-source {flex:1;font-family:ui-monospace,monospace}
+.sheet-problem {color:var(--danger)}
+.sheet-view {overflow:auto;max-height:70vh;outline-offset:-2px}
+.sheet-cells {table-layout:fixed;border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums}
+.sheet-cells col.sheet-number {width:48px}
+.sheet-cells th,.sheet-cells td {height:30px;padding:4px 8px;border:solid var(--edge);border-width:0 1px 1px 0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left}
+.sheet-cells th {position:sticky;left:0;background:var(--raised);color:var(--soft);font-weight:500;text-align:center}
+.sheet-cells thead th {top:0;z-index:1}
+.sheet-cells thead th:first-child {z-index:2}
+.sheet-cells.with-heading tbody tr:first-child td {font-weight:600;background:var(--raised)}
+.sheet-cells td.chosen {background:var(--hover)}
+.sheet-cells td.here {box-shadow:inset 0 0 0 2px var(--accent)}
+.sheet-grip {position:absolute;top:0;right:0;width:6px;height:100%;cursor:col-resize}
+.sheet-input {width:100%;border:0;padding:0;font:inherit;background:var(--base);color:var(--text)}
+.version-changes p {margin:0;padding:1px 6px;white-space:pre-wrap;overflow-wrap:anywhere}
+.version-changes .removed {background:color-mix(in srgb,var(--danger) 14%,transparent)}
+.version-changes .added {background:color-mix(in srgb,var(--accent) 16%,transparent)}
+.version-changes ins {text-decoration:none}
+@media (max-width:600px) {
+  .page-bar {padding:8px}
+  .page-bar .page-name {flex-basis:100%;min-width:0}
+  .page-bar .fill {display:none}
+  .block-editor {padding:16px 8px 60px}
+  .page-surface .word-table {overflow-x:auto}
+  .page-surface .word-table :is(th,td) {min-width:7em;overflow-wrap:normal;word-break:normal}
+}

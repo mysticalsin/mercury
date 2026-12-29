@@ -3,29 +3,87 @@ name = "local-brain-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+autotests = false
+
+[features]
+default = ["desk"]
+# What needs the person's own computer: speech and Hover. A server is built without it, which needs
+# no CMake and makes a smaller program.
+desk = ["dep:hover-core", "dep:voice"]
 
 [[bin]]
 name = "local-brain"
 path = "src/main.rs"
 
+[[test]]
+name = "adversarial_swarm"
+path = "tests/adversarial_swarm.rs"
+
+[[test]]
+name = "all"
+
+[[test]]
+name = "architecture_boundaries"
+path = "tests/architecture_boundaries.rs"
+
+[[test]]
+name = "crew"
+path = "tests/crew/main.rs"
+required-features = ["desk"]
+
+[[test]]
+name = "door"
+path = "tests/door/main.rs"
+
+[[test]]
+name = "floor"
+path = "tests/floor.rs"
+required-features = ["desk"]
+
+[[test]]
+name = "saas_live_isolation"
+path = "tests/saas_live_isolation.rs"
+
+[[test]]
+name = "security_pentest"
+path = "tests/security_pentest.rs"
+
 [dependencies]
+agent-engine.workspace = true
+anyhow = "1"
+app-directory.workspace = true
+async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
 clap.workspace = true
+crew-core.workspace = true
 directories.workspace = true
+futures.workspace = true
+guard.workspace = true
+hover-core = { path = "../hover/src-rust", optional = true }
 mcp-server = { path = "../mcp-server" }
 orbs-runtime = { path = "../orbs-runtime" }
+percent-encoding.workspace = true
+regex.workspace = true
 reqwest.workspace = true
 ring.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tower-http.workspace = true
 tracing = { workspace = true }
 tracing-subscriber.workspace = true
+url.workspace = true
 uuid.workspace = true
+voice = { workspace = true, optional = true }
 workspace-core = { path = "../workspace-core" }
+zip.workspace = true
 
 [dev-dependencies]
+futures.workspace = true
+image.workspace = true
 tempfile.workspace = true
+url.workspace = true

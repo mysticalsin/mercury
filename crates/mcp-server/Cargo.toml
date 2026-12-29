@@ -5,12 +5,15 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64.workspace = true
 chrono.workspace = true
+crew-core.workspace = true
 directories.workspace = true
 orbs-runtime = { path = "../orbs-runtime" }
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
+toml_edit.workspace = true
+uuid.workspace = true
 workspace-core = { path = "../workspace-core" }
 
 [dev-dependencies]

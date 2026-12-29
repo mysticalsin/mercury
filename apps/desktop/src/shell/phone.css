@@ -1,0 +1,107 @@
+/* The browser on a phone, upright or lying. Loaded last. Every rule but the first stands inside the question below, so a
+   wider window looks as it did. The small windows of the Mac app are narrow too and keep their own looks. */
+.phone-only {display:none}
+@media (max-width:760px), (max-height:500px) and (pointer:coarse) {
+  html:not(.native,.companion) {
+    height:var(--visible-height,100dvh);
+    & body, & #app, & #door {height:var(--visible-height,100dvh)}
+    & #app, & #app:has(>.dock-assembly.right), & #app:has(>.dock-assembly.left) {padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+    & .phone-only {display:inline-flex}
+
+    /* Touch. A field with smaller words makes an iPhone enlarge the page when it is tapped. */
+    & input, & textarea, & select {font-size:16px!important}
+    & :is(#app,dialog,#popover,#door) :is(button,summary,a.btn,a.primary,select,input:not([type=checkbox],[type=radio],[type=range])):not(.day-dot,.timeline-item,.switch) {min-height:44px;min-width:44px}
+    /* A switch keeps its track of 36 by 20, and the finger's target lies unseen around it. */
+    & :is(#app,dialog,#popover) .switch::before {content:"";position:absolute;inset:-12px -4px}
+    & :is(#app,dialog,#door) :is(.check,.participant,label:has(>input[type=checkbox],>input[type=radio])) {min-height:44px}
+    & :is(#app,dialog,#door) input:is([type=checkbox],[type=radio]) {width:22px;height:22px}
+    & #app .segment :is(button) {height:auto}
+    & #app .composer textarea {min-height:44px;padding-top:11px}
+    & #tip {display:none}
+
+    /* What a mouse finds by resting on it is shown outright. */
+    & #app :is(.needs-menu,.thinking .ib,.block-handle,.pfolder-row .ib,.accounts .ib) {opacity:1}
+
+    & #app .page-bar .page-name {min-width:100%}
+
+    /* One column. The header holds what the status bar and the command key hold elsewhere. */
+    & #app .top {height:52px;justify-content:flex-start;gap:2px;padding:0 4px}
+    & #app .top .narrow-list {display:inline-flex}
+    & #app header.top .workspace {max-width:30%}
+    & #app .workspace>.ico, & #app .omni .ico, & #app .omni kbd {display:none}
+    & #app .omni {position:relative;left:auto;transform:none;flex:1 1 0;width:auto;overflow:hidden;white-space:nowrap}
+    & .phone-needs small {color:var(--accent);font-weight:600}
+    & #app .work-area {height:calc(100% - 52px);padding:0}
+    & #app .statusbar, & #app .dock-assembly, & #app .resize-side, & #app .resize-panel {display:none}
+    & #app .frame {border-radius:0;border-width:1px 0 0}
+
+    & #app .btn {height:auto;white-space:normal}
+    & #app.show-list .settings-list {padding-left:10px}
+    & #app.show-list .setting-link>.ico {display:inline-flex}
+
+    /* The rail and the list of the page come over it and leave again. */
+    & #app .nav-rail, & #app .side-list {display:none}
+    & #app.show-list .nav-rail {display:flex;position:fixed;left:env(safe-area-inset-left);top:calc(52px + env(safe-area-inset-top));bottom:env(safe-area-inset-bottom);width:80px;overflow-y:auto;background:var(--chrome);z-index:31}
+    & #app.show-list .side-list {display:flex;position:fixed;left:calc(80px + env(safe-area-inset-left));top:calc(52px + env(safe-area-inset-top));bottom:env(safe-area-inset-bottom);width:min(300px,calc(100% - 128px));overflow:auto;background:var(--base);z-index:31;box-shadow:16px 0 24px #0004}
+    & #app.show-list .side-list+.frame {display:flex}
+    /* An iPhone hears a tap on a plain box, such as this shade, only when it looks pressable. */
+    & #app.show-list .work-area {cursor:pointer;-webkit-tap-highlight-color:transparent}
+    & #app.show-list .work-area>* {cursor:auto}
+    & #app.show-list .work-area::before {content:"";position:fixed;inset:calc(52px + env(safe-area-inset-top)) 0 0;background:#0008;z-index:30}
+    & #app .nav-rail>* {flex-shrink:0}
+    /* A mouse reads the name of an icon by resting on it. A finger cannot, so here the names are written. */
+    & #app :is(.nav-rail .ib,.tool-rail .tool) {width:74px;height:auto;min-height:50px;padding:5px 1px;flex-direction:column;gap:3px;white-space:normal}
+    & #app :is(.nav-rail .ib,.tool-rail .tool)::after {content:attr(data-tip);font-size:.72rem;line-height:1.15;text-align:center}
+
+    /* The side panel and its strip of tools, over the page. */
+    & #app .tool-rail {display:none}
+    & #app .panel {position:absolute;top:0;bottom:0;left:0;right:80px;width:auto;z-index:20}
+    & #app .panel+.tool-rail {display:flex;position:absolute;top:0;bottom:0;right:0;width:80px;overflow-y:auto;background:var(--base);border-left:1px solid var(--line);z-index:21}
+    & #app .tool-rail>* {flex-shrink:0}
+    & #app .panel-body {padding-inline:12px}
+
+    /* Chats. */
+    & #app .panes {grid-template-columns:minmax(0,1fr);overflow-x:hidden}
+    & #app .chat-title {height:auto;min-height:52px;flex-wrap:wrap;gap:2px;padding:4px}
+    & #app .transcript {scrollbar-gutter:auto}
+    & #app .history {width:calc(100% - 20px)}
+    & #app .compose-wrap {width:calc(100% - 12px);margin-bottom:6px}
+    & #app .composer-bar {height:auto;gap:2px}
+    & #app .composer :is(.permission-chip,.model-chip) {overflow:hidden}
+    & #app .model-chip {max-width:32%}
+
+    /* Pages. A table or a wide picture scrolls inside its own box. */
+    & #app .greetings {height:auto}
+    & #app .greetings h1 {white-space:normal}
+    & #app .suggested-agent .line {flex-wrap:wrap}
+    & #app .suggested-agent .line>.flex+.flex {margin-left:auto;gap:14px}
+    /* The name, what the page is for, then its button. */
+    & #app .settings-page header {display:flex;flex-wrap:wrap}
+    & #app .settings-page header .line {display:contents}
+    & #app .settings-page header :is(h1,p) {flex-basis:100%}
+    & #app .settings-page header .primary {order:1;margin-top:12px;transform:none}
+    & #app .canvas-body {padding:12px}
+    & #app .page-title, & #app .library-title {height:auto;min-height:52px;flex-wrap:wrap;padding:4px 10px}
+    & #app .mind .lb-scroll {padding-inline:12px}
+    & #app .mind .seg-tabs, & #app .library-title .segment {flex-wrap:wrap;max-width:100%}
+    & :is(#app,dialog) img {max-width:100%}
+    & :is(#app,dialog) pre {max-width:100%;overflow:auto}
+    & :is(.page-text,.mind,.dialog-body) table {display:block;max-width:100%;overflow-x:auto}
+    & #app .settings-page {width:calc(100% - 20px)}
+    & #app .setting-row {flex-wrap:wrap}
+    & #app .code-header, & #app .code-diff-bar, & #app .code-file-head, & #app .code-term-input-bar {flex-wrap:wrap;gap:6px}
+    & #app .code-workspace-body {padding:10px}
+    & #app .code-diff-table .code-ln {width:30px;padding:1px 3px}
+
+    /* Dialogs and menus fit what is in sight, and start at the top, where no keyboard reaches. */
+    & dialog {max-width:calc(100% - 12px);max-height:calc(var(--visible-height,100dvh) - 12px - env(safe-area-inset-top) - env(safe-area-inset-bottom));margin:calc(6px + env(safe-area-inset-top)) auto auto}
+    & dialog .form-end {flex-wrap:wrap}
+    & dialog .field-row {grid-template-columns:1fr}
+    & dialog.palette .matches {height:auto;max-height:calc(var(--visible-height,100dvh) - 150px)}
+    & dialog.side-sheet {margin-block:6px;height:calc(var(--visible-height,100dvh) - 12px)}
+    & dialog.model-picker {top:0}
+    & .popover {max-height:calc(var(--visible-height,100dvh) - 16px)}
+    & #alerts {bottom:calc(16px + env(safe-area-inset-bottom));width:max-content;max-width:calc(100% - 16px)}
+    & #door {padding:calc(20px + env(safe-area-inset-top)) 16px calc(20px + env(safe-area-inset-bottom))}
+  }
+}

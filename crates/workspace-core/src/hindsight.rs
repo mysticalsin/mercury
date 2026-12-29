@@ -1,29 +1,29 @@
-//! Pure-Rust Hindsight Cognitive Memory & Ontology Knowledge Graph Engine.
-//!
-//! Inspired by `hindsight` (`Retain · Recall · Reflect`):
-//! - Splits unlocked vault knowledge into 4 cognitive memory networks:
-//!   `world` (objective facts/rules/playbooks), `experience` (meetings/emails/events/actions),
-//!   `observation` (synthesized cross-source patterns with proof counts), and
-//!   `mental_model` (living entity/domain beliefs with confidence & provenance).
-//! - Resolves canonical typed ontology entities (`Person`, `Account`, `Project`,
-//!   `Decision`, `Risk`, `Directive`, `Skill`) with trigram-assisted deduplication.
-//! - Builds a 4-edge-family graph (`entity`, `semantic`, `temporal`, `causal`)
-//!   with deterministic cluster centroids & repulsive layout for Constellation rendering.
-//! - Strictly skips AES-256-GCM locked notes (Security Invariant #5).
+//! What the vault knows: the people, accounts and topics its items name, and how the items
+//! connect. Every count, link and sentence here comes from an item that exists now. Locked
+//! notes are counted and never read.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::format::{NoteItem, OrbItem, SkillItem, TaskItem, atomic_write};
+use crate::files::settings;
+use crate::format::{FormatError, NoteItem, OrbItem, SkillItem, TaskItem, atomic_write, fm_str};
+use crate::insights::counted;
 use crate::meetings::MeetingRecord;
+use crate::names::NoteNames;
+use crate::vault::{due_date, link_name};
 
 const LABELS_PATH: &str = ".rain/ontology_labels.json";
-const MODELS_PATH: &str = ".rain/hindsight_models.json";
+/// Older versions kept a copy of the summaries here. It could outlive a deleted or locked note.
+const OLD_MODELS_PATH: &str = ".rain/hindsight_models.json";
+const REFLECTED: &str = "reflected.txt";
+/// A drawing with more items than this cannot be read. The newest ones are kept.
+const MOST_SOURCES: usize = 400;
+const DAY: i64 = 86_400;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,7 +72,7 @@ pub struct HindsightEvidenceRef {
 pub struct HindsightEntity {
     pub id: String,
     pub canonical_name: String,
-    /// Person | Account | Project | Decision | Risk | Directive | Skill
+    /// Person | Account | Project | Department | Decision | Risk | Directive | Skill | Topic
     pub entity_type: String,
     pub aliases: Vec<String>,
     pub mention_count: usize,
@@ -93,8 +93,8 @@ pub struct HindsightObservation {
     pub cluster_key: String,
     pub entities: Vec<String>,
     pub tags: Vec<String>,
+    /// Items that name it.
     pub proof_count: usize,
-    pub confidence: f32,
     pub based_on: Vec<HindsightEvidenceRef>,
     pub updated_at: String,
 }
@@ -106,10 +106,10 @@ pub struct HindsightMentalModel {
     pub name: String,
     pub domain: String,
     pub summary: String,
-    pub confidence: f32,
-    pub status: String, // fresh | attention | contradiction
+    pub status: String, // fresh | attention
     pub entities: Vec<String>,
-    pub contradictions: Vec<String>,
+    /// Open risks recorded in meetings that name it.
+    pub open_risks: Vec<String>,
     pub based_on: Vec<HindsightEvidenceRef>,
     pub refreshed_at: String,
 }
@@ -132,7 +132,6 @@ pub struct HindsightGraphNode {
     pub tags: Vec<String>,
     pub degree: usize,
     pub proof_count: usize,
-    pub confidence: f32,
     pub connectivity_heat: f32,
     pub recency_heat: f32,
     pub occurred_at: String,
@@ -161,6 +160,10 @@ pub struct HindsightStats {
     pub observation_count: usize,
     pub mental_model_count: usize,
     pub entity_count: usize,
+    /// Items the graph was built from, all of them, also those left out of the drawing.
+    pub source_count: usize,
+    /// Items changed since the last reflection.
+    pub changed_since: Option<usize>,
     pub edge_counts: BTreeMap<String, usize>,
     pub locked_notes_excluded: usize,
     pub layout_ms: f64,
@@ -179,67 +182,40 @@ pub struct HindsightGraphPayload {
     pub stats: HindsightStats,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PersistedReflection {
-    reflected_at: String,
-    observations: Vec<HindsightObservation>,
-    mental_models: Vec<HindsightMentalModel>,
-}
-
 pub fn default_ontology_labels() -> OntologyLabelsConfig {
+    let values = |list: &[(&str, &str)]| list.iter().map(|(value, description)| OntologyLabelValue { value: (*value).into(), description: (*description).into() }).collect();
     OntologyLabelsConfig {
         attributes: vec![
             OntologyLabelGroup {
                 key: "entity_type".into(),
-                description: "Canonical ontology object classes extracted at retain time".into(),
+                description: "What a name can stand for".into(),
                 kind: "value".into(),
-                values: vec![
-                    OntologyLabelValue { value: "Person".into(), description: "Collaborators, clients, and stakeholders".into() },
-                    OntologyLabelValue { value: "Account".into(), description: "Companies, banks, and commercial clients".into() },
-                    OntologyLabelValue { value: "Project".into(), description: "Initiatives, bids, and workstreams".into() },
-                    OntologyLabelValue { value: "Decision".into(), description: "Approved commitments and commercial floors".into() },
-                    OntologyLabelValue { value: "Risk".into(), description: "Blockers, compliance gaps, and schedule risks".into() },
-                    OntologyLabelValue { value: "Directive".into(), description: "Standing rules, guardrails, and playbooks".into() },
-                    OntologyLabelValue { value: "Skill".into(), description: "Reusable operating procedures and domain skills".into() },
-                ],
+                values: values(&[
+                    ("Person", "Attendees, assignees and @mentions"),
+                    ("Account", "Companies and clients"),
+                    ("Project", "Projects and programmes"),
+                    ("Department", "Departments set on notes and meetings"),
+                    ("Decision", "Decisions recorded in meetings"),
+                    ("Risk", "Risks recorded in meetings"),
+                    ("Directive", "Policies and rules"),
+                    ("Skill", "Skills in this vault"),
+                    ("Topic", "Names that are none of these"),
+                ]),
             },
             OntologyLabelGroup {
                 key: "domain".into(),
-                description: "Primary knowledge cluster for Constellation hulls".into(),
+                description: "Words that put an item in a domain".into(),
                 kind: "multi-values".into(),
-                values: vec![
-                    OntologyLabelValue { value: "banking".into(), description: "Financial services & DORA deals".into() },
-                    OntologyLabelValue { value: "compliance".into(), description: "Regulatory, privacy, and legal rules".into() },
-                    OntologyLabelValue { value: "strategy".into(), description: "Operating playbooks and executive priorities".into() },
-                    OntologyLabelValue { value: "engineering".into(), description: "Architecture, Rust, MCP, and infrastructure".into() },
-                    OntologyLabelValue { value: "personal".into(), description: "Private local-only notes and routines".into() },
-                ],
-            },
-            OntologyLabelGroup {
-                key: "signal".into(),
-                description: "Attention priority attached to retained facts".into(),
-                kind: "value".into(),
-                values: vec![
-                    OntologyLabelValue { value: "canonical".into(), description: "Verified ground-truth rule or agreement".into() },
-                    OntologyLabelValue { value: "actionable".into(), description: "Requires follow-up or decision".into() },
-                    OntologyLabelValue { value: "ephemeral".into(), description: "Point-in-time log or transient thread".into() },
-                ],
+                values: values(&[("finance", ""), ("legal", ""), ("engineering", ""), ("personal", "")]),
             },
         ],
-        updated_at: Utc::now().to_rfc3339(),
+        updated_at: String::new(),
     }
 }
 
 pub fn load_ontology_labels(vault_root: &Path) -> OntologyLabelsConfig {
-    let p = vault_root.join(LABELS_PATH);
-    if let Ok(bytes) = fs::read(&p)
-        && let Ok(cfg) = serde_json::from_slice::<OntologyLabelsConfig>(&bytes)
-        && !cfg.attributes.is_empty()
-    {
-        return cfg;
-    }
-    default_ontology_labels()
+    let saved = settings::<OntologyLabelsConfig>(&vault_root.join(LABELS_PATH)).ok().flatten();
+    saved.filter(|cfg| !cfg.attributes.is_empty()).unwrap_or_else(default_ontology_labels)
 }
 
 pub fn save_ontology_labels(
@@ -248,7 +224,7 @@ pub fn save_ontology_labels(
 ) -> Result<OntologyLabelsConfig, String> {
     cfg.attributes.retain(|g| !g.key.trim().is_empty());
     if cfg.attributes.is_empty() {
-        return Err("At least one ontology label group is required.".into());
+        return Err("Keep at least one label group.".into());
     }
     for g in &mut cfg.attributes {
         g.key = g.key.trim().to_ascii_lowercase().replace(' ', "_");
@@ -261,1301 +237,550 @@ pub fn save_ontology_labels(
     Ok(cfg)
 }
 
-fn load_persisted_reflection(vault_root: &Path) -> Option<PersistedReflection> {
-    let p = vault_root.join(MODELS_PATH);
-    fs::read(&p)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<PersistedReflection>(&b).ok())
-}
-
-fn save_persisted_reflection(vault_root: &Path, data: &PersistedReflection) -> Result<(), String> {
-    let p = vault_root.join(MODELS_PATH);
-    let bytes = serde_json::to_vec_pretty(data).map_err(|e| e.to_string())?;
-    atomic_write(&p, &bytes).map_err(|e| e.to_string())
-}
-
-fn normalize_entity_key(raw: &str) -> String {
-    let cleaned: String = raw
-        .trim()
-        .trim_start_matches('@')
-        .trim_matches(|c: char| !c.is_alphanumeric() && c != ' ' && c != '-' && c != '&')
-        .to_ascii_lowercase();
-    let parts: Vec<&str> = cleaned
-        .split_whitespace()
-        .filter(|w| !matches!(*w, "ag" | "inc" | "llc" | "ltd" | "gmbh" | "sa" | "sas" | "the"))
+fn entity_key(raw: &str) -> String {
+    let clean = raw.trim().trim_start_matches('@').to_lowercase();
+    let words: Vec<&str> = clean
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '&' | '\'')))
+        .filter(|w| !w.is_empty() && !matches!(*w, "ag" | "inc" | "llc" | "ltd" | "gmbh" | "sa" | "sas" | "the"))
         .collect();
-    parts.join(" ")
+    words.join(" ")
 }
 
-fn trigrams(s: &str) -> HashSet<String> {
-    let padded = format!(" {s} ");
-    let chars: Vec<char> = padded.chars().collect();
-    let mut out = HashSet::new();
-    if chars.len() < 3 {
-        out.insert(s.to_string());
-        return out;
-    }
-    for w in chars.windows(3) {
-        out.insert(w.iter().collect());
-    }
-    out
-}
-
-fn trigram_similarity(a: &str, b: &str) -> f32 {
-    if a == b {
-        return 1.0;
-    }
-    let ta = trigrams(a);
-    let tb = trigrams(b);
-    let inter = ta.intersection(&tb).count() as f32;
-    let uni = ta.union(&tb).count() as f32;
-    if uni == 0.0 { 0.0 } else { inter / uni }
-}
-
-fn entity_slug(entity_type: &str, canonical: &str) -> String {
-    let mut s = String::new();
-    for ch in canonical.chars() {
-        if ch.is_ascii_alphanumeric() {
-            s.push(ch.to_ascii_lowercase());
-        } else if !s.ends_with('_') {
-            s.push('_');
+fn clip(text: &str, most: usize) -> String {
+    // Only as much of a long note as the line can hold is gone through.
+    let (mut clean, mut long) = (String::new(), 0);
+    for word in text.split_whitespace() {
+        if long > most {
+            break;
         }
+        if long > 0 {
+            clean.push(' ');
+            long += 1;
+        }
+        clean.push_str(word);
+        long += word.chars().count();
     }
-    format!(
-        "ent:{}:{}",
-        entity_type.to_ascii_lowercase(),
-        s.trim_matches('_')
-    )
-}
-
-fn clip(s: &str, max_chars: usize) -> String {
-    let clean: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if clean.chars().count() <= max_chars {
+    if clean.chars().count() <= most {
         return clean;
     }
-    let truncated: String = clean.chars().take(max_chars).collect();
-    match truncated.rfind(' ') {
-        Some(idx) if idx > max_chars / 2 => format!("{}…", &truncated[..idx]),
-        _ => format!("{truncated}…"),
-    }
+    let cut: String = clean.chars().take(most).collect();
+    let end = cut.rfind(' ').filter(|i| *i > cut.len() / 2).unwrap_or(cut.len());
+    format!("{}…", &cut[..end])
 }
 
-fn parse_ts(s: &str) -> i64 {
-    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-        return dt.timestamp();
-    }
-    if s.len() >= 10
-        && let Ok(d) = chrono::NaiveDate::parse_from_str(&s[..10], "%Y-%m-%d")
-        && let Some(dt) = d.and_hms_opt(12, 0, 0)
-    {
-        return dt.and_utc().timestamp();
-    }
-    Utc::now().timestamp()
+fn seconds(when: &str) -> i64 {
+    DateTime::parse_from_rfc3339(when)
+        .map(|d| d.timestamp())
+        .ok()
+        .or_else(|| Some(due_date(when)?.and_hms_opt(12, 0, 0)?.and_utc().timestamp()))
+        .unwrap_or(0)
 }
 
-fn tokenize_semantic(text: &str) -> HashSet<String> {
-    const STOP: &[&str] = &[
-        "the", "and", "for", "with", "that", "this", "from", "have", "will", "your", "into",
-        "about", "notes", "note", "local", "rain", "mercury", "when", "what", "where", "they",
-        "them", "their", "been", "were", "only", "also", "more", "than", "each", "must", "should",
-    ];
-    text.split(|c: char| !c.is_alphanumeric())
-        .map(|w| w.to_ascii_lowercase())
-        .filter(|w| w.len() >= 4 && !STOP.contains(&w.as_str()))
-        .collect()
+fn words(text: &str) -> HashSet<String> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 4).map(str::to_lowercase).filter(|w| !COMMON.contains(&w.as_str())).collect()
 }
 
-fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f32 {
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
-    }
-    let inter = a.intersection(b).count() as f32;
-    let uni = a.union(b).count() as f32;
-    if uni == 0.0 { 0.0 } else { inter / uni }
-}
+const COMMON: &[&str] = &[
+    "about", "also", "been", "each", "from", "have", "into", "more", "must", "note", "notes", "only", "should", "than", "that", "their", "them", "they", "this", "were", "what", "when",
+    "where", "will", "with", "your",
+];
+/// Capitalised words that open a sentence or a heading more often than a name.
+const OPENERS: &[&str] = &[
+    "Action", "Add", "All", "April", "Ask", "Attendees", "August", "Book", "Build", "Call", "Check", "Confirm", "Connect", "Contact", "Create", "Current", "Dear", "December", "Decision", "Draft",
+    "Email", "Export", "February", "Final", "First", "Follow", "Friday", "Hello", "Hi", "Import", "Invite", "January", "July", "June", "Keep", "Last", "March", "May", "Meet", "Meeting", "Monday", "New", "Next", "Note", "Notes", "November", "October", "Open", "Prepare", "Remind", "Review",
+    "Risk", "Run", "Saturday", "Schedule", "Second", "Send", "September", "Summary", "Sunday", "Tell", "Thank", "That", "The", "These", "This", "Those", "Thursday", "Today", "Tomorrow", "Tuesday", "Update", "Use", "Verify", "Visit",
+    "Wednesday", "What", "When", "Where", "Comité", "Point", "Suivi", "Weekly",
+];
+const ACCOUNT_WORDS: &[&str] = &["bank", "capital", "corp", "group", "holdings", "labs", "partners", "systems", "technologies", "ventures"];
+const PROJECT_WORDS: &[&str] = &["launch", "migration", "program", "programme", "project", "proposal", "rfp", "roadmap", "rollout", "sprint"];
+const DIRECTIVE_WORDS: &[&str] = &["directive", "guardrail", "policy", "protocol"];
 
-fn classify_note_fact_type(note: &NoteItem) -> &'static str {
-    let cat = note.category.to_ascii_lowercase();
-    let folder = note.folder.to_ascii_lowercase();
-    if matches!(
-        cat.as_str(),
-        "email" | "calendar" | "messages" | "meeting" | "audio" | "voice" | "capture"
-    ) || folder.contains("inbox")
-        || folder.contains("calendar")
-        || folder.contains("quick")
-        || folder.contains("journal")
-        || note.source_app.is_some()
-    {
-        "experience"
-    } else {
-        "world"
-    }
-}
-
-fn extract_at_mentions(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for tok in text.split_whitespace() {
-        if let Some(rest) = tok.strip_prefix('@') {
-            let clean: String = rest
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
-                .collect();
-            if clean.len() >= 2 && clean.len() <= 28 && !clean.contains('.') {
-                let mut chars = clean.chars();
-                if let Some(first) = chars.next() {
-                    let cap = format!("{}{}", first.to_uppercase(), chars.as_str());
-                    if !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&cap)) {
-                        out.push(cap);
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
-fn extract_named_entities_from_text(text: &str) -> Vec<(String, &'static str)> {
+/// Names of two or three capitalised words, and @mentions. A name that is no known person and
+/// has no telling word is a topic, not a guess.
+fn names_in(text: &str, people: &HashSet<String>) -> Vec<(String, &'static str)> {
     let mut found: Vec<(String, &'static str)> = Vec::new();
-    let lower = text.to_ascii_lowercase();
-
-    // Known domain acronyms & key ontology anchors
-    let domain_patterns: &[(&str, &str, &str)] = &[
-        ("dora", "DORA Compliance", "Directive"),
-        ("gdpr", "GDPR Privacy", "Directive"),
-        ("soc 2", "SOC 2 Governance", "Directive"),
-        ("iso 27001", "ISO 27001", "Directive"),
-        ("privacy firewall", "Privacy Firewall", "Directive"),
-        ("margin floor", "Margin Floor Guardrail", "Decision"),
-        ("gross margin", "Gross Margin Guardrail", "Decision"),
-        ("deal floor", "Commercial Deal Floor", "Decision"),
-    ];
-    for (needle, canonical, kind) in domain_patterns {
-        if lower.contains(needle) && !found.iter().any(|(n, _)| n == canonical) {
-            found.push(((*canonical).to_string(), kind));
+    let mut seen = HashSet::new();
+    let mut add = |name: String, kind| {
+        if seen.insert(entity_key(&name)) {
+            found.push((name, kind));
         }
-    }
-
-    // Multi-word Proper Noun phrases (e.g., "Frankfurt Bank", "Maya Chen", "Rain Enterprise")
-    const SKIP_FIRST: &[&str] = &[
-        "The", "This", "That", "These", "Those", "When", "Where", "What", "Action", "Decision",
-        "Risk", "Note", "Notes", "Summary", "Meeting", "Meetings", "Attendees", "Private",
-        "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
-        "January", "February", "March", "April", "May", "June", "July", "August",
-        "September", "October", "November", "December", "Today", "Tomorrow", "Review",
-        "Check", "Update", "Follow", "Send", "Open", "Keep", "Current", "Active", "Account",
-        "Next", "First", "Second", "Last", "Final", "Draft", "Local", "Remote", "Custom",
-        "Quick", "Full", "Live", "Zero", "Pure", "Safe", "Key", "Core", "Main", "New",
-        "All", "Verify", "Confirm", "Prepare", "Import", "Export", "Connect", "Sync",
-        "Build", "Run", "Use", "Add", "Create", "Enable", "Disable", "Locked", "Unlocked",
-    ];
-    const NON_PERSON_WORDS: &[&str] = &[
-        "architecture", "brief", "priorities", "priority", "guardrail", "overview", "local-first",
-        "stack", "notes", "note", "workspace", "studio", "engine", "system", "protocol",
-        "framework", "template", "checklist", "bridge", "brain", "gateway", "firewall",
-        "compliance", "margin", "contract", "clause", "policy", "server", "client", "canvas",
-        "portal", "vault", "graph", "memory", "model", "models", "ontology", "meeting", "task",
-        "tasks", "daily", "weekly", "quarter", "board", "finance", "legal", "sales", "desktop",
-        "mobile", "conversation", "conversations", "thread", "inbox", "folder", "index",
-        "search", "sync", "connector", "connectors", "oauth", "token", "keychain", "backup",
-        "rust", "tauri", "sqlite", "apple", "google", "microsoft", "claude", "cursor",
-        "obsidian", "hindsight", "mercury", "rain", "sovereign", "universal", "cognitive",
-        "reservoir", "operating", "commercial", "enterprise", "department", "personal",
-        "delivery", "pressure", "strategy", "strategic", "decision", "decisions", "directive",
-        "directives", "risk", "risks", "skill", "skills", "automation", "automations",
-        "intelligence", "knowledge", "constellation", "living", "neural", "orbit", "matrix",
-        "security", "privacy", "encryption", "redaction", "governance", "audit", "report",
-        "summary", "status", "health", "metric", "metrics", "floor", "deal", "deals",
-        "renewal", "pipeline", "quota", "budget", "pricing", "invoice", "addendum",
-    ];
-    let org_suffixes = ["bank", "enterprise", "group", "capital", "labs", "corp", "studio", "cloud", "systems", "partners", "holdings", "ventures", "technologies"];
-    let project_suffixes = ["sync", "steering", "program", "playbook", "roadmap", "addendum", "rfp", "proposal", "redline", "sprint", "launch", "architecture", "bridge", "migration", "rollout"];
-    let directive_suffixes = ["guardrail", "policy", "firewall", "compliance", "protocol", "governance", "floor", "directive", "clause"];
-
-    for line in text.lines() {
-        let trimmed = line.trim().trim_start_matches('#').trim();
-        let words: Vec<&str> = trimmed
-            .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']' | ':' | '"' | '`' | '*'))
-            .filter(|w| !w.is_empty())
-            .collect();
+    };
+    let capitalised = |w: &str| w.len() >= 2 && w.starts_with(char::is_uppercase) && w.chars().all(|c| c.is_alphabetic() || matches!(c, '-' | '\'')) && w.chars().any(char::is_lowercase);
+    // A name has a capital letter or starts with @. Most lines of a long note have neither, and
+    // those are not cut up.
+    let may_name = |line: &&str| line.bytes().any(|b| b == b'@' || b.is_ascii_uppercase() || !b.is_ascii());
+    for piece in text.split('\n').filter(may_name).flat_map(|line| line.split([',', ';', ':', '.', '!', '?', '(', ')', '[', ']', '|', '"', '`', '*'])) {
+        let list: Vec<&str> = piece.trim().trim_start_matches(['#', '-', '>', ' ']).split_whitespace().collect();
         let mut i = 0;
-        while i + 1 < words.len() {
-            let w0 = words[i].trim_end_matches(|c: char| matches!(c, '.' | '!' | '?'));
-            let w1 = words[i + 1].trim_end_matches(|c: char| matches!(c, '.' | '!' | '?'));
-            let is_cap = |w: &str| {
-                let mut cs = w.chars();
-                matches!(cs.next(), Some(c) if c.is_ascii_uppercase())
-                    && w.len() >= 2
-                    && w.chars().all(|c| c.is_ascii_alphabetic() || c == '-')
-            };
-            if is_cap(w0) && is_cap(w1) && !SKIP_FIRST.contains(&w0) {
-                let mut phrase = format!("{w0} {w1}");
-                let mut word_count = 2usize;
-                if i + 2 < words.len() {
-                    let w2 = words[i + 2].trim_end_matches(|c: char| matches!(c, '.' | '!' | '?'));
-                    if is_cap(w2) && !SKIP_FIRST.contains(&w2) {
-                        phrase.push(' ');
-                        phrase.push_str(w2);
-                        word_count = 3;
-                        i += 1;
-                    }
+        while i < list.len() {
+            if let Some(mention) = list[i].strip_prefix('@') {
+                let name: String = mention.chars().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-')).collect();
+                if name.chars().count() >= 2 {
+                    let mut chars = name.chars();
+                    add(chars.next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default() + chars.as_str(), "Person");
                 }
-                let plow = phrase.to_ascii_lowercase();
-                let phrase_tokens: Vec<&str> = plow.split_whitespace().collect();
-                let kind = if org_suffixes.iter().any(|s| phrase_tokens.iter().any(|t| *t == *s)) {
-                    Some("Account")
-                } else if directive_suffixes.iter().any(|s| phrase_tokens.iter().any(|t| *t == *s)) {
-                    Some("Directive")
-                } else if project_suffixes.iter().any(|s| phrase_tokens.iter().any(|t| *t == *s)) {
-                    Some("Project")
-                } else if word_count == 2
-                    && !phrase_tokens.iter().any(|t| NON_PERSON_WORDS.contains(t))
-                    && !w0.contains('-')
-                    && !w1.contains('-')
-                {
-                    // Clean two-word proper name with zero tech/heading words -> Person
-                    Some("Person")
-                } else {
-                    None
-                };
-                if let Some(entity_kind) = kind
-                    && !found.iter().any(|(n, _)| n.eq_ignore_ascii_case(&phrase))
-                {
-                    found.push((phrase, entity_kind));
-                }
-                i += 2;
+                i += 1;
                 continue;
             }
-            i += 1;
+            let run = list[i..].iter().take(3).take_while(|w| capitalised(w)).count();
+            if run < 2 || OPENERS.contains(&list[i]) {
+                i += 1;
+                continue;
+            }
+            let name = list[i..i + run].join(" ");
+            let lower: Vec<String> = list[i..i + run].iter().map(|w| w.to_lowercase()).collect();
+            let has = |words: &[&str]| lower.iter().any(|w| words.contains(&w.as_str()));
+            let kind = match () {
+                () if people.contains(&entity_key(&name)) => "Person",
+                () if has(ACCOUNT_WORDS) => "Account",
+                () if has(DIRECTIVE_WORDS) => "Directive",
+                () if has(PROJECT_WORDS) => "Project",
+                () => "Topic",
+            };
+            add(name, kind);
+            i += run;
         }
     }
-
-    // Explicit @mentions -> Person
-    for person in extract_at_mentions(text) {
-        if !found.iter().any(|(n, _)| n.eq_ignore_ascii_case(&person)) {
-            found.push((person, "Person"));
-        }
-    }
-
     found
 }
 
-#[derive(Default)]
-struct EntityAccumulator {
-    canonical_name: String,
-    entity_type: String,
-    aliases: Vec<String>,
-    tags: HashSet<String>,
-    first_seen: String,
-    last_seen: String,
-    memories: Vec<HindsightEvidenceRef>,
+/// One item of the vault, as the graph sees it.
+struct Source<'a> {
+    kind: &'static str,
+    id: &'a str,
+    title: &'a str,
+    path: &'a str,
+    text: String,
+    snippet: String,
+    group: Option<&'a str>,
+    tags: Vec<String>,
+    created: &'a str,
+    updated: &'a str,
+    /// Names given in a field rather than found in the text.
+    given: Vec<(&'a str, &'static str)>,
+    experience: bool,
 }
 
-fn upsert_entity(
-    store: &mut Vec<EntityAccumulator>,
-    raw_name: &str,
-    entity_type: &str,
-    ev: HindsightEvidenceRef,
-    tags: &[String],
-) -> String {
-    let trimmed = raw_name.trim();
-    let norm = normalize_entity_key(trimmed);
-    if norm.len() < 2 {
-        return String::new();
+impl Source<'_> {
+    fn node(&self) -> String {
+        format!("{}:{}", self.kind, self.id)
     }
 
-    // Exact match first, then trigram similarity >= 0.72 within compatible entity types
-    let matched_idx = store.iter().position(|e| {
-        let ek = normalize_entity_key(&e.canonical_name);
-        if ek == norm {
-            return true;
-        }
-        if e.entity_type == entity_type && norm.len() >= 5 && ek.len() >= 5 {
-            return trigram_similarity(&ek, &norm) >= 0.72;
-        }
-        false
-    });
-
-    if let Some(idx) = matched_idx {
-        let acc = &mut store[idx];
-        if !acc.canonical_name.eq_ignore_ascii_case(trimmed)
-            && !acc.aliases.iter().any(|a| a.eq_ignore_ascii_case(trimmed))
-        {
-            acc.aliases.push(trimmed.to_string());
-        }
-        if !acc
-            .memories
-            .iter()
-            .any(|m| m.source_id == ev.source_id && m.source_kind == ev.source_kind)
-        {
-            if parse_ts(&ev.occurred_at) < parse_ts(&acc.first_seen) {
-                acc.first_seen = ev.occurred_at.clone();
-            }
-            if parse_ts(&ev.occurred_at) > parse_ts(&acc.last_seen) {
-                acc.last_seen = ev.occurred_at.clone();
-            }
-            acc.memories.push(ev);
-        }
-        for t in tags {
-            acc.tags.insert(t.clone());
-        }
-        return entity_slug(&acc.entity_type, &acc.canonical_name);
+    fn fact(&self) -> &'static str {
+        if self.experience { "experience" } else { "world" }
     }
-
-    let mut tag_set = HashSet::new();
-    for t in tags {
-        tag_set.insert(t.clone());
-    }
-    let slug = entity_slug(entity_type, trimmed);
-    store.push(EntityAccumulator {
-        canonical_name: trimmed.to_string(),
-        entity_type: entity_type.to_string(),
-        aliases: Vec::new(),
-        tags: tag_set,
-        first_seen: ev.occurred_at.clone(),
-        last_seen: ev.occurred_at.clone(),
-        memories: vec![ev],
-    });
-    slug
 }
 
-fn synthesize_observations_and_models(
-    entities: &[HindsightEntity],
-    notes: &[NoteItem],
-    meetings: &[MeetingRecord],
-    tasks: &[TaskItem],
-) -> (Vec<HindsightObservation>, Vec<HindsightMentalModel>) {
-    let now = Utc::now().to_rfc3339();
-    let today_str = Utc::now().format("%Y-%m-%d").to_string();
-    let mut observations = Vec::new();
-    let mut models = Vec::new();
-
-    // 1. Multi-source entity convergence observations
-    for ent in entities.iter().filter(|e| e.mention_count >= 2).take(8) {
-        let kinds: HashSet<&str> = ent.memories.iter().map(|m| m.source_kind.as_str()).collect();
-        let kind_list: Vec<&str> = kinds.into_iter().collect();
-        let text = format!(
-            "{} ({}) recurs across {} local memories ({}) with {} co-occurring entities{}.",
-            ent.canonical_name,
-            ent.entity_type,
-            ent.mention_count,
-            kind_list.join(", "),
-            ent.co_occurring.len(),
-            if ent.co_occurring.is_empty() {
-                String::new()
-            } else {
-                format!(": {}", ent.co_occurring.iter().take(3).cloned().collect::<Vec<_>>().join(", "))
-            }
-        );
-        let conf = (0.58 + (ent.mention_count as f32 * 0.08)).min(0.96);
-        observations.push(HindsightObservation {
-            id: format!("obs:{}", ent.id.trim_start_matches("ent:")),
-            title: format!("{} Convergence Pattern", ent.canonical_name),
-            text,
-            cluster_key: ent.canonical_name.clone(),
-            entities: std::iter::once(ent.canonical_name.clone())
-                .chain(ent.co_occurring.iter().take(3).cloned())
-                .collect(),
-            tags: ent.tags.iter().take(5).cloned().collect(),
-            proof_count: ent.mention_count,
-            confidence: conf,
-            based_on: ent.memories.iter().take(5).cloned().collect(),
-            updated_at: now.clone(),
-        });
-    }
-
-    // 2. Risk & overdue commitment observation
-    let open_risks: Vec<HindsightEvidenceRef> = meetings
-        .iter()
-        .flat_map(|m| {
-            m.risks.iter().map(move |r| HindsightEvidenceRef {
-                source_id: m.id.clone(),
-                source_kind: "meeting".into(),
-                title: m.title.clone(),
-                fact_type: "experience".into(),
-                excerpt: clip(r, 140),
-                occurred_at: m.updated.clone(),
-            })
-        })
-        .collect();
-
-    let overdue_tasks: Vec<&TaskItem> = tasks
-        .iter()
-        .filter(|t| {
-            t.status != "done"
-                && t.status != "cancelled"
-                && t.due.as_deref().map(|d| d < today_str.as_str()).unwrap_or(false)
-        })
-        .collect();
-
-    if !open_risks.is_empty() || !overdue_tasks.is_empty() {
-        let mut refs = open_risks.clone();
-        for t in overdue_tasks.iter().take(4) {
-            refs.push(HindsightEvidenceRef {
-                source_id: t.id.clone(),
-                source_kind: "task".into(),
-                title: t.title.clone(),
-                fact_type: "experience".into(),
-                excerpt: format!("Overdue task ({}) · due {}", t.priority, t.due.as_deref().unwrap_or("unspecified")),
-                occurred_at: t.updated.clone(),
-            });
+fn sources<'a>(notes: &'a [NoteItem], meetings: &'a [MeetingRecord], tasks: &'a [TaskItem], orbs: &'a [OrbItem], skills: &'a [SkillItem]) -> Vec<Source<'a>> {
+    let mut out = Vec::new();
+    for n in notes.iter().filter(|n| !n.locked) {
+        let mut given: Vec<(&str, &str)> = n.department.iter().map(|d| (d.as_str(), "Department")).collect();
+        // A note tagged as a person or a company gives its title that kind of name.
+        let tagged = |words: &[&str]| n.tags.iter().any(|tag| words.iter().any(|w| tag.eq_ignore_ascii_case(w)));
+        if tagged(&["person", "people"]) {
+            given.push((n.title.as_str(), "Person"));
+        } else if tagged(&["client", "company"]) {
+            given.push((n.title.as_str(), "Account"));
         }
-        observations.push(HindsightObservation {
-            id: "obs:risk_execution_pressure".into(),
-            title: "Active Risk & Delivery Pressure".into(),
-            text: format!(
-                "Detected {} recorded meeting risk(s) and {} overdue open task(s) requiring executive triage.",
-                open_risks.len(),
-                overdue_tasks.len()
-            ),
-            cluster_key: "Risks & Execution".into(),
-            entities: vec!["Risk".into()],
-            tags: vec!["risk".into(), "execution".into()],
-            proof_count: refs.len(),
-            confidence: 0.91,
-            based_on: refs.into_iter().take(6).collect(),
-            updated_at: now.clone(),
-        });
-    }
-
-    // 3. Mental Models per top Account / Project / Directive entity
-    let focus_entities: Vec<&HindsightEntity> = entities
-        .iter()
-        .filter(|e| matches!(e.entity_type.as_str(), "Account" | "Project" | "Directive" | "Decision"))
-        .take(5)
-        .collect();
-
-    for ent in focus_entities {
-        let mut contradictions = Vec::new();
-        let ent_low = ent.canonical_name.to_ascii_lowercase();
-        let linked_risks: Vec<String> = meetings
-            .iter()
-            .filter(|m| {
-                m.title.to_ascii_lowercase().contains(&ent_low)
-                    || m.transcript.to_ascii_lowercase().contains(&ent_low)
-            })
-            .flat_map(|m| m.risks.iter().cloned())
-            .collect();
-        if !linked_risks.is_empty() {
-            contradictions.push(format!("Open risk: {}", clip(&linked_risks[0], 110)));
-        }
-        let linked_open_tasks = tasks
-            .iter()
-            .filter(|t| {
-                t.status != "done"
-                    && t.status != "cancelled"
-                    && (t.title.to_ascii_lowercase().contains(&ent_low)
-                        || t.body.to_ascii_lowercase().contains(&ent_low))
-            })
-            .count();
-
-        let status = if !contradictions.is_empty() {
-            "attention"
-        } else {
-            "fresh"
-        };
-        let summary = format!(
-            "{} is grounded in {} local source(s) (first seen {}, latest {}). Co-occurs with {}.{}",
-            ent.canonical_name,
-            ent.mention_count,
-            &ent.first_seen.chars().take(10).collect::<String>(),
-            &ent.last_seen.chars().take(10).collect::<String>(),
-            if ent.co_occurring.is_empty() {
-                "independent facts".to_string()
-            } else {
-                ent.co_occurring.iter().take(4).cloned().collect::<Vec<_>>().join(", ")
-            },
-            if linked_open_tasks > 0 {
-                format!(" {linked_open_tasks} open task(s) remain active.")
-            } else {
-                String::new()
-            }
-        );
-
-        models.push(HindsightMentalModel {
-            id: format!("mm:{}", ent.id.trim_start_matches("ent:")),
-            name: format!("{} — Operating Model", ent.canonical_name),
-            domain: ent.entity_type.clone(),
-            summary,
-            confidence: (0.64 + (ent.mention_count as f32 * 0.07)).min(0.95),
-            status: status.into(),
-            entities: std::iter::once(ent.canonical_name.clone())
-                .chain(ent.co_occurring.iter().take(4).cloned())
-                .collect(),
-            contradictions,
-            based_on: ent.memories.iter().take(6).cloned().collect(),
-            refreshed_at: now.clone(),
-        });
-    }
-
-    // Always include a sovereign Vault Posture mental model so Reflect is immediately meaningful
-    let unlocked_notes: Vec<&NoteItem> = notes.iter().filter(|n| !n.locked).collect();
-    let open_tasks_total = tasks
-        .iter()
-        .filter(|t| t.status != "done" && t.status != "cancelled")
-        .count();
-    let sample_refs: Vec<HindsightEvidenceRef> = unlocked_notes
-        .iter()
-        .take(4)
-        .map(|n| HindsightEvidenceRef {
-            source_id: n.id.clone(),
-            source_kind: "note".into(),
-            title: n.title.clone(),
-            fact_type: classify_note_fact_type(n).into(),
-            excerpt: clip(&n.body, 120),
-            occurred_at: n.updated.clone(),
-        })
-        .collect();
-    models.push(HindsightMentalModel {
-        id: "mm:mercury_posture".into(),
-        name: "Mercury Brain — Cognitive Posture".into(),
-        domain: "System".into(),
-        summary: format!(
-            "Tracking {} unlocked notes, {} meetings, {} open tasks, and {} canonical ontology entities strictly on local disk.",
-            unlocked_notes.len(),
-            meetings.len(),
-            open_tasks_total,
-            entities.len()
-        ),
-        confidence: 0.94,
-        status: if overdue_tasks.is_empty() { "fresh".into() } else { "attention".into() },
-        entities: entities.iter().take(4).map(|e| e.canonical_name.clone()).collect(),
-        contradictions: if overdue_tasks.is_empty() {
-            Vec::new()
-        } else {
-            vec![format!("{} overdue open task(s) need rescheduling or completion", overdue_tasks.len())]
-        },
-        based_on: sample_refs,
-        refreshed_at: now,
-    });
-
-    (observations, models)
-}
-
-/// Runs a fresh local Hindsight CARA reflection pass and persists Observations & Mental Models.
-pub fn run_hindsight_reflect(
-    vault_root: &Path,
-    notes: &[NoteItem],
-    meetings: &[MeetingRecord],
-    tasks: &[TaskItem],
-    orbs: &[OrbItem],
-    skills: &[SkillItem],
-) -> Result<HindsightGraphPayload, String> {
-    let payload = build_hindsight_graph_inner(vault_root, notes, meetings, tasks, orbs, skills, true);
-    let persisted = PersistedReflection {
-        reflected_at: Utc::now().to_rfc3339(),
-        observations: payload.observations.clone(),
-        mental_models: payload.mental_models.clone(),
-    };
-    save_persisted_reflection(vault_root, &persisted)?;
-    Ok(payload)
-}
-
-/// Builds the full Hindsight Ontology & Constellation Graph payload over unlocked local vault items.
-pub fn build_hindsight_graph(
-    vault_root: &Path,
-    notes: &[NoteItem],
-    meetings: &[MeetingRecord],
-    tasks: &[TaskItem],
-    orbs: &[OrbItem],
-    skills: &[SkillItem],
-) -> HindsightGraphPayload {
-    build_hindsight_graph_inner(vault_root, notes, meetings, tasks, orbs, skills, false)
-}
-
-fn build_hindsight_graph_inner(
-    vault_root: &Path,
-    notes: &[NoteItem],
-    meetings: &[MeetingRecord],
-    tasks: &[TaskItem],
-    orbs: &[OrbItem],
-    skills: &[SkillItem],
-    force_reflect: bool,
-) -> HindsightGraphPayload {
-    let started = Instant::now();
-    let labels = load_ontology_labels(vault_root);
-
-    let mut entity_store: Vec<EntityAccumulator> = Vec::new();
-    let mut node_entities_map: HashMap<String, Vec<String>> = HashMap::new();
-    let mut node_tokens_map: HashMap<String, HashSet<String>> = HashMap::new();
-    let mut nodes: Vec<HindsightGraphNode> = Vec::new();
-    let mut edges: Vec<HindsightGraphEdge> = Vec::new();
-    let mut locked_notes_excluded = 0usize;
-
-    let mut note_title_to_node: HashMap<String, String> = HashMap::new();
-
-    // 1. Retain unlocked notes into World / Experience networks
-    for n in notes {
-        if n.locked {
-            locked_notes_excluded += 1;
-            continue;
-        }
-        let node_id = format!("note:{}", n.id);
-        note_title_to_node.insert(n.title.to_ascii_lowercase(), node_id.clone());
-        for a in &n.aliases {
-            note_title_to_node.insert(a.to_ascii_lowercase(), node_id.clone());
-        }
-
-        let fact_type = classify_note_fact_type(n).to_string();
-        let ev = HindsightEvidenceRef {
-            source_id: n.id.clone(),
-            source_kind: "note".into(),
-            title: n.title.clone(),
-            fact_type: fact_type.clone(),
-            excerpt: clip(&n.body, 150),
-            occurred_at: n.updated.clone(),
-        };
-
-        let mut ent_names = Vec::new();
-        let combined = format!("{}\n{}", n.title, n.body);
-        for (ename, ekind) in extract_named_entities_from_text(&combined) {
-            let slug = upsert_entity(&mut entity_store, &ename, ekind, ev.clone(), &n.tags);
-            if !slug.is_empty() && !ent_names.iter().any(|x: &String| x.eq_ignore_ascii_case(&ename)) {
-                ent_names.push(ename);
-            }
-        }
-        if let Some(dept) = n.department.as_deref()
-            && !dept.trim().is_empty()
-        {
-            let _ = upsert_entity(&mut entity_store, dept, "Project", ev.clone(), &n.tags);
-            if !ent_names.iter().any(|x| x.eq_ignore_ascii_case(dept)) {
-                ent_names.push(dept.to_string());
-            }
-        }
-
-        let cluster_label = n
-            .department
-            .clone()
-            .or_else(|| ent_names.first().cloned())
-            .unwrap_or_else(|| n.folder.clone());
-        let cluster_key = normalize_entity_key(&cluster_label);
-
-        node_tokens_map.insert(node_id.clone(), tokenize_semantic(&combined));
-        node_entities_map.insert(node_id.clone(), ent_names.clone());
-
-        nodes.push(HindsightGraphNode {
-            id: node_id,
-            source_id: n.id.clone(),
-            source_kind: "note".into(),
-            fact_type,
-            entity_type: None,
-            label: n.title.clone(),
+        let experience = n.source_app.is_some() || matches!(n.category.as_str(), "email" | "calendar" | "messages" | "meeting" | "audio" | "voice" | "capture");
+        out.push(Source {
+            kind: "note",
+            id: &n.id,
+            title: &n.title,
+            path: &n.path,
+            text: format!("{}\n{}", n.title, n.body),
             snippet: clip(&n.body, 170),
-            path: Some(n.path.clone()),
-            cluster_key: if cluster_key.is_empty() { "notes".into() } else { cluster_key },
-            cluster_label,
-            entities: ent_names,
+            group: n.department.as_deref().or(Some(&n.folder)),
             tags: n.tags.clone(),
-            degree: 0,
-            proof_count: 1,
-            confidence: 0.92,
-            connectivity_heat: 0.0,
-            recency_heat: 0.5,
-            occurred_at: n.created.clone(),
-            mentioned_at: n.updated.clone(),
-            fx: 520.0,
-            fy: 300.0,
+            created: &n.created,
+            updated: &n.updated,
+            given,
+            experience,
         });
     }
-
-    // 2. Retain Meetings into Experience network + extract attendees, decisions, risks, ontology candidates
     for m in meetings {
-        let node_id = format!("meeting:{}", m.id);
-        let ev = HindsightEvidenceRef {
-            source_id: m.id.clone(),
-            source_kind: "meeting".into(),
-            title: m.title.clone(),
-            fact_type: "experience".into(),
-            excerpt: clip(&m.summary, 150),
-            occurred_at: m.date.clone(),
-        };
-        let mut ent_names = Vec::new();
-        for att in &m.attendees {
-            let _ = upsert_entity(&mut entity_store, att, "Person", ev.clone(), &["meeting".into()]);
-            ent_names.push(att.clone());
-        }
-        for oc in &m.ontology_candidates {
-            let mapped_kind = match oc.type_id.to_ascii_lowercase().as_str() {
-                "decision" => "Decision",
-                "risk" => "Risk",
+        let mut given: Vec<(&str, &str)> = m.attendees.iter().map(|a| (a.as_str(), "Person")).collect();
+        given.extend(m.department.iter().map(|d| (d.as_str(), "Department")));
+        given.extend(m.ontology_candidates.iter().filter_map(|c| {
+            let kind = match c.type_id.to_lowercase().as_str() {
                 "account" | "client" => "Account",
                 "person" => "Person",
                 "directive" | "policy" => "Directive",
-                _ => "Project",
+                "project" => "Project",
+                "decision" => "Decision",
+                "risk" => "Risk",
+                _ => return None,
             };
-            let _ = upsert_entity(&mut entity_store, &oc.title, mapped_kind, ev.clone(), &["meeting".into()]);
-            if !ent_names.iter().any(|x| x.eq_ignore_ascii_case(&oc.title)) {
-                ent_names.push(oc.title.clone());
-            }
-        }
-        let combined = format!("{}\n{}\n{}", m.title, m.summary, m.transcript);
-        for (ename, ekind) in extract_named_entities_from_text(&combined) {
-            let _ = upsert_entity(&mut entity_store, &ename, ekind, ev.clone(), &["meeting".into()]);
-            if !ent_names.iter().any(|x| x.eq_ignore_ascii_case(&ename)) {
-                ent_names.push(ename);
-            }
-        }
-
-        let cluster_label = m
-            .department
-            .clone()
-            .or_else(|| ent_names.first().cloned())
-            .unwrap_or_else(|| "Meetings".into());
-        let cluster_key = normalize_entity_key(&cluster_label);
-
-        node_tokens_map.insert(node_id.clone(), tokenize_semantic(&combined));
-        node_entities_map.insert(node_id.clone(), ent_names.clone());
-
-        nodes.push(HindsightGraphNode {
-            id: node_id,
-            source_id: m.id.clone(),
-            source_kind: "meeting".into(),
-            fact_type: "experience".into(),
-            entity_type: None,
-            label: m.title.clone(),
+            Some((c.title.as_str(), kind))
+        }));
+        out.push(Source {
+            kind: "meeting",
+            id: &m.id,
+            title: &m.title,
+            path: &m.path,
+            text: format!("{}\n{}\n{}", m.title, m.summary, m.transcript),
             snippet: clip(&m.summary, 170),
-            path: Some(m.path.clone()),
-            cluster_key: if cluster_key.is_empty() { "meetings".into() } else { cluster_key },
-            cluster_label,
-            entities: ent_names,
-            tags: vec!["meeting".into()],
-            degree: 0,
-            proof_count: 1 + m.decisions.len() + m.action_items.len(),
-            confidence: 0.95,
-            connectivity_heat: 0.0,
-            recency_heat: 0.8,
-            occurred_at: m.date.clone(),
-            mentioned_at: m.updated.clone(),
-            fx: 520.0,
-            fy: 300.0,
+            group: m.department.as_deref().or(Some("Meetings")),
+            tags: vec![],
+            created: &m.date,
+            updated: &m.updated,
+            given,
+            experience: true,
         });
     }
-
-    // 3. Retain Tasks into Experience network
     for t in tasks {
-        let node_id = format!("task:{}", t.id);
-        let ev = HindsightEvidenceRef {
-            source_id: t.id.clone(),
-            source_kind: "task".into(),
-            title: t.title.clone(),
-            fact_type: "experience".into(),
-            excerpt: clip(if t.body.is_empty() { &t.title } else { &t.body }, 140),
-            occurred_at: t.updated.clone(),
-        };
-        let mut ent_names = Vec::new();
-        if let Some(assignee) = t.assignee.as_deref()
-            && !assignee.trim().is_empty()
-        {
-            let _ = upsert_entity(&mut entity_store, assignee, "Person", ev.clone(), &t.tags);
-            ent_names.push(assignee.trim_start_matches('@').to_string());
-        }
-        let combined = format!("{}\n{}", t.title, t.body);
-        for (ename, ekind) in extract_named_entities_from_text(&combined) {
-            let _ = upsert_entity(&mut entity_store, &ename, ekind, ev.clone(), &t.tags);
-            if !ent_names.iter().any(|x| x.eq_ignore_ascii_case(&ename)) {
-                ent_names.push(ename);
-            }
-        }
-        let cluster_label = ent_names
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "Tasks & Execution".into());
-        let cluster_key = normalize_entity_key(&cluster_label);
-
-        node_tokens_map.insert(node_id.clone(), tokenize_semantic(&combined));
-        node_entities_map.insert(node_id.clone(), ent_names.clone());
-
-        nodes.push(HindsightGraphNode {
-            id: node_id,
-            source_id: t.id.clone(),
-            source_kind: "task".into(),
-            fact_type: "experience".into(),
-            entity_type: None,
-            label: t.title.clone(),
-            snippet: format!("{} · {} priority{}", t.status, t.priority, t.due.as_deref().map(|d| format!(" · due {d}")).unwrap_or_default()),
-            path: Some(t.path.clone()),
-            cluster_key: if cluster_key.is_empty() { "tasks".into() } else { cluster_key },
-            cluster_label,
-            entities: ent_names,
+        let due = t.due.as_deref().map(|d| format!(", due {d}")).unwrap_or_default();
+        out.push(Source {
+            kind: "task",
+            id: &t.id,
+            title: &t.title,
+            path: &t.path,
+            text: format!("{}\n{}", t.title, t.body),
+            snippet: format!("{}, {} priority{due}", t.status, t.priority),
+            group: Some("Tasks"),
             tags: t.tags.clone(),
-            degree: 0,
-            proof_count: 1,
-            confidence: 0.9,
-            connectivity_heat: 0.0,
-            recency_heat: 0.7,
-            occurred_at: t.created.clone(),
-            mentioned_at: t.updated.clone(),
-            fx: 520.0,
-            fy: 300.0,
+            created: &t.created,
+            updated: &t.updated,
+            given: t.assignee.iter().map(|a| (a.as_str(), "Person")).collect(),
+            experience: true,
         });
     }
-
-    // 4. Retain Skills & Orbs into World network
     for s in skills {
-        let node_id = format!("skill:{}", s.id);
-        let ev = HindsightEvidenceRef {
-            source_id: s.id.clone(),
-            source_kind: "skill".into(),
-            title: s.name.clone(),
-            fact_type: "world".into(),
-            excerpt: clip(&s.description, 140),
-            occurred_at: Utc::now().to_rfc3339(),
-        };
-        let _ = upsert_entity(&mut entity_store, &s.name, "Skill", ev, &["skill".into()]);
-        let cluster_label = s.department.clone().unwrap_or_else(|| "Skills & Playbooks".into());
-        let cluster_key = normalize_entity_key(&cluster_label);
-        let combined = format!("{}\n{}\n{}", s.name, s.description, s.body);
-        node_tokens_map.insert(node_id.clone(), tokenize_semantic(&combined));
-        node_entities_map.insert(node_id.clone(), vec![s.name.clone()]);
-        nodes.push(HindsightGraphNode {
-            id: node_id,
-            source_id: s.id.clone(),
-            source_kind: "skill".into(),
-            fact_type: "world".into(),
-            entity_type: Some("Skill".into()),
-            label: s.name.clone(),
-            snippet: clip(&s.description, 160),
-            path: Some(s.path.clone()),
-            cluster_key: if cluster_key.is_empty() { "skills".into() } else { cluster_key },
-            cluster_label,
-            entities: vec![s.name.clone()],
-            tags: vec!["skill".into()],
-            degree: 0,
-            proof_count: 1,
-            confidence: 0.96,
-            connectivity_heat: 0.0,
-            recency_heat: 0.5,
-            occurred_at: Utc::now().to_rfc3339(),
-            mentioned_at: Utc::now().to_rfc3339(),
-            fx: 520.0,
-            fy: 300.0,
+        out.push(Source {
+            kind: "skill",
+            id: &s.id,
+            title: &s.name,
+            path: &s.path,
+            text: format!("{}\n{}\n{}", s.name, s.description, s.body),
+            snippet: clip(&s.description, 170),
+            group: s.department.as_deref().or(Some("Skills")),
+            tags: vec![],
+            created: "",
+            updated: "",
+            given: vec![(&s.name, "Skill")],
+            experience: false,
         });
     }
-
     for o in orbs {
-        let node_id = format!("orb:{}", o.id);
-        let combined = format!("{}\n{}\n{}", o.name, o.instructions, o.memory_md);
-        node_tokens_map.insert(node_id.clone(), tokenize_semantic(&combined));
-        node_entities_map.insert(node_id.clone(), Vec::new());
-        nodes.push(HindsightGraphNode {
-            id: node_id,
-            source_id: o.id.clone(),
-            source_kind: "orb".into(),
-            fact_type: "world".into(),
-            entity_type: None,
-            label: o.name.clone(),
-            snippet: clip(&o.instructions, 160),
-            path: Some(o.path.clone()),
-            cluster_key: "automations".into(),
-            cluster_label: "Automations".into(),
-            entities: Vec::new(),
-            tags: vec!["orb".into()],
-            degree: 0,
-            proof_count: 1,
-            confidence: 0.9,
-            connectivity_heat: 0.0,
-            recency_heat: 0.6,
-            occurred_at: o.created.clone(),
-            mentioned_at: o.updated.clone(),
-            fx: 520.0,
-            fy: 300.0,
+        out.push(Source {
+            kind: "orb",
+            id: &o.id,
+            title: &o.name,
+            path: &o.path,
+            text: format!("{}\n{}", o.name, o.instructions),
+            snippet: clip(&o.instructions, 170),
+            group: Some("Automations"),
+            tags: vec![],
+            created: &o.created,
+            updated: &o.updated,
+            given: vec![],
+            experience: false,
         });
     }
+    out
+}
 
-    // 5. Finalize canonical Entities + pairwise co-occurrence
-    let mut entities: Vec<HindsightEntity> = entity_store
-        .into_iter()
-        .map(|mut acc| {
-            acc.memories
-                .sort_by(|a, b| parse_ts(&b.occurred_at).cmp(&parse_ts(&a.occurred_at)));
-            let mention_count = acc.memories.len();
-            let id = entity_slug(&acc.entity_type, &acc.canonical_name);
-            let mut tags: Vec<String> = acc.tags.into_iter().collect();
-            tags.sort();
-            let summary = acc
-                .memories
-                .first()
-                .map(|m| m.excerpt.clone())
-                .unwrap_or_default();
-            HindsightEntity {
-                id,
-                canonical_name: acc.canonical_name,
-                entity_type: acc.entity_type,
-                aliases: acc.aliases,
-                mention_count,
-                co_occurring: Vec::new(),
-                tags,
-                first_seen: acc.first_seen,
-                last_seen: acc.last_seen,
-                summary,
-                memories: acc.memories,
-            }
+/// Labels the person defined, found as whole words in an item: `domain:legal`.
+fn labels_in(text: &str, labels: &OntologyLabelsConfig) -> Vec<String> {
+    let clean = format!(" {} ", text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
+    let groups = labels.attributes.iter().filter(|g| g.key != "entity_type");
+    groups
+        .flat_map(|g| g.values.iter().map(move |v| (g, v)))
+        .filter(|(_, v)| {
+            let value = v.value.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+            !value.is_empty() && clean.contains(&format!(" {value} "))
         })
-        .collect();
+        .map(|(g, v)| format!("{}:{}", g.key, v.value))
+        .collect()
+}
 
-    // Compute co-occurrences across shared source_ids
-    let mem_sets: Vec<HashSet<String>> = entities
-        .iter()
-        .map(|e| {
-            e.memories
-                .iter()
-                .map(|m| format!("{}:{}", m.source_kind, m.source_id))
-                .collect()
-        })
-        .collect();
-    for i in 0..entities.len() {
-        let mut co: Vec<(usize, String)> = Vec::new();
-        for j in 0..entities.len() {
-            if i == j {
+/// Notes the time, so the graph can say what changed since.
+#[allow(clippy::too_many_arguments)]
+pub fn run_hindsight_reflect(
+    vault_root: &Path,
+    state: &Path,
+    notes: &[NoteItem],
+    meetings: &[MeetingRecord],
+    tasks: &[TaskItem],
+    orbs: &[OrbItem],
+    skills: &[SkillItem],
+    today: NaiveDate,
+) -> Result<HindsightGraphPayload, FormatError> {
+    atomic_write(&state.join(REFLECTED), Utc::now().to_rfc3339().as_bytes())?;
+    Ok(build_hindsight_graph(vault_root, state, notes, meetings, tasks, orbs, skills, today))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_hindsight_graph(
+    vault_root: &Path,
+    state: &Path,
+    notes: &[NoteItem],
+    meetings: &[MeetingRecord],
+    tasks: &[TaskItem],
+    orbs: &[OrbItem],
+    skills: &[SkillItem],
+    today: NaiveDate,
+) -> HindsightGraphPayload {
+    let started = Instant::now();
+    let _ = fs::remove_file(vault_root.join(OLD_MODELS_PATH));
+    let labels = load_ontology_labels(vault_root);
+    let mut sources = sources(notes, meetings, tasks, orbs, skills);
+    sources.sort_by_cached_key(|s| (std::cmp::Reverse(seconds(s.updated)), s.node()));
+    let source_count = sources.len();
+    let (world_count, experience_count) = (sources.iter().filter(|s| !s.experience).count(), sources.iter().filter(|s| s.experience).count());
+
+    let people: HashSet<String> = sources.iter().flat_map(|s| &s.given).filter(|(_, kind)| *kind == "Person").map(|(name, _)| entity_key(name)).collect();
+    let mut entities: Vec<HindsightEntity> = Vec::new();
+    let mut by_key: HashMap<String, usize> = HashMap::new();
+    let mut named: Vec<Vec<usize>> = Vec::with_capacity(sources.len());
+    for source in &sources {
+        let mut here: Vec<usize> = Vec::new();
+        let given = source.given.iter().map(|(name, kind)| (name.trim().trim_start_matches('@').to_string(), *kind));
+        for (name, kind) in given.chain(names_in(&source.text, &people)) {
+            let key = entity_key(&name);
+            if key.chars().count() < 2 {
                 continue;
             }
-            let shared = mem_sets[i].intersection(&mem_sets[j]).count();
-            if shared > 0 {
-                co.push((shared, entities[j].canonical_name.clone()));
+            let at = *by_key.entry(key.clone()).or_insert_with(|| {
+                entities.push(HindsightEntity {
+                    id: format!("ent:{}", key.replace(' ', "_")),
+                    canonical_name: name.clone(),
+                    entity_type: kind.into(),
+                    aliases: vec![],
+                    mention_count: 0,
+                    co_occurring: vec![],
+                    tags: vec![],
+                    first_seen: String::new(),
+                    last_seen: String::new(),
+                    summary: String::new(),
+                    memories: vec![],
+                });
+                entities.len() - 1
+            });
+            let entity = &mut entities[at];
+            if entity.entity_type == "Topic" {
+                entity.entity_type = kind.into();
+            }
+            if entity.canonical_name != name && !entity.aliases.contains(&name) {
+                entity.aliases.push(name);
+            }
+            if here.contains(&at) {
+                continue;
+            }
+            here.push(at);
+            entity.tags.extend(source.tags.iter().filter(|t| !entity.tags.contains(t)).cloned().collect::<Vec<_>>());
+            entity.mention_count += 1;
+            entity.memories.push(HindsightEvidenceRef {
+                source_id: source.id.into(),
+                source_kind: source.kind.into(),
+                title: source.title.into(),
+                fact_type: source.fact().into(),
+                excerpt: source.snippet.clone(),
+                occurred_at: if source.created.is_empty() { source.updated } else { source.created }.into(),
+            });
+        }
+        named.push(here);
+    }
+
+    let mut together: Vec<HashMap<usize, usize>> = vec![HashMap::new(); entities.len()];
+    for here in &named {
+        // An item that names very many things says little about any pair of them.
+        for (i, a) in here.iter().take(40).enumerate() {
+            for b in here.iter().take(40).skip(i + 1) {
+                *together[*a].entry(*b).or_default() += 1;
+                *together[*b].entry(*a).or_default() += 1;
             }
         }
-        co.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        entities[i].co_occurring = co.into_iter().take(6).map(|(_, name)| name).collect();
     }
-    entities.sort_by(|a, b| {
-        b.mention_count
-            .cmp(&a.mention_count)
-            .then_with(|| a.canonical_name.cmp(&b.canonical_name))
-    });
+    for (at, counts) in together.iter().enumerate() {
+        let mut list: Vec<(usize, &str)> = counts.iter().map(|(other, n)| (*n, entities[*other].canonical_name.as_str())).collect();
+        list.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+        let list: Vec<String> = list.into_iter().take(6).map(|(_, name)| name.to_string()).collect();
+        let entity = &mut entities[at];
+        entity.co_occurring = list;
+        entity.memories.sort_by_key(|m| std::cmp::Reverse(seconds(&m.occurred_at)));
+        let mut dated = entity.memories.iter().filter(|m| !m.occurred_at.is_empty());
+        entity.last_seen = dated.next().map(|m| m.occurred_at.clone()).unwrap_or_default();
+        entity.first_seen = dated.next_back().map(|m| m.occurred_at.clone()).unwrap_or_else(|| entity.last_seen.clone());
+        entity.summary = entity.memories.first().map(|m| m.excerpt.clone()).unwrap_or_default();
+        entity.tags.sort();
+    }
+    let display: Vec<String> = entities.iter().map(|e| e.canonical_name.clone()).collect();
 
-    // 6. Synthesize or reuse persisted Observations & Mental Models (CARA Reflect)
-    let persisted = if force_reflect {
-        None
-    } else {
-        load_persisted_reflection(vault_root)
-    };
-    let (observations, mental_models, last_reflected_at) = if let Some(p) = persisted
-        && !p.mental_models.is_empty()
-    {
-        (p.observations, p.mental_models, Some(p.reflected_at))
-    } else {
-        let (obs, mms) = synthesize_observations_and_models(&entities, notes, meetings, tasks);
-        (obs, mms, if force_reflect { Some(Utc::now().to_rfc3339()) } else { None })
-    };
+    let mut ranked: Vec<&HindsightEntity> = entities.iter().filter(|e| e.mention_count >= 2).collect();
+    ranked.sort_by(|a, b| b.mention_count.cmp(&a.mention_count).then(a.canonical_name.cmp(&b.canonical_name)));
+    let observations = observe(&ranked, meetings, tasks, today);
+    let mental_models = model(&ranked, &sources, &named, &display, meetings, tasks);
 
-    // Add Observation & Mental Model nodes to the Constellation graph
-    for obs in &observations {
-        let ck = normalize_entity_key(&obs.cluster_key);
+    let mut nodes: Vec<HindsightGraphNode> = Vec::new();
+    let kept = sources.len().min(MOST_SOURCES);
+    for (source, here) in sources.iter().zip(&named).take(kept) {
+        let cluster = source.group.unwrap_or("Notes");
+        let mut tags = source.tags.clone();
+        tags.extend(labels_in(&source.text, &labels));
         nodes.push(HindsightGraphNode {
-            id: obs.id.clone(),
-            source_id: obs.id.clone(),
-            source_kind: "observation".into(),
-            fact_type: "observation".into(),
-            entity_type: None,
-            label: obs.title.clone(),
-            snippet: obs.text.clone(),
-            path: None,
-            cluster_key: if ck.is_empty() { "observations".into() } else { ck },
-            cluster_label: obs.cluster_key.clone(),
-            entities: obs.entities.clone(),
-            tags: obs.tags.clone(),
+            id: source.node(),
+            source_id: source.id.into(),
+            source_kind: source.kind.into(),
+            fact_type: source.fact().into(),
+            entity_type: (source.kind == "skill").then(|| "Skill".into()),
+            label: source.title.into(),
+            snippet: source.snippet.clone(),
+            path: Some(source.path.into()),
+            cluster_key: entity_key(cluster),
+            cluster_label: cluster.into(),
+            entities: here.iter().map(|i| display[*i].clone()).collect(),
+            tags,
             degree: 0,
-            proof_count: obs.proof_count,
-            confidence: obs.confidence,
+            proof_count: 1,
             connectivity_heat: 0.0,
-            recency_heat: 0.9,
-            occurred_at: obs.updated_at.clone(),
-            mentioned_at: obs.updated_at.clone(),
-            fx: 520.0,
-            fy: 300.0,
+            recency_heat: 0.0,
+            occurred_at: source.created.into(),
+            mentioned_at: source.updated.into(),
+            fx: 0.0,
+            fy: 0.0,
         });
-        for ev in &obs.based_on {
-            edges.push(HindsightGraphEdge {
-                from: obs.id.clone(),
-                to: format!("{}:{}", ev.source_kind, ev.source_id),
-                link_type: "causal".into(),
-                weight: 0.85,
-                entity_name: None,
-                label: Some("synthesized_from".into()),
-            });
-        }
     }
-
-    for mm in &mental_models {
-        let ck = normalize_entity_key(&mm.name);
-        nodes.push(HindsightGraphNode {
-            id: mm.id.clone(),
-            source_id: mm.id.clone(),
-            source_kind: "mental_model".into(),
-            fact_type: "mental_model".into(),
-            entity_type: Some(mm.domain.clone()),
-            label: mm.name.clone(),
-            snippet: mm.summary.clone(),
-            path: None,
-            cluster_key: if ck.is_empty() { "models".into() } else { ck },
-            cluster_label: mm.domain.clone(),
-            entities: mm.entities.clone(),
-            tags: vec!["mental-model".into()],
-            degree: 0,
-            proof_count: mm.based_on.len().max(1),
-            confidence: mm.confidence,
-            connectivity_heat: 0.0,
-            recency_heat: 1.0,
-            occurred_at: mm.refreshed_at.clone(),
-            mentioned_at: mm.refreshed_at.clone(),
-            fx: 520.0,
-            fy: 300.0,
-        });
-        for ev in &mm.based_on {
-            edges.push(HindsightGraphEdge {
-                from: mm.id.clone(),
-                to: format!("{}:{}", ev.source_kind, ev.source_id),
-                link_type: "causal".into(),
-                weight: 0.9,
-                entity_name: None,
-                label: Some("grounded_in".into()),
-            });
-        }
-    }
-
-    // 7. Build the 4 typed Hindsight edge families (causal, entity, semantic, temporal)
-    let valid_ids: HashSet<String> = nodes.iter().map(|n| n.id.clone()).collect();
-    let mut seen_edges: HashSet<(String, String, String)> = HashSet::new();
-    let mut push_edge = |edges_vec: &mut Vec<HindsightGraphEdge>,
-                         from: String,
-                         to: String,
-                         link_type: &str,
-                         weight: f32,
-                         entity_name: Option<String>,
-                         label: Option<String>| {
-        if from == to || !valid_ids.contains(&from) || !valid_ids.contains(&to) {
-            return;
-        }
-        let (a, b) = if from < to { (from.clone(), to.clone()) } else { (to.clone(), from.clone()) };
-        if seen_edges.insert((a, b, link_type.to_string())) {
-            edges_vec.push(HindsightGraphEdge {
-                from,
-                to,
-                link_type: link_type.to_string(),
-                weight,
-                entity_name,
-                label,
-            });
-        }
+    let mut links: Vec<HindsightGraphEdge> = Vec::new();
+    let mut edge = |from: &str, to: &str, kind: &str, weight: f32, entity: Option<&str>, label: Option<String>| {
+        links.push(HindsightGraphEdge { from: from.into(), to: to.into(), link_type: kind.into(), weight, entity_name: entity.map(str::to_string), label });
     };
-
-    // Deduplicate existing observation/model causal edges through valid_ids filter
-    let existing = std::mem::take(&mut edges);
-    for e in existing {
-        push_edge(&mut edges, e.from, e.to, &e.link_type, e.weight, e.entity_name, e.label);
+    let derived = observations
+        .iter()
+        .map(|o| (&o.id, &o.title, &o.text, &o.cluster_key, "observation", None, &o.entities, &o.tags, o.proof_count, &o.based_on, &o.updated_at))
+        .chain(mental_models.iter().map(|m| (&m.id, &m.name, &m.summary, &m.name, "mental_model", Some(&m.domain), &m.entities, &m.open_risks, m.based_on.len(), &m.based_on, &m.refreshed_at)));
+    for (id, label, text, cluster, kind, entity_type, names, tags, proofs, based_on, when) in derived {
+        for proof in based_on {
+            edge(id, &format!("{}:{}", proof.source_kind, proof.source_id), "causal", 1.0, None, Some("based on".into()));
+        }
+        nodes.push(HindsightGraphNode {
+            id: id.clone(),
+            source_id: id.clone(),
+            source_kind: kind.into(),
+            fact_type: kind.into(),
+            entity_type: entity_type.cloned(),
+            label: label.clone(),
+            snippet: text.clone(),
+            path: None,
+            cluster_key: entity_key(cluster),
+            cluster_label: cluster.clone(),
+            entities: names.clone(),
+            tags: if kind == "observation" { tags.clone() } else { vec![] },
+            degree: 0,
+            proof_count: proofs,
+            connectivity_heat: 0.0,
+            recency_heat: 0.0,
+            occurred_at: when.clone(),
+            mentioned_at: when.clone(),
+            fx: 0.0,
+            fy: 0.0,
+        });
     }
 
-    // 7a. Causal edges: explicit [[wikilinks]], task sources, orb owners
+    let names = NoteNames::of(notes.iter().filter(|n| !n.locked));
+    let meeting_titles: HashMap<String, String> = meetings.iter().map(|m| (m.title.to_lowercase(), format!("meeting:{}", m.id))).collect();
     for n in notes.iter().filter(|n| !n.locked) {
-        let from = format!("note:{}", n.id);
-        for target_name in &n.outgoing_links {
-            if let Some(to) = note_title_to_node.get(&target_name.to_ascii_lowercase()) {
-                push_edge(&mut edges, from.clone(), to.clone(), "causal", 1.0, None, Some("wikilink".into()));
+        for link in &n.outgoing_links {
+            if let Some(to) = names.find(link, &n.folder) {
+                edge(&format!("note:{}", n.id), &format!("note:{}", to.id), "causal", 1.0, None, Some("links to".into()));
             }
         }
     }
     for t in tasks {
-        let tid = format!("task:{}", t.id);
-        if let Some(src) = t.source.as_deref() {
-            let slow = src.to_ascii_lowercase();
-            if let Some(to) = note_title_to_node.get(&slow) {
-                push_edge(&mut edges, tid.clone(), to.clone(), "causal", 0.9, None, Some("derived_from".into()));
-            }
-            for m in meetings {
-                if m.title.to_ascii_lowercase().contains(&slow) || slow.contains(&m.title.to_ascii_lowercase()) {
-                    push_edge(&mut edges, tid.clone(), format!("meeting:{}", m.id), "causal", 0.95, None, Some("action_from".into()));
-                }
-            }
+        let from = format!("task:{}", t.id);
+        // A task made of a meeting's action knows the meeting by its id.
+        let meeting = fm_str(&t.extra, "meeting").map(|id| format!("meeting:{id}"));
+        let named = t.source.as_deref().and_then(|s| {
+            names.find(s, "").map(|n| format!("note:{}", n.id)).or_else(|| meeting_titles.get(&link_name(s).to_lowercase()).cloned())
+        });
+        if let Some(to) = meeting.or(named) {
+            edge(&from, &to, "causal", 1.0, None, Some("came from".into()));
         }
-        if let Some(orb_ref) = t.orb.as_deref() {
-            for o in orbs {
-                if o.id == orb_ref || o.name.eq_ignore_ascii_case(orb_ref) {
-                    push_edge(&mut edges, format!("orb:{}", o.id), tid.clone(), "causal", 0.85, None, Some("spawned_by".into()));
-                }
-            }
+        if let Some(orb) = t.orb.as_deref().and_then(|name| orbs.iter().find(|o| o.id == name || o.name.eq_ignore_ascii_case(name))) {
+            edge(&format!("orb:{}", orb.id), &from, "causal", 1.0, None, Some("created".into()));
         }
     }
 
-    // 7b. Entity edges: connect primary memory nodes sharing a canonical ontology entity
-    let mut entity_to_nodes: HashMap<String, Vec<String>> = HashMap::new();
-    for (nid, ents) in &node_entities_map {
-        for e in ents {
-            let k = normalize_entity_key(e);
-            if !k.is_empty() {
-                entity_to_nodes.entry(k).or_default().push(nid.clone());
-            }
-        }
+    let mut naming: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (at, here) in named.iter().enumerate().take(kept) {
+        here.iter().for_each(|entity| naming.entry(*entity).or_default().push(at));
     }
-    for (ekey, nids) in &entity_to_nodes {
-        if nids.len() < 2 {
-            continue;
-        }
-        let display = entities
-            .iter()
-            .find(|e| normalize_entity_key(&e.canonical_name) == *ekey)
-            .map(|e| e.canonical_name.clone())
-            .unwrap_or_else(|| ekey.clone());
-        // Cap fanout per entity to keep graph crisp (hub-and-chain)
-        let cap = nids.len().min(6);
-        for i in 0..cap {
-            for j in (i + 1)..cap {
-                push_edge(
-                    &mut edges,
-                    nids[i].clone(),
-                    nids[j].clone(),
-                    "entity",
-                    0.78,
-                    Some(display.clone()),
-                    Some(format!("entity:{display}")),
-                );
-            }
+    for (entity, items) in &naming {
+        // A chain instead of every pair, so a common name does not become a knot.
+        for pair in items.windows(2) {
+            edge(&nodes[pair[0]].id, &nodes[pair[1]].id, "entity", 2.0 / items.len() as f32, Some(&display[*entity]), Some(display[*entity].clone()));
         }
     }
 
-    // 7c. Semantic edges: pairwise token Jaccard >= 0.14 on primary vault nodes
-    let primary_ids: Vec<String> = node_tokens_map.keys().cloned().collect();
-    for i in 0..primary_ids.len() {
-        let mut best: Vec<(f32, &String)> = Vec::new();
-        let a = &node_tokens_map[&primary_ids[i]];
-        for j in (i + 1)..primary_ids.len() {
-            let b = &node_tokens_map[&primary_ids[j]];
-            let sim = jaccard(a, b);
-            if sim >= 0.14 {
-                best.push((sim, &primary_ids[j]));
-            }
-        }
-        best.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
-        for (sim, target) in best.into_iter().take(2) {
-            push_edge(
-                &mut edges,
-                primary_ids[i].clone(),
-                target.clone(),
-                "semantic",
-                sim.min(1.0),
-                None,
-                Some(format!("sim {:.0}%", sim * 100.0)),
-            );
+    let vocabulary: Vec<HashSet<String>> = sources.iter().take(kept).map(|s| words(&s.text)).collect();
+    for (i, mine) in vocabulary.iter().enumerate() {
+        let mut near: Vec<(f32, usize)> = (i + 1..kept)
+            .filter_map(|j| {
+                let shared = mine.intersection(&vocabulary[j]).count();
+                let alike = shared as f32 / (mine.len() + vocabulary[j].len() - shared).max(1) as f32;
+                (shared >= 3 && alike >= 0.14).then_some((alike, j))
+            })
+            .collect();
+        near.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        for (alike, j) in near.into_iter().take(2) {
+            edge(&nodes[i].id, &nodes[j].id, "semantic", alike, None, Some(format!("{:.0}% of their words in common", alike * 100.0)));
         }
     }
 
-    // 7d. Temporal edges: consecutive memories within 48h window
-    let mut timed: Vec<(i64, String)> = nodes
-        .iter()
-        .filter(|n| matches!(n.source_kind.as_str(), "note" | "meeting" | "task"))
-        .map(|n| (parse_ts(&n.occurred_at), n.id.clone()))
-        .collect();
-    timed.sort_by_key(|(ts, _)| *ts);
+    let mut timed: Vec<(i64, &str)> = nodes.iter().take(kept).filter(|n| n.fact_type == "experience").map(|n| (seconds(&n.occurred_at), n.id.as_str())).filter(|(at, _)| *at > 0).collect();
+    timed.sort_unstable();
     for pair in timed.windows(2) {
-        let dt = (pair[1].0 - pair[0].0).abs();
-        if dt <= 48 * 3600 {
-            let w = 1.0 - (dt as f32 / (48.0 * 3600.0)) * 0.5;
-            push_edge(
-                &mut edges,
-                pair[0].1.clone(),
-                pair[1].1.clone(),
-                "temporal",
-                w.clamp(0.35, 0.95),
-                None,
-                Some("temporal_window".into()),
-            );
+        let apart = pair[1].0 - pair[0].0;
+        if apart <= 2 * DAY {
+            edge(pair[0].1, pair[1].1, "temporal", 1.0 - apart as f32 / (4 * DAY) as f32, None, Some("within two days".into()));
         }
     }
 
-    // 8. Compute node degrees, heat gradients & clustered force layout
-    let mut degree_map: HashMap<String, usize> = HashMap::new();
+    let ids: HashMap<&str, usize> = nodes.iter().enumerate().map(|(i, n)| (n.id.as_str(), i)).collect();
+    let mut seen = HashSet::new();
+    let mut degree = vec![0usize; nodes.len()];
+    let edges: Vec<HindsightGraphEdge> = links
+        .into_iter()
+        .filter(|e| {
+            let (Some(a), Some(b)) = (ids.get(e.from.as_str()), ids.get(e.to.as_str())) else { return false };
+            let new = a != b && seen.insert((*a.min(b), *a.max(b), e.link_type.clone()));
+            if new {
+                degree[*a] += 1;
+                degree[*b] += 1;
+            }
+            new
+        })
+        .collect();
     let mut edge_counts: BTreeMap<String, usize> = BTreeMap::new();
     for e in &edges {
-        *degree_map.entry(e.from.clone()).or_default() += 1;
-        *degree_map.entry(e.to.clone()).or_default() += 1;
         *edge_counts.entry(e.link_type.clone()).or_default() += 1;
     }
 
-    let max_deg = degree_map.values().copied().max().unwrap_or(1).max(1) as f32;
-    let min_ts = nodes.iter().map(|n| parse_ts(&n.mentioned_at)).min().unwrap_or(0);
-    let max_ts = nodes.iter().map(|n| parse_ts(&n.mentioned_at)).max().unwrap_or(1);
-    let ts_span = (max_ts - min_ts).max(1) as f64;
-
-    // Assign cluster centroids in a clean golden-angle ring
-    let mut clusters: Vec<String> = nodes
-        .iter()
-        .map(|n| n.cluster_key.clone())
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    clusters.sort();
-    let mut cluster_centers: HashMap<String, (f32, f32)> = HashMap::new();
-    let c_len = clusters.len().max(1) as f32;
-    for (ci, ck) in clusters.iter().enumerate() {
-        let angle = (ci as f32 / c_len) * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-        let rx = if clusters.len() <= 1 { 0.0 } else { 290.0 };
-        let ry = if clusters.len() <= 1 { 0.0 } else { 175.0 };
-        cluster_centers.insert(ck.clone(), (520.0 + rx * angle.cos(), 300.0 + ry * angle.sin()));
+    let most = degree.iter().copied().max().unwrap_or(0).max(1) as f32;
+    let times: Vec<i64> = nodes.iter().map(|n| seconds(&n.mentioned_at)).collect();
+    let known = times.iter().copied().filter(|t| *t > 0);
+    let (oldest, newest) = (known.clone().min().unwrap_or(0), known.max().unwrap_or(0));
+    for (i, node) in nodes.iter_mut().enumerate() {
+        node.degree = degree[i];
+        node.connectivity_heat = degree[i] as f32 / most;
+        node.recency_heat = if newest > oldest { ((times[i] - oldest).max(0) as f64 / (newest - oldest) as f64) as f32 } else { 0.0 };
     }
+    place(&mut nodes);
 
-    let mut per_cluster_idx: HashMap<String, usize> = HashMap::new();
-    for n in &mut nodes {
-        let deg = degree_map.get(&n.id).copied().unwrap_or(0);
-        n.degree = deg;
-        n.connectivity_heat = (deg as f32 / max_deg).clamp(0.0, 1.0);
-        let ts = parse_ts(&n.mentioned_at);
-        n.recency_heat = ((ts - min_ts) as f64 / ts_span).clamp(0.0, 1.0) as f32;
-
-        let (cx, cy) = cluster_centers.get(&n.cluster_key).copied().unwrap_or((520.0, 300.0));
-        let idx = per_cluster_idx.entry(n.cluster_key.clone()).or_default();
-        let k = *idx as f32;
-        *idx += 1;
-        let phi = k * 2.3999632;
-        let r = 24.0 + 26.0 * (k + 0.5).sqrt();
-        n.fx = (cx + r * phi.cos()).clamp(70.0, 970.0);
-        n.fy = (cy + r * 0.72 * phi.sin()).clamp(58.0, 542.0);
-    }
-
-    // Light cluster-preserving relaxation (28 iterations) so nodes never stack on top of each other
-    let n_len = nodes.len();
-    for _ in 0..28 {
-        let mut disp = vec![(0.0f32, 0.0f32); n_len];
-        for i in 0..n_len {
-            for j in (i + 1)..n_len {
-                let dx = nodes[i].fx - nodes[j].fx;
-                let dy = nodes[i].fy - nodes[j].fy;
-                let d2 = (dx * dx + dy * dy).max(16.0);
-                let dist = d2.sqrt();
-                let target_sep = if nodes[i].cluster_key == nodes[j].cluster_key { 56.0 } else { 90.0 };
-                if dist < target_sep {
-                    let push = (target_sep - dist) * 0.14;
-                    let ux = dx / dist;
-                    let uy = dy / dist;
-                    disp[i].0 += ux * push;
-                    disp[i].1 += uy * push;
-                    disp[j].0 -= ux * push;
-                    disp[j].1 -= uy * push;
-                }
-            }
-            // Gentle spring back toward cluster centroid
-            if let Some(&(cx, cy)) = cluster_centers.get(&nodes[i].cluster_key) {
-                disp[i].0 += (cx - nodes[i].fx) * 0.03;
-                disp[i].1 += (cy - nodes[i].fy) * 0.03;
-            }
-        }
-        for i in 0..n_len {
-            nodes[i].fx = (nodes[i].fx + disp[i].0).clamp(64.0, 976.0);
-            nodes[i].fy = (nodes[i].fy + disp[i].1).clamp(52.0, 548.0);
-        }
-    }
-
-    let world_count = nodes.iter().filter(|n| n.fact_type == "world").count();
-    let experience_count = nodes.iter().filter(|n| n.fact_type == "experience").count();
-    let observation_count = observations.len();
-    let mental_model_count = mental_models.len();
-
+    entities.sort_by(|a, b| b.mention_count.cmp(&a.mention_count).then_with(|| a.canonical_name.cmp(&b.canonical_name)));
+    let last_reflected_at = fs::read_to_string(state.join(REFLECTED)).ok();
+    let changed_since = last_reflected_at.as_deref().map(seconds).map(|then| sources.iter().filter(|s| seconds(s.updated) > then).count());
     HindsightGraphPayload {
         stats: HindsightStats {
             world_count,
             experience_count,
-            observation_count,
-            mental_model_count,
+            observation_count: observations.len(),
+            mental_model_count: mental_models.len(),
             entity_count: entities.len(),
+            source_count,
+            changed_since,
             edge_counts,
-            locked_notes_excluded,
+            locked_notes_excluded: notes.iter().filter(|n| n.locked).count(),
             layout_ms: started.elapsed().as_secs_f64() * 1000.0,
             last_reflected_at,
         },
@@ -1568,78 +793,244 @@ fn build_hindsight_graph_inner(
     }
 }
 
+/// What is named in more than one item, and what is late or at risk.
+fn observe(ranked: &[&HindsightEntity], meetings: &[MeetingRecord], tasks: &[TaskItem], today: NaiveDate) -> Vec<HindsightObservation> {
+    let mut out = Vec::new();
+    for entity in ranked.iter().take(8) {
+        let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+        for memory in &entity.memories {
+            *kinds.entry(&memory.source_kind).or_default() += 1;
+        }
+        let kinds: Vec<String> = kinds.into_iter().map(|(kind, n)| counted(n, kind, &format!("{kind}s"))).collect();
+        let with = if entity.co_occurring.is_empty() { String::new() } else { format!(" Often together with {}.", entity.co_occurring[..entity.co_occurring.len().min(3)].join(", ")) };
+        out.push(HindsightObservation {
+            id: format!("obs:{}", entity.id.trim_start_matches("ent:")),
+            title: format!("{} comes up often", entity.canonical_name),
+            text: format!("{} is named in {}.{with}", entity.canonical_name, kinds.join(", ")),
+            cluster_key: entity.canonical_name.clone(),
+            entities: std::iter::once(&entity.canonical_name).chain(entity.co_occurring.iter().take(3)).cloned().collect(),
+            tags: entity.tags.iter().take(5).cloned().collect(),
+            proof_count: entity.mention_count,
+            based_on: entity.memories.iter().take(5).cloned().collect(),
+            updated_at: entity.last_seen.clone(),
+        });
+    }
+
+    let late: Vec<&TaskItem> = tasks.iter().filter(|t| t.status != "done" && t.status != "cancelled" && t.due.as_deref().and_then(due_date).is_some_and(|d| d < today)).collect();
+    let risks: Vec<(&MeetingRecord, &String)> = meetings.iter().flat_map(|m| m.risks.iter().map(move |r| (m, r))).collect();
+    if !late.is_empty() || !risks.is_empty() {
+        let proof = |id: &str, kind: &str, title: &str, excerpt: String, when: &str| HindsightEvidenceRef {
+            source_id: id.into(),
+            source_kind: kind.into(),
+            title: title.into(),
+            fact_type: "experience".into(),
+            excerpt,
+            occurred_at: when.into(),
+        };
+        let mut based_on: Vec<_> = risks.iter().map(|(m, r)| proof(&m.id, "meeting", &m.title, clip(r, 140), &m.date)).collect();
+        based_on.extend(late.iter().map(|t| proof(&t.id, "task", &t.title, format!("Was due {}", t.due.as_deref().unwrap_or_default()), &t.updated)));
+        let said: Vec<String> = [(risks.len(), "risk recorded in meetings", "risks recorded in meetings"), (late.len(), "overdue task", "overdue tasks")]
+            .into_iter()
+            .filter(|(n, ..)| *n > 0)
+            .map(|(n, one, many)| counted(n, one, many))
+            .collect();
+        out.push(HindsightObservation {
+            id: "obs:open_risks".into(),
+            title: "Risks and late work".into(),
+            text: format!("{}.", said.join(" and ")),
+            cluster_key: "Risks".into(),
+            entities: vec![],
+            tags: vec![],
+            proof_count: based_on.len(),
+            updated_at: based_on.iter().map(|b| b.occurred_at.clone()).max_by_key(|w| seconds(w)).unwrap_or_default(),
+            based_on,
+        });
+    }
+    out
+}
+
+/// What the vault holds about the names that come up most.
+fn model(ranked: &[&HindsightEntity], sources: &[Source], named: &[Vec<usize>], display: &[String], meetings: &[MeetingRecord], tasks: &[TaskItem]) -> Vec<HindsightMentalModel> {
+    let topics = ranked.iter().filter(|e| matches!(e.entity_type.as_str(), "Account" | "Project" | "Directive" | "Department" | "Person" | "Topic"));
+    let mut out = Vec::new();
+    for entity in topics.take(5) {
+        let naming: HashSet<String> = sources.iter().zip(named).filter(|(_, here)| here.iter().any(|i| display[*i] == entity.canonical_name)).map(|(s, _)| s.node()).collect();
+        let risks: Vec<String> =
+            meetings.iter().filter(|m| naming.contains(&format!("meeting:{}", m.id))).flat_map(|m| &m.risks).map(|r| format!("Open risk: {}", clip(r, 110))).collect();
+        let open = tasks.iter().filter(|t| t.status != "done" && t.status != "cancelled" && naming.contains(&format!("task:{}", t.id))).count();
+        let day = |when: &str| when.chars().take(10).collect::<String>();
+        let mut summary = format!("Named in {}", counted(entity.mention_count, "item", "items"));
+        if !entity.last_seen.is_empty() {
+            summary += &format!(", first on {} and last on {}", day(&entity.first_seen), day(&entity.last_seen));
+        }
+        summary.push('.');
+        if !entity.co_occurring.is_empty() {
+            summary += &format!(" Comes up with {}.", entity.co_occurring[..entity.co_occurring.len().min(4)].join(", "));
+        }
+        if open > 0 {
+            summary += &format!(" {} still open.", counted(open, "task is", "tasks are"));
+        }
+        out.push(HindsightMentalModel {
+            id: format!("mm:{}", entity.id.trim_start_matches("ent:")),
+            name: entity.canonical_name.clone(),
+            domain: entity.entity_type.clone(),
+            summary,
+            status: if risks.is_empty() { "fresh" } else { "attention" }.into(),
+            entities: std::iter::once(&entity.canonical_name).chain(entity.co_occurring.iter().take(4)).cloned().collect(),
+            open_risks: risks,
+            based_on: entity.memories.iter().take(6).cloned().collect(),
+            refreshed_at: entity.last_seen.clone(),
+        });
+    }
+    out
+}
+
+/// Clusters on a ring, items around their cluster, then pushed apart where they overlap.
+fn place(nodes: &mut [HindsightGraphNode]) {
+    let clusters: Vec<String> = nodes.iter().map(|n| n.cluster_key.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let spread = if clusters.len() > 1 { (290.0, 175.0) } else { (0.0, 0.0) };
+    let centres: HashMap<&str, (f32, f32)> = clusters
+        .iter()
+        .enumerate()
+        .map(|(i, key)| {
+            let angle = i as f32 / clusters.len() as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            (key.as_str(), (520.0 + spread.0 * angle.cos(), 300.0 + spread.1 * angle.sin()))
+        })
+        .collect();
+    let mut placed: HashMap<String, usize> = HashMap::new();
+    for node in nodes.iter_mut() {
+        let k = placed.entry(node.cluster_key.clone()).or_default();
+        let (angle, radius) = (*k as f32 * 2.399_963_2, 24.0 + 26.0 * (*k as f32 + 0.5).sqrt());
+        *k += 1;
+        let (x, y) = centres[node.cluster_key.as_str()];
+        node.fx = x + radius * angle.cos();
+        node.fy = y + radius * 0.72 * angle.sin();
+    }
+    for _ in 0..28 {
+        let mut moves = vec![(0.0f32, 0.0f32); nodes.len()];
+        for i in 0..nodes.len() {
+            for j in (i + 1)..nodes.len() {
+                let (dx, dy) = (nodes[i].fx - nodes[j].fx, nodes[i].fy - nodes[j].fy);
+                let apart = (dx * dx + dy * dy).max(16.0).sqrt();
+                let wanted = if nodes[i].cluster_key == nodes[j].cluster_key { 56.0 } else { 90.0 };
+                if apart < wanted {
+                    let push = (wanted - apart) * 0.14 / apart;
+                    moves[i] = (moves[i].0 + dx * push, moves[i].1 + dy * push);
+                    moves[j] = (moves[j].0 - dx * push, moves[j].1 - dy * push);
+                }
+            }
+            let (x, y) = centres[nodes[i].cluster_key.as_str()];
+            moves[i] = (moves[i].0 + (x - nodes[i].fx) * 0.03, moves[i].1 + (y - nodes[i].fy) * 0.03);
+        }
+        for (node, (x, y)) in nodes.iter_mut().zip(moves) {
+            node.fx = (node.fx + x).clamp(64.0, 976.0);
+            node.fy = (node.fy + y).clamp(52.0, 548.0);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::WorkspaceVault;
+    use crate::vault::tests::{meeting, note, task};
     use tempfile::tempdir;
 
-    #[test]
-    fn hindsight_graph_builds_four_networks_and_excludes_locked_notes() {
-        let dir = tempdir().unwrap();
-        let vault = WorkspaceVault::open_or_init(dir.path(), "Mercury Test").unwrap();
-
-        // Create and lock a secret note — MUST never appear in Hindsight ontology!
-        let secret = vault
-            .upsert_note(
-                None,
-                "Locked Personal Journal",
-                "Private note mentioning SecretUnicornCorp and @secretperson.",
-                Some("note"),
-                None,
-                vec!["private".into()],
-            )
-            .unwrap();
-        vault.lock_note(&secret.id, "super-secret-pass").unwrap();
-
-        let notes = vault.load_notes();
-        let meetings = vault.load_meetings();
-        let tasks = vault.load_tasks();
-        let (orbs, _) = vault.load_orbs();
-        let skills = vault.load_skills();
-
-        let graph = build_hindsight_graph(dir.path(), &notes, &meetings, &tasks, &orbs, &skills);
-        assert_eq!(graph.stats.locked_notes_excluded, 1);
-        assert!(graph.stats.world_count >= 1);
-        assert!(graph.stats.experience_count >= 1);
-        assert!(graph.stats.mental_model_count >= 1);
-        assert!(!graph.entities.is_empty());
-
-        // Zero leakage of locked note content into nodes or entities
-        assert!(
-            !graph
-                .nodes
-                .iter()
-                .any(|n| n.label.contains("Locked Personal Journal") || n.snippet.contains("SecretUnicornCorp"))
-        );
-        assert!(
-            !graph
-                .entities
-                .iter()
-                .any(|e| e.canonical_name.contains("SecretUnicornCorp") || e.canonical_name.contains("secretperson"))
-        );
-
-        // Reflect persists cleanly
-        let reflected = run_hindsight_reflect(dir.path(), &notes, &meetings, &tasks, &orbs, &skills).unwrap();
-        assert!(reflected.stats.last_reflected_at.is_some());
-        assert!(dir.path().join(MODELS_PATH).exists());
+    fn graph(dir: &Path, notes: &[NoteItem], meetings: &[MeetingRecord], tasks: &[TaskItem]) -> HindsightGraphPayload {
+        build_hindsight_graph(dir, dir, notes, meetings, tasks, &[], &[], chrono::Local::now().date_naive())
     }
 
     #[test]
-    fn ontology_labels_save_and_reload() {
+    fn an_empty_vault_knows_nothing() {
         let dir = tempdir().unwrap();
-        let mut cfg = load_ontology_labels(dir.path());
-        cfg.attributes.push(OntologyLabelGroup {
-            key: "region".into(),
-            description: "Operating geography".into(),
-            kind: "value".into(),
-            values: vec![OntologyLabelValue {
-                value: "DACH".into(),
-                description: "Germany, Austria, Switzerland".into(),
-            }],
-        });
-        save_ontology_labels(dir.path(), cfg).unwrap();
-        let reloaded = load_ontology_labels(dir.path());
-        assert!(reloaded.attributes.iter().any(|g| g.key == "region"));
+        let empty = graph(dir.path(), &[], &[], &[]);
+        assert!(empty.nodes.is_empty() && empty.entities.is_empty() && empty.observations.is_empty() && empty.mental_models.is_empty());
+        assert_eq!((empty.stats.source_count, empty.stats.changed_since), (0, None));
+    }
+
+    #[test]
+    fn a_note_tagged_person_names_a_person() {
+        let dir = tempdir().unwrap();
+        let mut one = note("a", "Priya Raman", "Leads the warehouse work.");
+        one.tags = vec!["person".into()];
+        let out = graph(dir.path(), &[one], &[], &[]);
+        let found = out.entities.iter().find(|e| e.canonical_name == "Priya Raman").expect("named");
+        assert_eq!(found.entity_type, "Person");
+    }
+
+    #[test]
+    fn every_statement_has_its_source() {
+        let dir = tempdir().unwrap();
+        let mut review = meeting("m", "Review", "Harbour Bank asked for a new date.\nRisk: The harbour date may slip\n");
+        review.attendees = vec!["Ada Moss".into()];
+        review.date = "2026-01-03".into();
+        let notes = [note("a", "Harbour", "Harbour Bank wants a plan. Ada Moss will send it. See [[Log]]."), note("b", "Log", "Blue Lantern is a boat.")];
+        let mut call = task("t", "todo", Some("2020-01-01"));
+        call.body = "Call Harbour Bank".into();
+        call.source = Some("[[Review]]".into());
+        let out = graph(dir.path(), &notes, std::slice::from_ref(&review), std::slice::from_ref(&call));
+
+        let entity = |name: &str| out.entities.iter().find(|e| e.canonical_name == name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!((entity("Harbour Bank").mention_count, entity("Harbour Bank").entity_type.as_str()), (3, "Account"));
+        assert_eq!((entity("Ada Moss").mention_count, entity("Ada Moss").entity_type.as_str()), (2, "Person"));
+        assert_eq!(entity("Blue Lantern").entity_type, "Topic");
+
+        let bank = out.observations.iter().find(|o| o.cluster_key == "Harbour Bank").unwrap();
+        assert_eq!((bank.proof_count, bank.based_on.len()), (3, 3));
+        assert!(bank.text.starts_with("Harbour Bank is named in 1 meeting, 1 note, 1 task."), "{}", bank.text);
+        let risks = out.observations.iter().find(|o| o.id == "obs:open_risks").unwrap();
+        assert_eq!((risks.text.as_str(), risks.proof_count), ("1 risk recorded in meetings and 1 overdue task.", 2));
+        let model = out.mental_models.iter().find(|m| m.name == "Harbour Bank").unwrap();
+        assert_eq!(model.open_risks, ["Open risk: The harbour date may slip"]);
+        assert!(model.summary.contains("1 task is still open."), "{}", model.summary);
+
+        let has = |from: &str, to: &str, kind: &str| out.edges.iter().any(|e| e.from == from && e.to == to && e.link_type == kind);
+        assert!(has("note:a", "note:b", "causal") && has("task:t", "meeting:m", "causal"));
+        assert_eq!(out.stats.edge_counts.values().sum::<usize>(), out.edges.len());
+        let again = graph(dir.path(), &notes, &[review], &[call]);
+        assert_eq!(serde_json::to_value(&out.edges).unwrap(), serde_json::to_value(&again.edges).unwrap());
+    }
+
+    #[test]
+    fn a_locked_note_is_counted_and_never_read() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".rain")).unwrap();
+        fs::write(dir.path().join(OLD_MODELS_PATH), "Quince Holdings").unwrap();
+        let mut secret = note("s", "Quince Holdings", "Quince Holdings and @plum");
+        secret.locked = true;
+        let out = graph(dir.path(), &[secret], &[], &[]);
+        assert_eq!(out.stats.locked_notes_excluded, 1);
+        assert!(!serde_json::to_string(&out).unwrap().contains("Quince"));
+        assert!(!dir.path().join(OLD_MODELS_PATH).exists());
+    }
+
+    #[test]
+    fn reflecting_marks_the_time_for_later_changes() {
+        let dir = tempdir().unwrap();
+        let mut one = note("a", "One", "text");
+        let done = run_hindsight_reflect(dir.path(), dir.path(), std::slice::from_ref(&one), &[], &[], &[], &[], chrono::Local::now().date_naive()).unwrap();
+        assert_eq!(done.stats.changed_since, Some(0));
+        one.updated = "2999-01-01T00:00:00Z".into();
+        assert_eq!(graph(dir.path(), &[one], &[], &[]).stats.changed_since, Some(1));
+    }
+
+    #[test]
+    fn labels_are_saved_and_used() {
+        let dir = tempdir().unwrap();
+        let mut labels = load_ontology_labels(dir.path());
+        labels.attributes.push(OntologyLabelGroup { key: "Region".into(), description: String::new(), kind: "value".into(), values: vec![OntologyLabelValue { value: "Upper Rhine".into(), description: String::new() }] });
+        save_ontology_labels(dir.path(), labels).unwrap();
+        let out = graph(dir.path(), &[note("a", "One", "The upper rhine team, legal"), note("b", "Two", "illegal")], &[], &[]);
+        let tags = |id: &str| out.nodes.iter().find(|n| n.id == id).unwrap().tags.clone();
+        assert_eq!(tags("note:a"), ["domain:legal", "region:Upper Rhine"]);
+        assert!(tags("note:b").is_empty());
+    }
+
+    #[test]
+    fn a_large_vault_is_quick() {
+        let dir = tempdir().unwrap();
+        let notes: Vec<_> = (0..3_000).map(|i| note(&format!("n{i}"), &format!("Note {i}"), &format!("Harbour Bank and Group{i} Partners talk about number {i}"))).collect();
+        let out = graph(dir.path(), &notes, &[], &[]);
+        assert_eq!((out.stats.source_count, out.stats.world_count), (3_000, 3_000));
+        assert!(out.nodes.len() < MOST_SOURCES + 20);
     }
 }

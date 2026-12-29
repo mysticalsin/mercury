@@ -1,0 +1,55 @@
+/* The Mac app. Its window buttons sit in the top bar. */
+.native .top {padding-left:calc(10px + var(--window-inset,0px))}
+.native .workspace {max-width:calc(50% - 190px - var(--window-inset,0px))}
+
+/* The floating windows are transparent, and the page draws everything they show. */
+:is(.dock-window,.notch-window,.ask-window),:is(.dock-window,.notch-window,.ask-window) body {background:transparent}
+:is(.dock-window,.notch-window,.ask-window) #app:is(#app) {padding:0}
+:is(.dock-window,.notch-window,.ask-window) dialog::backdrop {background:transparent}
+.pointed .dock-assembly.auto-hide {translate:none!important}
+.agent-dock button[data-pointed] {background:#222}
+.notch-content .quiet[data-pointed] {background:#222;color:white}
+
+/* The trigger is as tall as the camera housing and keeps its words beside it. */
+.notch-window .notch {top:var(--below,0px)}
+.notch-window .notch:not(.open) {width:max(var(--nw),calc(var(--camera,0px) + 100px))}
+.notch-window .notch-trigger {height:max(var(--nh),var(--camera-height,0px));gap:var(--camera,6px)}
+.capsule .notch {border-radius:20px}
+.capsule .notch.open {border-radius:18px}
+.capsule.notch-window .notch:not(.open) {width:max(var(--nw) / 2,140px)}
+.capsule.notch-window .notch-trigger {height:var(--capsule-height,24px)}
+
+.ask {position:fixed;top:0;left:40px;right:40px;margin-top:20px;display:flex;flex-direction:column;max-height:calc(100dvh - 76px);overflow:hidden;
+  background:var(--base);border:1px solid var(--border);border-radius:20px;box-shadow:0 0 0 1px #000b,0 18px 38px #0009;animation:reduce-fade .15s ease-out}
+.ask header {height:46px;display:flex;align-items:center;padding:0 9px 0 17px;gap:10px;flex-shrink:0}
+.ask header strong {font-size:1.05rem;padding-left:4px}
+.ask .transcript {scrollbar-gutter:auto}
+.ask .history {width:calc(100% - 38px);padding:8px 0 22px}
+.ask .compose-wrap {width:calc(100% - 28px);margin:0 auto 14px}
+.ask .mini:focus-within {box-shadow:0 0 0 3px var(--hover)}
+.ask .mini textarea {font-size:1.05rem;padding-left:4px}
+
+.notch-content .request {margin:4px 0 10px;padding:10px;gap:8px;color:var(--text)}
+.notch-content .request pre {max-height:110px}
+.notch-content .request .btn {background:var(--input);color:var(--text)}
+.notch-content .request .quiet {color:var(--soft)}
+.notch-left {justify-content:space-between}
+.help-text {max-height:min(60vh,520px);overflow:auto;display:flex;flex-direction:column;gap:10px}
+.ask-capture {padding:0 14px 10px}
+.capture textarea, .capture input {margin:0 14px 8px;width:calc(100% - 28px)}
+.capture-said {margin:0 14px 10px}
+
+/* The system material behind the window shows faintly through the bars and lists. The tint stays dense enough
+   for every text colour to keep 4.5 to 1, and the open chat stays solid. */
+:root[data-glass]:not([data-look="Light"]),:root[data-glass]:not([data-look="Light"]) body {background:transparent}
+:root[data-glass]:not([data-look="Light"]) #app {background:color-mix(in srgb,var(--chrome) 93%,transparent)}
+
+/* Help during a call, in the quick window and at the notch. */
+.call-help {margin:0 14px 10px;display:flex;flex-direction:column;gap:8px;min-height:0;overflow:auto}
+.call-help form {display:flex;gap:6px}
+.call-help input {flex:1;min-width:0}
+.call-help p {margin:0}
+.call-help ol, .call-help ul {margin:0;padding-left:18px}
+.call-answer {white-space:pre-wrap}
+.call-hint {display:flex;flex-direction:column;gap:4px;padding-bottom:8px}
+.call-hint p {margin:0}

@@ -1,0 +1,27 @@
+[package]
+name = "voice"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+guard.workspace = true
+reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+whisper-rs.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+whisper-rs = { workspace = true, features = ["metal"] }
+
+[dev-dependencies]
+axum.workspace = true
+futures.workspace = true
+tempfile.workspace = true

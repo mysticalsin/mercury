@@ -1,13 +1,20 @@
-//! GenUI ViewPlan Compiler for Rain Local Brain.
-//! Turns natural-language prompts (or saved YAML Views / LLM MCP calls) into rich,
-//! verified, interactive GenUI dashboard specifications grounded 100% in real vault files.
+//! Turns a request such as "overdue tasks" into a page of cards. Every card shows vault data
+//! as it is now.
+
+use std::collections::BTreeMap;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::format::{NoteItem, OrbItem, OrbRunItem, SkillItem, TaskItem};
-use crate::index::{BrainHealth, KnowledgeGraph, MentionRecord, SearchIndex};
+use crate::graph::{BrainHealth, KnowledgeGraph, MentionRecord, at_least};
+use crate::insights::counted;
+use crate::search::SearchHit;
+use crate::vault::due_date;
+
+/// How many of the best matches a page is made from.
+pub(crate) const MOST_HITS: usize = 12;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GenUiBlock {
@@ -27,7 +34,7 @@ pub struct GenUiDocument {
     pub summary: String,
     pub lens: String,
     pub generated_at: String,
-    pub planner: String, // rust-local | ollama | anthropic | mcp-llm
+    pub planner: String,
     pub blocks: Vec<GenUiBlock>,
 }
 
@@ -39,9 +46,13 @@ pub struct SavedView {
     pub prompt: String,
     pub lens: String,
     pub created: String,
+    /// For a brief: the chat that holds its newest answer.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thread: String,
 }
 
 pub struct VaultSnapshot<'a> {
+    pub today: chrono::NaiveDate,
     pub workspace_name: &'a str,
     pub notes: &'a [NoteItem],
     pub tasks: &'a [TaskItem],
@@ -51,397 +62,212 @@ pub struct VaultSnapshot<'a> {
     pub graph: &'a KnowledgeGraph,
     pub unlinked: &'a [MentionRecord],
     pub health: &'a BrainHealth,
-    pub index: &'a SearchIndex,
+    /// What the search found for the request.
+    pub hits: &'a [SearchHit],
 }
 
-/// Compiles a natural-language visualization request into an interactive GenUI document.
-pub fn compile_genui(
-    prompt: &str,
-    snap: &VaultSnapshot<'_>,
-    planner_label: &str,
-    llm_summary: Option<String>,
-) -> GenUiDocument {
-    let trimmed = prompt.trim();
-    let effective_prompt = if trimmed.is_empty() {
-        "Visualize my entire Second Brain"
-    } else {
-        trimmed
-    };
-    let lower = effective_prompt.to_ascii_lowercase();
-
-    let lens = if lower.contains("graph")
-        || lower.contains("link")
-        || lower.contains("mention")
-        || lower.contains("orphan")
-        || lower.contains("connect")
-    {
-        "graph_and_links"
-    } else if lower.contains("task")
-        || lower.contains("blocker")
-        || lower.contains("commit")
-        || lower.contains("focus")
-        || lower.contains("urgent")
-        || lower.contains("todo")
-    {
-        "commitments"
-    } else if lower.contains("orb")
-        || lower.contains("agent")
-        || lower.contains("skill")
-        || lower.contains("rainmaker")
-        || lower.contains("automation")
-    {
-        "orbs_and_skills"
-    } else if lower.contains("overview")
-        || lower.contains("entire")
-        || lower.contains("second brain")
-        || lower.contains("executive")
-        || lower.contains("summary")
-        || lower.contains("visualize")
-    {
+fn lens_of(prompt: &str) -> &'static str {
+    let has = |words: &[&str]| prompt.split(|c: char| !c.is_alphanumeric()).any(|w| words.contains(&w.trim_end_matches('s')));
+    if prompt.is_empty() || has(&["overview", "everything", "entire", "summary", "vault"]) {
         "executive_overview"
+    } else if has(&["graph", "link", "mention", "orphan", "lien"]) {
+        "graph_and_links"
+    } else if has(&["task", "blocker", "todo", "overdue", "deadline", "tâche", "tache", "retard", "échéance", "echeance"]) {
+        "commitments"
+    } else if has(&["orb", "agent", "skill", "automation"]) {
+        "orbs_and_skills"
     } else {
         "topic_deep_dive"
+    }
+}
+
+/// Builds the page. `planner` names what wrote `summary`, if a model did.
+pub fn compile_genui(prompt: &str, snap: &VaultSnapshot<'_>, planner: &str, summary: Option<String>) -> GenUiDocument {
+    let prompt = prompt.trim();
+    let lens = lens_of(&prompt.to_lowercase());
+    let open: Vec<&TaskItem> = snap.tasks.iter().filter(|t| t.status == "todo" || t.status == "in-progress").collect();
+    let block = |id: &str, component: &str, span: &str, title: &str, subtitle: String, data: Value| GenUiBlock {
+        id: id.into(),
+        component: component.into(),
+        title: title.into(),
+        subtitle: (!subtitle.is_empty()).then_some(subtitle),
+        span: span.into(),
+        data,
     };
+    let graph = |span: &str, lit: Vec<String>| {
+        let shown = snap.graph.nodes.len();
+        let size = if shown < snap.graph.total_nodes { format!("The {shown} best connected of {} items", snap.graph.total_nodes) } else { counted(shown, "item", "items") };
+        let subtitle = format!("{size}, {}", counted(snap.graph.edges.len(), "link", "links"));
+        block("graph", "force_graph", span, "Graph", subtitle, json!({ "nodes": snap.graph.nodes, "edges": snap.graph.edges, "highlightIds": lit }))
+    };
+    let mentions = || block("mentions", "mention_actions", "half", "Mentions that could be links", at_least(snap.unlinked.len(), "mention", "mentions"), json!({ "mentions": snap.unlinked }));
+    let health = || block("health", "health_radar", "half", "How connected your notes are", String::new(), json!(snap.health));
+    let orbs = || {
+        let subtitle = format!("{}, {}", counted(snap.health.active_orbs, "active", "active"), counted(snap.runs.len(), "run", "runs"));
+        block("orbs", "orb_stream", "half", "Automations", subtitle, json!({ "orbs": snap.orbs, "runs": snap.runs }))
+    };
+    let skills = || block("skills", "skill_cards", "half", "Skills", counted(snap.skills.len(), "skill", "skills"), json!({ "skills": snap.skills }));
+    let tasks = |span: &str| block("tasks", "task_board", span, "Tasks", format!("{} open", open.len()), json!({ "tasks": snap.tasks }));
 
-    let open_tasks: Vec<&TaskItem> = snap
-        .tasks
-        .iter()
-        .filter(|t| t.status == "todo" || t.status == "in-progress")
-        .collect();
-    let high_tasks: Vec<&TaskItem> = open_tasks
-        .iter()
-        .copied()
-        .filter(|t| t.priority == "urgent" || t.priority == "high")
-        .collect();
-
-    let mut blocks: Vec<GenUiBlock> = Vec::new();
-
-    // 1. Always open with high-signal Rain KPI Strip grounded in real disk metrics
-    blocks.push(GenUiBlock {
-        id: "kpi-overview".into(),
-        component: "kpi_strip".into(),
-        title: "Reservoir Pulse".into(),
-        subtitle: Some(format!("Live from {}", snap.workspace_name)),
-        span: "full".into(),
-        data: json!({
-            "items": [
-                { "label": "Brain Health", "value": format!("{}%", snap.health.score), "meta": snap.health.status, "tone": if snap.health.score >= 80 { "pousse" } else { "eclaircie" } },
-                { "label": "Markdown Notes", "value": snap.notes.len(), "meta": format!("{}% linked", snap.health.link_density_pct), "tone": "neutral" },
-                { "label": "Open Commitments", "value": open_tasks.len(), "meta": format!("{} high/urgent", high_tasks.len()), "tone": if high_tasks.is_empty() { "pousse" } else { "eclaircie" } },
-                { "label": "Autonomous Orbs", "value": snap.health.active_orbs, "meta": format!("{} run receipts", snap.runs.len()), "tone": "neutral" },
-                { "label": "Unlinked Mentions", "value": snap.unlinked.len(), "meta": "1-click link ready", "tone": if snap.unlinked.is_empty() { "pousse" } else { "eclaircie" } },
-            ]
-        }),
-    });
-
+    let mut blocks = vec![block("numbers", "kpi_strip", "full", "At a glance", snap.workspace_name.into(), numbers(snap, &open))];
     match lens {
-        "topic_deep_dive" => {
-            let hits = snap.index.search(effective_prompt, 12);
-            let matched_note_ids: Vec<&str> = hits
-                .iter()
-                .filter(|h| h.kind == "note")
-                .map(|h| h.id.as_str())
-                .collect();
-
-            let matched_notes: Vec<&NoteItem> = if matched_note_ids.is_empty() {
-                snap.notes.iter().take(6).collect()
-            } else {
-                snap.notes
-                    .iter()
-                    .filter(|n| matched_note_ids.contains(&n.id.as_str()))
-                    .collect()
-            };
-
-            let matched_tasks: Vec<&TaskItem> = snap
-                .tasks
-                .iter()
-                .filter(|t| {
-                    let hay = format!("{} {}", t.title, t.body).to_ascii_lowercase();
-                    effective_prompt
-                        .split_whitespace()
-                        .filter(|w| w.len() >= 3)
-                        .any(|w| hay.contains(&w.to_ascii_lowercase()))
-                })
-                .collect();
-
-            blocks.push(GenUiBlock {
-                id: "topic-callout".into(),
-                component: "callout".into(),
-                title: format!("Synthesis: {effective_prompt}"),
-                subtitle: Some(format!("{} matching vault record(s)", hits.len())),
-                span: "full".into(),
-                data: json!({
-                    "body": llm_summary.clone().unwrap_or_else(|| {
-                        if hits.is_empty() {
-                            format!("No exact keyword hits for \"{effective_prompt}\" yet. Showing your full local graph and top notes so you can connect or capture new knowledge.")
-                        } else {
-                            format!("Found {} matching record(s) across local Markdown files, tasks, and Rainmaker skills for \"{}\". Click any card or graph node below to inspect or link directly.", hits.len(), effective_prompt)
-                        }
-                    }),
-                    "recommendations": snap.health.recommendations,
-                }),
-            });
-
-            blocks.push(GenUiBlock {
-                id: "topic-graph".into(),
-                component: "force_graph".into(),
-                title: "Focused Knowledge Constellation".into(),
-                subtitle: Some(format!("{} nodes · {} edges", snap.graph.nodes.len(), snap.graph.edges.len())),
-                span: "half".into(),
-                data: json!({
-                    "nodes": snap.graph.nodes,
-                    "edges": snap.graph.edges,
-                    "highlightIds": matched_note_ids.iter().map(|id| format!("note:{id}")).collect::<Vec<_>>(),
-                }),
-            });
-
-            blocks.push(GenUiBlock {
-                id: "topic-notes".into(),
-                component: "note_grid".into(),
-                title: "Matching Knowledge Notes".into(),
-                subtitle: Some(format!("{} note(s)", matched_notes.len())),
-                span: "half".into(),
-                data: json!({
-                    "notes": matched_notes.iter().map(|n| json!({
-                        "id": n.id,
-                        "title": n.title,
-                        "category": n.category,
-                        "department": n.department,
-                        "tags": n.tags,
-                        "wordCount": n.word_count,
-                        "links": n.outgoing_links.len(),
-                        "updated": n.updated,
-                        "excerpt": n.body.lines().find(|l| !l.trim().is_empty() && !l.trim().starts_with('#')).unwrap_or("").chars().take(160).collect::<String>(),
-                    })).collect::<Vec<_>>()
-                }),
-            });
-
-            if !matched_tasks.is_empty() {
-                blocks.push(GenUiBlock {
-                    id: "topic-tasks".into(),
-                    component: "task_board".into(),
-                    title: "Related Commitments".into(),
-                    subtitle: Some(format!("{} task(s)", matched_tasks.len())),
-                    span: "full".into(),
-                    data: json!({ "tasks": matched_tasks }),
+        "graph_and_links" => blocks.extend([graph("full", vec![]), mentions(), health()]),
+        "commitments" => {
+            let asked = prompt.to_lowercase();
+            if asked.contains("overdue") || asked.contains("retard") {
+                let today = snap.today.format("%Y-%m-%d").to_string();
+                let late: Vec<&TaskItem> = open.iter().filter(|t| t.due.as_deref().and_then(|due| due.get(..10)).is_some_and(|due| due < today.as_str())).copied().collect();
+                blocks.push(if late.is_empty() {
+                    block("answer", "callout", "full", prompt, String::new(), json!({ "body": "No task is overdue.", "recommendations": [] }))
+                } else {
+                    block("tasks", "task_board", "full", "Tasks", format!("{} overdue", late.len()), json!({ "tasks": late }))
                 });
+                blocks.extend([orbs(), health()]);
+            } else {
+                blocks.extend([tasks("full"), orbs(), health()]);
             }
         }
-        "graph_and_links" => {
-            blocks.push(GenUiBlock {
-                id: "full-graph".into(),
-                component: "force_graph".into(),
-                title: "Live Second Brain Knowledge Graph".into(),
-                subtitle: Some(format!(
-                    "{} nodes · {} links · Rust layout {:.2} ms",
-                    snap.graph.nodes.len(),
-                    snap.graph.edges.len(),
-                    snap.graph.layout_ms
-                )),
-                span: "full".into(),
-                data: json!({
-                    "nodes": snap.graph.nodes,
-                    "edges": snap.graph.edges,
-                    "highlightIds": [],
-                }),
-            });
-            blocks.push(GenUiBlock {
-                id: "mentions-action".into(),
-                component: "mention_actions".into(),
-                title: "Unlinked Mentions Queue (1-Click Link)".into(),
-                subtitle: Some("Plain-text prose references detected by Rust scanner".into()),
-                span: "half".into(),
-                data: json!({ "mentions": snap.unlinked }),
-            });
-            blocks.push(GenUiBlock {
-                id: "health-radar".into(),
-                component: "health_radar".into(),
-                title: "Graph & Memory Health".into(),
-                subtitle: Some("4-axis local vault diagnostics".into()),
-                span: "half".into(),
-                data: json!(snap.health),
-            });
-        }
-        "commitments" => {
-            blocks.push(GenUiBlock {
-                id: "tasks-kanban".into(),
-                component: "task_board".into(),
-                title: "Unified Human + Orb Commitments".into(),
-                subtitle: Some("Click status pills to cycle directly on disk".into()),
-                span: "full".into(),
-                data: json!({ "tasks": snap.tasks }),
-            });
-            blocks.push(GenUiBlock {
-                id: "orb-telemetry".into(),
-                component: "orb_stream".into(),
-                title: "Autonomous Orbs Tracking These Commitments".into(),
-                subtitle: Some(format!("{} active orb(s)", snap.health.active_orbs)),
-                span: "half".into(),
-                data: json!({ "orbs": snap.orbs, "runs": snap.runs }),
-            });
-            blocks.push(GenUiBlock {
-                id: "health-commit".into(),
-                component: "health_radar".into(),
-                title: "Execution Readiness".into(),
-                subtitle: Some("Open risk & completion posture".into()),
-                span: "half".into(),
-                data: json!(snap.health),
-            });
-        }
-        "orbs_and_skills" => {
-            blocks.push(GenUiBlock {
-                id: "orb-stream".into(),
-                component: "orb_stream".into(),
-                title: "Autonomous Local Orbs & Receipts".into(),
-                subtitle: Some("YAML+Markdown agents with explicit tool allowlists".into()),
-                span: "half".into(),
-                data: json!({ "orbs": snap.orbs, "runs": snap.runs }),
-            });
-            blocks.push(GenUiBlock {
-                id: "skill-cards".into(),
-                component: "skill_cards".into(),
-                title: "Rainmaker Skills Reservoir".into(),
-                subtitle: Some("Portable SKILL.md playbooks ready for Claude & any LLM".into()),
-                span: "half".into(),
-                data: json!({ "skills": snap.skills }),
-            });
-            blocks.push(GenUiBlock {
-                id: "dept-matrix".into(),
-                component: "matrix_table".into(),
-                title: "Knowledge Coverage by Category".into(),
-                subtitle: Some("Live inventory across notes, skills, and commitments".into()),
-                span: "full".into(),
-                data: build_category_matrix(snap.notes, snap.tasks),
-            });
-        }
+        "orbs_and_skills" => blocks.extend([orbs(), skills(), block("coverage", "matrix_table", "full", "Notes by department or category", String::new(), coverage(snap.notes, snap.tasks))]),
+        "executive_overview" => blocks.extend([graph("half", vec![]), health(), tasks("half"), mentions(), orbs(), skills()]),
         _ => {
-            // Executive Overview: the ultimate flagship GenUI view of the user's entire Second Brain
-            blocks.push(GenUiBlock {
-                id: "exec-graph".into(),
-                component: "force_graph".into(),
-                title: "Second Brain Constellation".into(),
-                subtitle: Some(format!(
-                    "{} nodes · {} links · Rust layout {:.2} ms",
-                    snap.graph.nodes.len(),
-                    snap.graph.edges.len(),
-                    snap.graph.layout_ms
-                )),
-                span: "half".into(),
-                data: json!({
-                    "nodes": snap.graph.nodes,
-                    "edges": snap.graph.edges,
-                    "highlightIds": [],
-                }),
+            let found = |kind: &str| snap.hits.iter().filter(|h| h.kind == kind).map(|h| h.id.as_str()).collect::<Vec<_>>();
+            let (note_ids, task_ids) = (found("note"), found("task"));
+            let notes: Vec<&NoteItem> = note_ids.iter().filter_map(|id| snap.notes.iter().find(|n| n.id == *id)).collect();
+            let related: Vec<&TaskItem> = task_ids.iter().filter_map(|id| snap.tasks.iter().find(|t| t.id == *id)).collect();
+            let body = summary.clone().unwrap_or_else(|| match snap.hits.len() {
+                0 => format!("Nothing in this vault matches \"{prompt}\"."),
+                MOST_HITS => format!("The {MOST_HITS} best matches for \"{prompt}\"."),
+                n => format!("{} \"{prompt}\".", counted(n, "item matches", "items match")),
             });
-            blocks.push(GenUiBlock {
-                id: "exec-health".into(),
-                component: "health_radar".into(),
-                title: "Brain Health & Next Best Actions".into(),
-                subtitle: Some("Real-time diagnostics from your local vault".into()),
-                span: "half".into(),
-                data: json!(snap.health),
-            });
-            blocks.push(GenUiBlock {
-                id: "exec-tasks".into(),
-                component: "task_board".into(),
-                title: "Active Commitments & Priorities".into(),
-                subtitle: Some(format!("{} open across humans and Orbs", open_tasks.len())),
-                span: "half".into(),
-                data: json!({ "tasks": snap.tasks }),
-            });
-            blocks.push(GenUiBlock {
-                id: "exec-mentions".into(),
-                component: "mention_actions".into(),
-                title: "Unlinked Knowledge Bridges".into(),
-                subtitle: Some("Turn plain prose into live [[wikilinks]] in 1 click".into()),
-                span: "half".into(),
-                data: json!({ "mentions": snap.unlinked }),
-            });
-            blocks.push(GenUiBlock {
-                id: "exec-orbs".into(),
-                component: "orb_stream".into(),
-                title: "Autonomous Orbs & Recent Runs".into(),
-                subtitle: Some("Local-first background specialists".into()),
-                span: "half".into(),
-                data: json!({ "orbs": snap.orbs, "runs": snap.runs }),
-            });
-            blocks.push(GenUiBlock {
-                id: "exec-skills".into(),
-                component: "skill_cards".into(),
-                title: "Rainmaker Skills Ready for Any LLM".into(),
-                subtitle: Some("Exposed over MCP to Claude, Cursor, Ollama & LM Studio".into()),
-                span: "half".into(),
-                data: json!({ "skills": snap.skills }),
-            });
+            blocks.push(block("answer", "callout", "full", prompt, if snap.hits.len() == MOST_HITS { format!("{MOST_HITS} best matches") } else { counted(snap.hits.len(), "match", "matches") }, json!({ "body": body, "recommendations": [] })));
+            if !notes.is_empty() {
+                let lit = notes.iter().map(|n| format!("note:{}", n.id)).collect();
+                blocks.push(graph("half", lit));
+                blocks.push(block("notes", "note_grid", "half", "Notes", counted(notes.len(), "note", "notes"), json!({ "notes": notes.iter().map(|n| card(n)).collect::<Vec<_>>() })));
+            }
+            if !related.is_empty() {
+                blocks.push(block("tasks", "task_board", "full", "Tasks", counted(related.len(), "task", "tasks"), json!({ "tasks": related })));
+            }
         }
     }
 
     let title = match lens {
-        "graph_and_links" => "Knowledge Graph & Unlinked Bridges".into(),
-        "commitments" => "Commitments, Priorities & Blockers".into(),
-        "orbs_and_skills" => "Autonomous Orbs & Rainmaker Skills".into(),
-        "executive_overview" => format!("{} · Live Second Brain Canvas", snap.workspace_name),
-        _ => format!("GenUI View · {effective_prompt}"),
+        "graph_and_links" => "Graph and links",
+        "commitments" => "Tasks",
+        "orbs_and_skills" => "Automations and skills",
+        "executive_overview" => snap.workspace_name,
+        _ => prompt,
     };
-
-    let summary = llm_summary.unwrap_or_else(|| {
-        format!(
-            "Synthesized {} interactive GenUI widgets from {} notes, {} tasks, {} Orbs, and {} skills on disk.",
-            blocks.len(),
-            snap.notes.len(),
-            snap.tasks.len(),
-            snap.orbs.len(),
-            snap.skills.len()
-        )
+    let summary = summary.unwrap_or_else(|| {
+        let parts = [(snap.notes.len(), "note", "notes"), (snap.tasks.len(), "task", "tasks"), (snap.orbs.len(), "automation", "automations"), (snap.skills.len(), "skill", "skills")];
+        format!("From {}.", parts.map(|(n, one, many)| counted(n, one, many)).join(", "))
     });
-
     GenUiDocument {
         id: format!("genui_{}", uuid::Uuid::new_v4().simple()),
-        prompt: effective_prompt.to_string(),
-        title,
+        prompt: prompt.into(),
+        title: title.into(),
         summary,
-        lens: lens.to_string(),
+        lens: lens.into(),
         generated_at: Utc::now().to_rfc3339(),
-        planner: planner_label.to_string(),
+        planner: planner.into(),
         blocks,
     }
 }
 
-fn build_category_matrix(notes: &[NoteItem], tasks: &[TaskItem]) -> Value {
-    use std::collections::BTreeMap;
-    let mut map: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
-    for n in notes {
-        let key = n.department.clone().unwrap_or_else(|| n.category.clone());
-        let entry = map.entry(key).or_insert((0, 0, 0));
-        entry.0 += 1;
-        entry.1 += n.outgoing_links.len();
-        entry.2 += n.word_count;
-    }
-    let rows: Vec<Value> = map
-        .into_iter()
-        .map(|(cat, (count, links, words))| {
-            let related_tasks = tasks
-                .iter()
-                .filter(|t| {
-                    t.tags.iter().any(|tg| tg.eq_ignore_ascii_case(&cat))
-                        || t.source
-                            .as_deref()
-                            .unwrap_or("")
-                            .to_ascii_lowercase()
-                            .contains(&cat.to_ascii_lowercase())
-                })
-                .count();
-            json!({
-                "category": cat,
-                "notes": count,
-                "links": links,
-                "words": words,
-                "tasks": related_tasks
-            })
-        })
-        .collect();
+fn numbers(snap: &VaultSnapshot<'_>, open: &[&TaskItem]) -> Value {
+    let today = snap.today;
+    let late = open.iter().filter(|t| t.due.as_deref().and_then(due_date).is_some_and(|d| d < today)).count();
+    let share = |n: Option<u8>| n.map_or_else(|| "None yet".to_string(), |n| format!("{n}%"));
+    let tone = |bad: bool| if bad { "eclaircie" } else { "neutral" };
+    json!({ "items": [
+        { "label": "Notes", "value": snap.notes.len(), "meta": "", "tone": "neutral" },
+        { "label": "Linked notes", "value": share(snap.health.link_density_pct), "meta": at_least(snap.unlinked.len(), "possible link", "possible links"), "tone": "neutral" },
+        { "label": "Open tasks", "value": open.len(), "meta": format!("{late} overdue"), "tone": tone(late > 0) },
+        { "label": "Tasks done", "value": share(snap.health.task_completion_pct), "meta": "", "tone": "neutral" },
+        { "label": "Active automations", "value": snap.health.active_orbs, "meta": counted(snap.runs.len(), "run", "runs"), "tone": "neutral" },
+    ] })
+}
+
+fn card(n: &NoteItem) -> Value {
+    let excerpt: String = n.body.lines().find(|l| !l.trim().is_empty() && !l.trim().starts_with('#')).unwrap_or("").chars().take(160).collect();
     json!({
-        "columns": ["Domain / Category", "Notes", "Links", "Words", "Linked Tasks"],
-        "rows": rows
+        "id": n.id,
+        "title": n.title,
+        "category": n.category,
+        "department": n.department,
+        "tags": n.tags,
+        "wordCount": n.word_count,
+        "links": n.outgoing_links.len(),
+        "updated": n.updated,
+        "excerpt": excerpt,
     })
+}
+
+fn coverage(notes: &[NoteItem], tasks: &[TaskItem]) -> Value {
+    let mut groups: BTreeMap<String, [usize; 4]> = BTreeMap::new();
+    for n in notes {
+        let group = groups.entry(n.department.clone().unwrap_or_else(|| n.category.clone())).or_default();
+        group[0] += 1;
+        group[1] += n.outgoing_links.len();
+        group[2] += n.word_count;
+    }
+    for (name, group) in &mut groups {
+        group[3] = tasks.iter().filter(|t| t.tags.iter().any(|tag| tag.eq_ignore_ascii_case(name))).count();
+    }
+    let rows: Vec<Value> = groups.into_iter().map(|(name, [count, links, words, tasks])| json!({ "category": name, "notes": count, "links": links, "words": words, "tasks": tasks })).collect();
+    json!({ "columns": ["Department or category", "Notes", "Links", "Words", "Tasks"], "rows": rows })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::{build_knowledge_graph, compute_brain_health};
+    use crate::vault::tests::{note, task};
+
+    fn page(prompt: &str, notes: &[NoteItem], tasks: &[TaskItem], hits: &[SearchHit]) -> GenUiDocument {
+        let graph = build_knowledge_graph(notes, tasks, &[], &[], &[]);
+        let health = compute_brain_health(notes, tasks, &[], &[]);
+        let snap = VaultSnapshot { workspace_name: "Mine", notes, tasks, orbs: &[], runs: &[], skills: &[], graph: &graph, unlinked: &[], health: &health, hits, today: chrono::Local::now().date_naive() };
+        compile_genui(prompt, &snap, "vault", None)
+    }
+
+    #[test]
+    fn numbers_are_the_vaults_own() {
+        let notes = [note("a", "One", "[[Two]]"), note("b", "Two", "")];
+        let tasks = [task("1", "todo", Some("2020-01-01")), task("2", "done", None)];
+        let items = |doc: &GenUiDocument| doc.blocks[0].data["items"].as_array().unwrap().iter().map(|i| i["value"].clone()).collect::<Vec<_>>();
+        assert_eq!(items(&page("", &notes, &tasks, &[])), [json!(2), json!("100%"), json!(1), json!("50%"), json!(0)]);
+        assert_eq!(items(&page("", &[], &[], &[])), [json!(0), json!("None yet"), json!(0), json!("None yet"), json!(0)]);
+    }
+
+    #[test]
+    fn a_topic_without_a_match_shows_nothing_else() {
+        let doc = page("quarterly harbour", &[note("a", "One", "text")], &[task("1", "todo", None)], &[]);
+        assert_eq!(doc.lens, "topic_deep_dive");
+        assert_eq!(doc.blocks.iter().map(|b| b.component.as_str()).collect::<Vec<_>>(), ["kpi_strip", "callout"]);
+        assert_eq!(doc.blocks[1].data["body"], "Nothing in this vault matches \"quarterly harbour\".");
+    }
+
+    #[test]
+    fn a_count_that_was_cut_off_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = crate::WorkspaceVault::open_or_init(dir.path(), "Mine").unwrap();
+        vault.upsert_note(None, "Harbour plan", "x", None, None, vec![]).unwrap();
+        for n in 0..70 {
+            vault.upsert_note(None, &format!("Day {n}"), "We talked about the harbour plan.", None, None, vec![]).unwrap();
+        }
+        let shown = |prompt: &str| serde_json::to_string(&vault.generate_genui(prompt, "vault", None)).unwrap();
+        assert!(shown("").contains("At least 60 possible links") && shown("").contains("At least 60 mentions"));
+        assert!(shown("harbour plan").contains("The 12 best matches for"));
+        let brief = vault.overview(false);
+        assert!(brief.insights.insights.iter().any(|i| i.title == "At least 60 mentions could be links"));
+        assert!(brief.health.recommendations.iter().any(|r| r.starts_with("At least 60 plain mentions")));
+    }
+
+    #[test]
+    fn requests_choose_their_page() {
+        for (prompt, lens) in [("", "executive_overview"), ("show orphans", "graph_and_links"), ("overdue tasks", "commitments"), ("my skills", "orbs_and_skills"), ("suborbital flights", "topic_deep_dive")] {
+            assert_eq!(page(prompt, &[], &[], &[]).lens, lens, "{prompt}");
+        }
+    }
 }

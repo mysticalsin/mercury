@@ -4,23 +4,31 @@
   "version": "0.1.0",
   "identifier": "dev.rain.mercury",
   "build": {
-    "beforeDevCommand": "pnpm dev",
-    "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "pnpm build",
-    "frontendDist": "../dist"
+    "beforeDevCommand": { "script": "pnpm build", "wait": true },
+    "beforeBuildCommand": "pnpm build"
   },
   "app": {
     "windows": [],
+    "macOSPrivateApi": true,
     "security": {
-      "csp": "default-src 'self' http://127.0.0.1:* http://localhost:*; connect-src 'self' http://127.0.0.1:* http://localhost:*; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:"
+      "capabilities": [
+        {
+          "identifier": "none",
+          "description": "No window starts with a permission. The app adds the files in capabilities once it knows the address of its own server.",
+          "windows": [],
+          "permissions": []
+        }
+      ]
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
     "category": "Productivity",
-    "shortDescription": "Mercury by Rain: sovereign pure-Rust macOS Mind, Apple Notes Studio, 8 Mac Connectors & Enterprise Department Gateway.",
-    "longDescription": "Mercury by Rain is an ultra-fast, local-first pure-Rust desktop Mind combining Halos Free+Pro capabilities, an Apple Notes 3-Pane Studio with AES-256-GCM locked notes, 8 read-only macOS connectors, Meetings intelligence, 18-tool MCP, and a Privacy-Firewalled Gateway to Rain Enterprise Department Brains.",
+    "copyright": "Copyright © 2026 Rain",
+    "shortDescription": "A private workspace of AI agents on your Mac.",
+    "longDescription": "Mercury is a workspace of AI agents that runs on your Mac. Agents work with your files, notes, meetings and apps, and ask before they change anything. Your data stays on this computer unless you connect a service.",
+    "resources": { "../dist/": "ui/" },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -28,6 +36,28 @@
       "icons/icon.icns",
       "icons/icon.ico",
       "icons/icon.png"
-    ]
+    ],
+    "macOS": {
+      "minimumSystemVersion": "14.0",
+      "signingIdentity": "-",
+      "hardenedRuntime": true,
+      "entitlements": "Entitlements.plist",
+      "infoPlist": "Info.plist",
+      "dmg": {
+        "windowSize": { "width": 660, "height": 400 },
+        "appPosition": { "x": 180, "y": 180 },
+        "applicationFolderPosition": { "x": 480, "y": 180 }
+      }
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false
+      }
+    }
   }
 }

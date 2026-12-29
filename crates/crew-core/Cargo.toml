@@ -1,0 +1,91 @@
+[package]
+name = "crew-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autotests = false
+
+# Parts of examples/oracle.rs that need modules built beside it.
+[features]
+oracle-worker = []
+oracle-exports = []
+oracle-search = []
+sim = []
+
+[[example]]
+name = "oracle"
+test = true
+
+[[test]]
+name = "all"
+
+[[test]]
+name = "computer"
+path = "tests/computer.rs"
+
+[[test]]
+name = "deterministic_sim"
+path = "tests/deterministic_sim.rs"
+required-features = ["sim"]
+
+[[test]]
+name = "floor"
+path = "tests/floor.rs"
+
+[[test]]
+name = "hosts"
+path = "tests/hosts.rs"
+
+[[test]]
+name = "money"
+path = "tests/money/main.rs"
+
+[[test]]
+name = "people"
+path = "tests/people/main.rs"
+
+[[test]]
+name = "rooms"
+path = "tests/rooms/main.rs"
+
+[[test]]
+name = "sql_query_plans"
+path = "tests/sql_query_plans.rs"
+
+[[test]]
+name = "web"
+path = "tests/web/main.rs"
+
+[dependencies]
+agent-engine.workspace = true
+app-directory.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+futures.workspace = true
+guard.workspace = true
+image.workspace = true
+quick-xml.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+ring.workspace = true
+rusqlite = { workspace = true, features = ["backup"] }
+serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+workspace-core.workspace = true
+zip.workspace = true
+
+[target."cfg(unix)".dependencies]
+rustix.workspace = true
+
+[dev-dependencies]
+axum.workspace = true

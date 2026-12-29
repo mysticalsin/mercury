@@ -1,4 +1,4 @@
-//! Noura-spec wikilinks, tags, and prose-only unlinked mentions scanner in pure Rust.
+//! Wikilinks, tags, and prose-only unlinked mentions scanner in pure Rust.
 //! Skips YAML frontmatter, fenced code blocks, inline code, `[[links]]`, `![[embeds]]`,
 //! escaped `\[[...]]`, `{src:...}` citations, `[label](url)`, URLs, `#tags`, and HTML tags.
 
@@ -98,23 +98,15 @@ pub fn extract_inline_tags(markdown: &str) -> Vec<String> {
         }
         if bytes[i] == b'#'
             && (i == 0 || is_ascii_ws(bytes[i - 1]))
-            && i + 1 < n
-            && bytes[i + 1].is_ascii_alphabetic()
+            && markdown[i + 1..].starts_with(char::is_alphabetic)
         {
-            let start = i + 1;
-            let mut j = start;
-            while j < n
-                && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'-' | b'_' | b'/'))
-            {
-                j += 1;
+            let rest = &markdown[i + 1..];
+            let end = rest.find(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '/')).unwrap_or(rest.len());
+            let norm = rest[..end].to_lowercase();
+            if !out.contains(&norm) {
+                out.push(norm);
             }
-            if let Ok(tag) = std::str::from_utf8(&bytes[start..j]) {
-                let norm = tag.to_ascii_lowercase();
-                if !out.contains(&norm) {
-                    out.push(norm);
-                }
-            }
-            i = j;
+            i += 1 + end;
             continue;
         }
         i += 1;
@@ -324,12 +316,11 @@ pub fn build_prose_exclusion_mask(bytes: &[u8]) -> Vec<u8> {
         if b == b'#'
             && (i == 0 || is_ascii_ws(bytes[i - 1]))
             && i + 1 < n
-            && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_')
+            && is_word_byte(bytes[i + 1])
+            && !bytes[i + 1].is_ascii_digit()
         {
             let mut j = i + 1;
-            while j < n
-                && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'_' | b'-' | b'/'))
-            {
+            while j < n && (is_word_byte(bytes[j]) || matches!(bytes[j], b'-' | b'/')) {
                 j += 1;
             }
             skip[i..j].fill(1);
@@ -483,6 +474,115 @@ pub fn link_first_mention(markdown: &str, target_title: &str, aliases: &[String]
     Some((updated, h.matched_text.clone()))
 }
 
+/// Writes links anew after a file was renamed. `wiki` is asked about the name in `[[name]]`,
+/// `[[name#part|shown]]` and `![[name]]` and answers with the new name, and with words to show
+/// when the link has none. `markdown` is asked about the address of `[words](address)`, without
+/// its `#part` and `%20` read as a space. Code is left as it is. Also says how many changed.
+pub(crate) fn rename_links(
+    text: &str,
+    wiki: impl Fn(&str) -> Option<(String, Option<String>)>,
+    markdown: impl Fn(&str) -> Option<String>,
+) -> (String, usize) {
+    let (mut out, mut count, mut fence) = (String::with_capacity(text.len()), 0, None::<&str>);
+    for line in text.split_inclusive('\n') {
+        let mark = ["```", "~~~"].into_iter().find(|mark| line.trim_start().starts_with(mark));
+        if let Some(mark) = mark.filter(|mark| fence.is_none_or(|open| open == *mark)) {
+            fence = fence.xor(Some(mark));
+            out += line;
+            continue;
+        }
+        if fence.is_some() {
+            out += line;
+            continue;
+        }
+        let mut at = 0;
+        while at < line.len() {
+            let rest = &line[at..];
+            if rest.starts_with('`') {
+                // Up to the closing ticks, or only the ticks when nothing closes them.
+                let ticks = rest.len() - rest.trim_start_matches('`').len();
+                let end = rest[ticks..].find(&rest[..ticks]).map_or(ticks, |found| found + 2 * ticks);
+                out += &rest[..end];
+                at += end;
+            } else if rest.starts_with("\\[") {
+                out += &rest[..2];
+                at += 2;
+            } else if let Some(inner) = rest.strip_prefix("[[").and_then(|r| Some(&r[..r.find("]]")?])) {
+                let cut = inner.find(['#', '|']).unwrap_or(inner.len());
+                // In a table the bar is written `\|`.
+                let name = inner[..cut].strip_suffix('\\').unwrap_or(&inner[..cut]);
+                match Some(name.trim()).filter(|name| !name.is_empty()).and_then(&wiki) {
+                    Some((new, shown)) => {
+                        let tail = &inner[name.len()..];
+                        let shown = shown.filter(|_| !tail.contains('|')).map(|shown| format!("|{shown}")).unwrap_or_default();
+                        out += &format!("[[{new}{tail}{shown}]]");
+                        count += 1;
+                    }
+                    None => out += &rest[..inner.len() + 4],
+                }
+                at += inner.len() + 4;
+            } else if let Some((old, new)) = rest.strip_prefix("](").and_then(|r| new_address(r, &markdown)) {
+                out += "](";
+                out += &new;
+                at += 2 + old;
+                count += 1;
+            } else {
+                let step = rest.chars().next().map_or(1, char::len_utf8);
+                out += &rest[..step];
+                at += step;
+            }
+        }
+    }
+    (out, count)
+}
+
+/// How much of `rest`, which follows `](`, is the address of a link, and what takes its place.
+fn new_address(rest: &str, markdown: impl Fn(&str) -> Option<String>) -> Option<(usize, String)> {
+    let (address, angled, length) = if let Some(inner) = rest.strip_prefix('<') {
+        let end = inner.find('>')?;
+        (&inner[..end], true, end + 2)
+    } else {
+        let mut open = 0;
+        let end = rest.find(|c| match c {
+            '(' => {
+                open += 1;
+                false
+            }
+            ')' if open == 0 => true,
+            ')' => {
+                open -= 1;
+                false
+            }
+            ' ' | '\n' => true,
+            _ => false,
+        })?;
+        (&rest[..end], false, end)
+    };
+    if address.contains("://") || address.starts_with("mailto:") {
+        return None;
+    }
+    let (file, part) = address.find('#').map_or((address, ""), |at| address.split_at(at));
+    let new = markdown(&unescaped(file)).filter(|_| !file.is_empty())?;
+    // A `#` in the name of a file or folder would be read as the start of a part.
+    let new = if angled {
+        format!("<{}{part}>", new.replace('#', "%23"))
+    } else {
+        format!("{}{part}", new.replace('%', "%25").replace('#', "%23").replace(' ', "%20").replace('(', "%28").replace(')', "%29"))
+    };
+    Some((length, new))
+}
+
+fn unescaped(address: &str) -> String {
+    let bytes = address.as_bytes();
+    let (mut out, mut at) = (Vec::with_capacity(bytes.len()), 0);
+    while at < bytes.len() {
+        let code = address.get(at + 1..at + 3).filter(|_| bytes[at] == b'%').and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        out.push(code.unwrap_or(bytes[at]));
+        at += if code.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8(out).unwrap_or_else(|_| address.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -503,5 +603,35 @@ mod tests {
         let (linked, matched) = link_first_mention(md, "Project Helios", &[]).unwrap();
         assert_eq!(matched, "Project Helios");
         assert!(linked.contains("Discussed [[Project Helios]] with Frankfurt."));
+    }
+
+    #[test]
+    fn every_form_of_link_is_written_anew() {
+        let wiki = |name: &str| (name.eq_ignore_ascii_case("old") || name == "Folder/Old").then(|| ("New name".to_string(), None));
+        let markdown = |address: &str| (address == "Old.md" || address == "a folder/Old.md").then(|| "New name.md".to_string());
+        let before = concat!(
+            "[[Old]] [[old#Part]] [[Old|words]] ![[Old]] [[Folder/Old#^block|w]] | [[Old\\|cell]] |\n",
+            "[x](Old.md) [y](a%20folder/Old.md#Part \"t\") [z](<a folder/Old.md>) ![i](Old.md)\n",
+            "`[[Old]]` \\[[Old]] [[Older]] [web](https://example.com/Old.md)\n",
+            "```\n[[Old]]\n```\n",
+        );
+        let (after, count) = rename_links(before, wiki, markdown);
+        assert_eq!(
+            after,
+            concat!(
+                "[[New name]] [[New name#Part]] [[New name|words]] ![[New name]] [[New name#^block|w]] | [[New name\\|cell]] |\n",
+                "[x](New%20name.md) [y](New%20name.md#Part \"t\") [z](<New name.md>) ![i](New%20name.md)\n",
+                "`[[Old]]` \\[[Old]] [[Older]] [web](https://example.com/Old.md)\n",
+                "```\n[[Old]]\n```\n",
+            )
+        );
+        assert_eq!(count, 10);
+    }
+
+    #[test]
+    fn tags_keep_their_accents() {
+        let text = "Notes for #Réunion/été-2026, #élan… and #plan.\n# Heading\n#7 is a number";
+        assert_eq!(extract_inline_tags(text), ["réunion/été-2026", "élan", "plan"]);
+        assert!(find_unlinked_mentions("#projet/été", &["Été", "projet"], 10).is_empty());
     }
 }

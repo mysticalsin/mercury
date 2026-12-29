@@ -1,0 +1,29 @@
+[package]
+name = "app-directory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+agent-engine.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+futures.workspace = true
+guard.workspace = true
+reqwest.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+# The live check may run behind a company proxy whose certificate only this computer knows.
+reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
+tempfile.workspace = true

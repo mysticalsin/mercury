@@ -1,0 +1,8 @@
+# What the server image is built from is named in deploy/Dockerfile. This keeps the rest, the large
+# build folders and anything secret out of what is sent to the builder.
+.git
+**/target
+**/node_modules
+**/dist
+**/.env*
+apps/desktop/src-tauri

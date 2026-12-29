@@ -1,0 +1,265 @@
+{
+  "session": {
+    "user": {
+      "address": "you@example.com",
+      "name": "you",
+      "prefs": {
+        "nickname": "",
+        "title": "",
+        "photo": "",
+        "zone": "Automatic",
+        "look": "Graphite",
+        "accent": "Default",
+        "icon": "Graphite",
+        "tinted": false,
+        "scale": 100,
+        "send": "Enter",
+        "steps": false,
+        "links": "Mercury",
+        "pause": 0,
+        "quiet": "Off",
+        "quietStart": "22:00",
+        "quietEnd": "08:00",
+        "banners": false,
+        "detailed": false,
+        "count": true,
+        "notify": "Needs you",
+        "finishSound": "Soft",
+        "sentSound": false,
+        "notch": false,
+        "notchShortcut": true,
+        "notchKey": "Alt+Space",
+        "notchWidth": 100,
+        "notchHeight": 100,
+        "live": true,
+        "cards": true,
+        "showIdle": true,
+        "discreet": false,
+        "dropCards": true,
+        "rest": "Mercury",
+        "dock": false,
+        "edge": "Right",
+        "dockSize": 100,
+        "dockY": 50,
+        "hideDock": false,
+        "strip": true,
+        "dots": true,
+        "transient": true,
+        "setup": true,
+        "glass": true, "askShortcut": true, "askKey": "Meta+Shift+Space", "captureShortcut": true, "captureKey": "Control+Alt+C", "notchPlace": "Screen", "dockPlace": "Screen", "notchDisplay": "", "dockDisplay": "", "notchEvery": false, "noticeCalls": false, "quitWarning": true
+      },
+      "revision": 2,
+      "instance": "instance"
+    },
+    "workspaces": [
+      {
+        "id": "studio",
+        "name": "Studio",
+        "role": "owner",
+        "revision": 6
+      }
+    ],
+    "invitations": [],
+    "local": {
+      "id": 1,
+      "port": 47911,
+      "epoch": 0
+    },
+    "capabilities": {
+      "models": [
+        "Local tools"
+      ],
+      "sites": [],
+      "saveFolders": [],
+      "folders": [],
+      "localTools": false
+    },
+    "archive": {
+      "state": "none"
+    }
+  },
+  "workspace": {
+    "id": "studio",
+    "name": "Studio",
+    "revision": 6,
+    "userRevision": 2,
+    "role": "owner",
+    "admin": true,
+    "inbox": {
+      "ids": [],
+      "version": 0,
+      "expires": 0,
+      "learned": false
+    },
+    "notch": {
+      "dismissed": [],
+      "reminded": []
+    },
+    "actor": "you@example.com",
+    "entries": [
+      {
+        "name": "Mercury",
+        "face": "orbit",
+        "title": "Chief of staff",
+        "purpose": "Organizes your work, searches the Brain and delegates to your agents.",
+        "instructions": "",
+        "rules": "",
+        "reports": "",
+        "model": "Local tools",
+        "effort": "Auto",
+        "permission": "Ask me first",
+        "location": "Local",
+        "tools": [
+          "Brain",
+          "Attachments",
+          "Artifacts",
+          "Drafts",
+          "Memory",
+          "Delegation"
+        ],
+        "skills": [],
+        "template": "Mercury",
+        "lead": true,
+        "archived": false,
+        "task": "brief",
+        "id": "mercury",
+        "workspace": "studio",
+        "kind": "agent",
+        "owner": "you@example.com",
+        "scope": "private",
+        "created": 1797900489537,
+        "updated": 1797900489537,
+        "version": 1
+      },
+      {
+        "target": "mercury",
+        "type": "main",
+        "room": "",
+        "name": "Main chat",
+        "model": "",
+        "closed": false,
+        "id": "main",
+        "workspace": "studio",
+        "kind": "thread",
+        "owner": "you@example.com",
+        "scope": "private",
+        "created": 1797900489538,
+        "updated": 1797900489538,
+        "version": 1
+      }
+    ],
+    "members": [
+      {
+        "address": "you@example.com",
+        "role": "owner",
+        "manager": null,
+        "name": "you",
+        "title": ""
+      }
+    ],
+    "invitations": [],
+    "member": {
+      "layout": [
+        {
+          "name": "Needs you",
+          "width": 5,
+          "height": 2
+        },
+        {
+          "name": "Working now",
+          "width": 4,
+          "height": 2
+        },
+        {
+          "name": "Handled",
+          "width": 3,
+          "height": 1
+        },
+        {
+          "name": "Site health",
+          "width": 3,
+          "height": 1
+        },
+        {
+          "name": "Today",
+          "width": 12,
+          "height": 1
+        },
+        {
+          "name": "Schedules",
+          "width": 5,
+          "height": 1
+        },
+        {
+          "name": "Brain",
+          "width": 7,
+          "height": 1
+        }
+      ],
+      "pins": [],
+      "notifyAgents": {},
+      "browserWidth": 481,
+      "pageWidth": 446,
+      "panelWidth": 381,
+      "listWidth": 248,
+      "fileView": "Grid",
+      "workingFiles": false,
+      "collapsed": false,
+      "read": {},
+      "dismissed": []
+    },
+    "personal": {
+      "name": "you",
+      "nickname": "",
+      "title": "",
+      "photo": "",
+      "zone": "Automatic",
+      "look": "Graphite",
+      "accent": "Default",
+      "icon": "Graphite",
+      "tinted": false,
+      "scale": 100,
+      "send": "Enter",
+      "steps": false,
+      "links": "Mercury",
+      "pause": 0,
+      "quiet": "Off",
+      "quietStart": "22:00",
+      "quietEnd": "08:00",
+      "banners": false,
+      "detailed": false,
+      "count": true,
+      "notify": "Needs you",
+      "finishSound": "Soft",
+      "sentSound": false,
+      "notch": false,
+      "notchShortcut": true,
+      "notchKey": "Alt+Space",
+      "notchWidth": 100,
+      "notchHeight": 100,
+      "live": true,
+      "cards": true,
+      "showIdle": true,
+      "discreet": false,
+      "dropCards": true,
+      "rest": "Mercury",
+      "dock": false,
+      "edge": "Right",
+      "dockSize": 100,
+      "dockY": 50,
+      "hideDock": false,
+      "strip": true,
+      "dots": true,
+      "transient": true,
+      "setup": true,
+      "quitWarning": true
+    },
+    "workspace": {
+      "parallel": 3,
+      "effort": "Auto",
+      "model": "Local tools",
+      "logo": "",
+      "website": ""
+    }
+  }
+}

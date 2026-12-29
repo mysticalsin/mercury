@@ -1,0 +1,55 @@
+# Mercury Enterprise On-Prem Silo Deployment (Docker Compose)
+# Supports air-gapped networks (`internal: true`), read-only root filesystem,
+# dropped Linux capabilities, non-root UID 65532, and persistent SQLite + Vault volumes.
+
+services:
+  mercury:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: mercury-enterprise:latest
+    container_name: mercury-onprem
+    restart: unless-stopped
+    read_only: true
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+    env_file:
+      - .env.onprem
+    environment:
+      MERCURY_MODE: "${MERCURY_MODE:-on-prem}"
+      MERCURY_HOST: "0.0.0.0"
+      MERCURY_PORT: "47200"
+      MERCURY_VAULT: "/var/lib/mercury/vault"
+      MERCURY_STATE_DIR: "/var/lib/mercury/state"
+      MERCURY_LOG_FORMAT: "${MERCURY_LOG_FORMAT:-json}"
+    ports:
+      # Bind only to loopback on the host; terminate mTLS/OIDC at your reverse proxy (Envoy/Nginx/F5).
+      - "127.0.0.1:${MERCURY_BIND_PORT:-47200}:47200"
+    volumes:
+      - mercury_vault:/var/lib/mercury/vault
+      - mercury_state:/var/lib/mercury/state
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/local-brain", "healthcheck", "--url", "http://127.0.0.1:47200/readyz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - mercury_internal
+
+volumes:
+  mercury_vault:
+    driver: local
+  mercury_state:
+    driver: local
+
+networks:
+  mercury_internal:
+    # Set `internal: true` for strict zero-egress air-gapped environments.
+    internal: true

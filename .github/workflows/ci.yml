@@ -4,8 +4,35 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The release runs all of this before it builds anything.
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
+  lists:
+    name: Licences and outside addresses
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Get the sources that name their licences
+        run: |
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+          pnpm --dir apps/desktop install --frozen-lockfile
+      - name: No unknown or forbidden licence
+        run: python3 scripts/licences.py --check
+      - name: Every outside address is listed
+        run: python3 scripts/outbound.py
+
   rust:
     name: Rust Workspace Tests & Clippy
     runs-on: ubuntu-latest
@@ -15,12 +42,25 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Install build tools for the speech engine
+        run: sudo apt-get update && sudo apt-get install -y cmake libclang-dev
       - name: Run Rust unit & integration tests
         run: cargo test --workspace
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Build release CLI binary
         run: cargo build --release --bin local-brain
+
+  image:
+    name: Server image, two people, restart
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The server without speech, Hover and Mac parts
+        run: cargo test --locked -p local-brain-server --no-default-features
+      - name: Build the image, start it behind Caddy and run two people in it
+        run: python3 deploy/check.py
 
   desktop-ui:
     name: Desktop UI Typecheck, Vitest & Vite Build
@@ -38,7 +78,71 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
-      - run: pnpm install
+      - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+
+  desktop-app:
+    name: Desktop app on a virtual display
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install WebKitGTK and the tools that drive the windows
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            xvfb openbox dbus xdotool wmctrl x11-utils cmake libclang-dev
+      - name: Build the interface that ships inside the app
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile && pnpm build
+      - name: Clippy
+        working-directory: apps/desktop/src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Unit and permission tests
+        working-directory: apps/desktop/src-tauri
+        run: cargo test
+      - name: Drive the real windows
+        run: scripts/desktop-test.sh
+
+  mac:
+    name: Mac code on a Mac
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            apps/desktop/src-tauri
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo test -p macos-bridge
+      - run: cargo clippy -p macos-bridge --all-targets -- -D warnings
+      - name: Build the interface that ships inside the app
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile && pnpm build
+      - working-directory: apps/desktop/src-tauri
+        run: cargo test && cargo clippy --all-targets -- -D warnings
+      - name: Build Mercury.app
+        working-directory: apps/desktop
+        run: pnpm tauri build --bundles app

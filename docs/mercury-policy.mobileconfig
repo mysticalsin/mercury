@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Sample. Replace every CHANGE-ME and remove the keys you do not want to set. See admin.md. -->
+<plist version="1.0">
+<dict>
+    <key>PayloadType</key><string>Configuration</string>
+    <key>PayloadVersion</key><integer>1</integer>
+    <key>PayloadIdentifier</key><string>CHANGE-ME.mercury</string>
+    <key>PayloadUUID</key><string>CHANGE-ME-UUID-1</string>
+    <key>PayloadDisplayName</key><string>Mercury settings</string>
+    <key>PayloadScope</key><string>System</string>
+    <key>PayloadContent</key>
+    <array>
+        <dict>
+            <key>PayloadType</key><string>dev.rain.mercury</string>
+            <key>PayloadVersion</key><integer>1</integer>
+            <key>PayloadIdentifier</key><string>CHANGE-ME.mercury.settings</string>
+            <key>PayloadUUID</key><string>CHANGE-ME-UUID-2</string>
+
+            <key>onDeviceOnly</key><false/>
+            <key>allowedProviders</key>
+            <array><string>ollama</string><string>CHANGE-ME-PROVIDER</string></array>
+            <key>allowedModels</key>
+            <array><string>CHANGE-ME-MODEL</string></array>
+            <key>allowedApps</key>
+            <array><string>CHANGE-ME-APP</string></array>
+            <key>allowCustomServers</key><false/>
+            <key>allowPrograms</key><false/>
+            <key>allowHover</key><false/>
+            <key>allowDictation</key><true/>
+            <key>allowCommands</key><false/>
+            <key>allowedFolders</key>
+            <array><string>/Users/Shared/CHANGE-ME</string></array>
+            <key>enterpriseServer</key><string>https://CHANGE-ME.example/bridge</string>
+        </dict>
+    </array>
+</dict>
+</plist>

@@ -1,0 +1,30 @@
+# Render: New, Blueprint, this repository, and as the blueprint path deploy/render.yaml.
+services:
+  - type: web
+    name: mercury
+    runtime: docker
+    region: frankfurt
+    # Half a processor and 512 MB of memory. Render also knows it by its older name, starter.
+    # Enough for about 25 people: the load run with 25 at work used 173 MB. Next larger: 1c-2g.
+    plan: 0.5c-512mb
+    # One copy: two would damage the database.
+    numInstances: 1
+    dockerfilePath: ./deploy/Dockerfile
+    dockerContext: .
+    # New code goes live only when somebody presses Deploy.
+    autoDeployTrigger: 'off'
+    healthCheckPath: /healthz
+    disk:
+      name: mercury-data
+      mountPath: /data
+      sizeGB: 10
+    envVars:
+      - key: MERCURY_SECRET_KEY
+        generateValue: true
+      # Render's front door (Cloudflare) writes the visitor's address here and replaces what a
+      # visitor put there.
+      - key: MERCURY_VISITOR_HEADER
+        value: cf-connecting-ip
+      # Your own domain, such as https://mercury.example.com. Left empty, the address Render gives.
+      - key: MERCURY_PUBLIC_URL
+        sync: false

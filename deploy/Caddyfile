@@ -1,0 +1,4 @@
+# Caddy gets and renews the certificate by itself. For localhost it makes one of its own.
+{$MERCURY_DOMAIN} {
+	reverse_proxy mercury:8080
+}

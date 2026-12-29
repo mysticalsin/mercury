@@ -1,28 +1,23 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Mercury Brain · by Rain</title>
-    <meta name="theme-color" content="#0f171b" />
-    <meta
-      name="description"
-      content="Mercury Brain by Rain: sovereign pure-Rust macOS Mind, 3D Living Brain, Hindsight Knowledge Graph, Apple Notes Studio, Plug-and-Play Browser OAuth, Proactive Alerts, and Enterprise Brain."
-    />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
-      rel="stylesheet"
-    />
-    <link
-      rel="icon"
-      type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='6' fill='%2316232A'/%3E%3Crect x='4' y='6' width='3.2' height='12.5' rx='1.6' fill='%23E9EEEA'/%3E%3Crect x='10.4' y='3.5' width='3.2' height='17.5' rx='1.6' fill='%23C7DF4E'/%3E%3Crect x='16.8' y='8' width='3.2' height='11.5' rx='1.6' fill='%23E9EEEA'/%3E%3Ccircle cx='23.4' cy='19.5' r='2.7' fill='%23FF9A62'/%3E%3C/svg%3E"
-    />
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
-  </body>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="dark light">
+  <title>Mercury · Local</title>
+  <link rel="icon" href="/mark.svg">
+  <link rel="manifest" href="/mercury.webmanifest" crossorigin="use-credentials">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <link rel="stylesheet" href="/src/shell/components.css">
+</head>
+<body>
+  <div id="app"><div class="load" role="status">Opening your workspace…</div></div>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div id="alerts" role="status" aria-live="polite"></div>
+  <div id="announcer" class="sr" aria-live="polite"></div>
+  <div id="tip" role="tooltip" hidden></div>
+  <script type="module" src="/src/shell/main.js"></script>
+</body>
 </html>

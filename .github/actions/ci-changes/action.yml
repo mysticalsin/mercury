@@ -1,0 +1,44 @@
+name: CI changes
+description: Decide which Mercury CI lanes a change needs without consuming GitHub REST API quota.
+outputs:
+  rust:
+    value: ${{ steps.detect.outputs.rust }}
+  desktop_ui:
+    value: ${{ steps.detect.outputs.desktop_ui }}
+  desktop_app:
+    value: ${{ steps.detect.outputs.desktop_app }}
+  mac:
+    value: ${{ steps.detect.outputs.mac }}
+  desktop_dist:
+    value: ${{ steps.detect.outputs.desktop_dist }}
+runs:
+  using: composite
+  steps:
+    - id: detect
+      shell: bash
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+      run: |
+        set -uo pipefail
+
+        decide() {
+          node .github/scripts/ci-changes.mjs "$@" | tee -a "$GITHUB_OUTPUT"
+          exit "${PIPESTATUS[0]}"
+        }
+
+        fail_open() {
+          echo "$* Running every job."
+          decide --full
+        }
+
+        if [[ "$EVENT_NAME" == "pull_request" ]]; then
+          # PR merge commit checked out with fetch-depth: 2 -> HEAD^1 is the base branch.
+          base=HEAD^1
+        else
+          # Push to main always runs full CI as the safety backstop.
+          decide --full
+        fi
+
+        git diff --name-only --no-renames -z "$base" HEAD > "$RUNNER_TEMP/changed-paths" \
+          || fail_open "Could not diff against ${base}."
+        decide --paths "$RUNNER_TEMP/changed-paths"

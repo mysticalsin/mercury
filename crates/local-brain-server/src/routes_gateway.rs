@@ -1,625 +1,434 @@
-//! Modular Axum route handlers for:
-//! - Apple Notes Studio (folders, smart folders, pinning, AES-256-GCM lock/unlock, checklists, attachments)
-//! - Halos Mac On-Device Read-Only Connectors (all 8 connectors)
-//! - Halos Pro Meetings & Transcript Intelligence
-//! - Halos Pro Persistent Personal Agent ("Ask your Mind")
-//! - Halos Pro Privacy Controls & Custom Remote MCP Servers
-//! - Rain Enterprise Department Brain Gateway (Routing Rules, Batch Push, Pull Skills, Ontologies, Federated Recall)
+//! Connected apps and accounts, questions about the vault, alerts, privacy and the bridge to
+//! department brains over HTTP.
 
-use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{HeaderValue, StatusCode, header};
+
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
+use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use base64::Engine;
-use base64::engine::general_purpose::STANDARD as B64;
+use base64::engine::general_purpose::STANDARD;
+use crew_core::actions::{self, Act};
+use crew_core::capture;
+use guard::policy::Policy;
+use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use workspace_core::{
-    AlertEvalContext, AlertPreferences, ConnectorUpdateInput, CreateMeetingInput,
-    CreateRoutingRuleInput, OntologyLabelsConfig, SmartFolder, add_routing_rule,
-    compute_routing_suggestions, delete_routing_rule, disconnect_connector, dismiss_alert,
-    evaluate_proactive_alerts, list_connectors, load_alerts_state, load_onboarding_state,
-    load_ontology_labels, load_routing_rules, load_smart_folders, preview_privacy_firewall,
-    restore_dismissed_alerts, safe_join, save_onboarding_state, save_ontology_labels,
-    save_smart_folder, snooze_alert, sync_connector, update_alert_preferences, update_connector,
+    AlertEvalContext, AlertPreferences, ConnectorUpdateInput, CreateRoutingRuleInput, OntologyLabelsConfig, WorkspaceVault, add_routing_rule,
+    compute_routing_suggestions, delete_routing_rule, disconnect_connector, dismiss_alert, evaluate_proactive_alerts_on, list_connectors,
+    load_alerts_state, load_onboarding_state, load_ontology_labels, load_routing_rules, preview_privacy_firewall, restore_dismissed_alerts,
+    save_onboarding_state, save_ontology_labels, snooze_alert, source_copies, source_copy_counts, sync_connector,
+    trash_source_copies, update_alert_preferences, update_connector, account_copy,
 };
 
 use crate::AppState;
-use crate::agent::{AskMindRequest, ask_mind, delete_thread, list_threads};
-use crate::cloud_sync::{purge_oauth_synced_notes, sync_oauth_provider};
-use crate::custom_mcp::{
-    AddCustomMcpRequest, add_custom_mcp_server, delete_custom_mcp_server, invoke_custom_mcp_tool,
-    list_custom_mcp_servers,
-};
+use crate::agent::{AskMindRequest, ask_mind_with, delete_thread, hide_now_locked, list_threads, resolve_draft};
+use crate::cloud_sync::{purge_oauth_synced_notes, retry_copy, sync_oauth_provider};
+use crate::custom_mcp::{AddCustomMcpRequest, add_custom_mcp_server, delete_custom_mcp_server, list_custom_mcp_servers, open_server};
+use crate::crew::began;
+use crate::door::{Attempt, Visit};
 use crate::enterprise::{
-    BatchPushRequest, batch_push_to_enterprise, fetch_enterprise_ontologies,
-    load_enterprise_status, pull_enterprise_skills, query_enterprise_memory,
+    BatchPushRequest, batch_push_to_enterprise, fetch_enterprise_ontologies, load_enterprise_status, pull_enterprise_skills, query_enterprise_memory,
+    sign_in_page,
 };
 use crate::oauth::{
-    OAuthProvider, SaveOAuthAppRequest, complete_oauth_callback, disconnect_oauth_provider,
-    get_oauth_apps_summary, launch_system_browser, list_oauth_providers, render_callback_html,
-    save_oauth_app_config, start_oauth_flow, update_oauth_connection_settings, url_encode,
+    OAuthProvider, OAuthProviderView, SaveOAuthAppRequest, complete_oauth_callback, disconnect_oauth_provider, get_oauth_apps_summary,
+    launch_system_browser, list_oauth_providers, render_callback_html, replaces_app_secret, save_oauth_app_config, signed_in,
+    start_oauth_flow, update_oauth_connection_settings,
 };
-use crate::privacy::{PrivacySettings, load_privacy_settings, save_privacy_settings};
-use crate::security::validate_outbound_url_ssrf;
+use crate::privacy::{PrivacySettings, asks_again, in_folder, load_privacy_settings, remember_cloud_yes, save_privacy_settings};
+use crate::reply::{Answer, Fault, Reply};
+use crate::shared_tools::Shared;
+
+/// A ZIP of up to 25 MB, as text.
+const CAPTURE_LIMIT: usize = 36 * 1024 * 1024;
 
 pub fn gateway_router() -> Router<AppState> {
     Router::new()
-        // Apple Notes features
-        .route("/api/notes/{id}/pin", post(api_pin_note))
-        .route("/api/notes/{id}/folder", post(api_move_note_folder))
-        .route("/api/notes/{id}/lock", post(api_lock_note))
-        .route("/api/notes/{id}/unlock", post(api_unlock_note))
-        .route("/api/notes/{id}/checklist/toggle", post(api_toggle_checkbox))
-        .route("/api/notes/{id}/attachments", post(api_add_attachment))
-        .route("/api/notes/{id}/attachments/{att_id}", get(api_get_attachment))
-        .route("/api/folders", get(api_list_folders).post(api_create_folder))
-        .route("/api/smart-folders", get(api_list_smart_folders).post(api_save_smart_folder))
-        // Context Store & Local Privacy Firewall Preview
-        .route("/api/capture/link", post(api_capture_link))
-        .route("/api/firewall/preview", post(api_local_firewall_preview))
-        // Hindsight Cognitive Ontology & Knowledge Graph
-        .route("/api/hindsight/graph", get(api_hindsight_graph))
-        .route("/api/hindsight/reflect", post(api_hindsight_reflect))
-        .route("/api/hindsight/labels", get(api_get_hindsight_labels).post(api_save_hindsight_labels))
-        // Proactive Alerts & Plug-and-Play Onboarding State
-        .route("/api/alerts", get(api_get_proactive_alerts))
-        .route("/api/alerts/{id}/dismiss", post(api_dismiss_alert))
-        .route("/api/alerts/{id}/snooze", post(api_snooze_alert))
-        .route("/api/alerts/restore", post(api_restore_alerts))
-        .route("/api/alerts/preferences", get(api_get_alert_prefs).post(api_save_alert_prefs))
-        .route("/api/onboarding", get(api_get_onboarding))
-        .route("/api/onboarding/complete", post(api_complete_onboarding))
-        .route("/api/onboarding/reset", post(api_reset_onboarding))
-        // Plug-and-Play RFC 8252 Browser OAuth 2.0 + PKCE Cloud Connectors
-        .route("/api/oauth/providers", get(api_list_oauth_providers))
-        .route("/api/oauth/apps", get(api_get_oauth_apps).post(api_save_oauth_app))
-        .route("/api/oauth/{provider}/start", post(api_oauth_start))
-        .route("/api/oauth/{provider}/callback", get(api_oauth_callback))
-        .route("/api/oauth/{provider}/sync", post(api_oauth_sync))
-        .route("/api/oauth/{provider}/disconnect", post(api_oauth_disconnect))
-        .route("/api/oauth/{provider}", patch(api_oauth_update))
-        .route("/api/enterprise/browser-connect/start", post(api_enterprise_browser_start))
-        // Halos Mac On-Device Connectors
-        .route("/api/connectors", get(api_list_connectors))
-        .route("/api/connectors/{id}", patch(api_update_connector))
-        .route("/api/connectors/{id}/sync", post(api_sync_connector))
-        .route("/api/connectors/{id}/disconnect", post(api_disconnect_connector))
-        // Halos Pro Meetings
-        .route("/api/meetings", get(api_list_meetings).post(api_create_meeting))
-        .route("/api/meetings/{id}", delete(api_delete_meeting))
-        .route("/api/meetings/{id}/actions-to-tasks", post(api_meeting_actions_to_tasks))
-        // Halos Pro Personal Agent ("Ask your Mind")
-        .route("/api/agent/threads", get(api_list_threads))
+        .route("/api/capture/link", post(capture_link))
+        .route("/api/capture/page", post(capture_page))
+        .route("/api/capture", post(capture_anything).layer(DefaultBodyLimit::max(CAPTURE_LIMIT)))
+        .route("/api/firewall/preview", post(firewall_preview))
+        .route("/api/hindsight/graph", get(hindsight_graph))
+        .route("/api/hindsight/reflect", post(hindsight_reflect))
+        .route("/api/hindsight/labels", get(hindsight_labels).post(save_hindsight_labels))
+        .route("/api/context/pack", post(context_pack))
+        .route("/api/context/reflect", post(context_reflect))
+        .route("/api/alerts", get(alerts))
+        .route("/api/alerts/{id}/dismiss", post(dismiss))
+        .route("/api/alerts/{id}/snooze", post(snooze))
+        .route("/api/alerts/restore", post(restore_alerts))
+        .route("/api/alerts/preferences", get(alert_preferences).post(save_alert_preferences))
+        .route("/api/onboarding", get(onboarding))
+        .route("/api/onboarding/complete", post(complete_onboarding))
+        .route("/api/onboarding/reset", post(reset_onboarding))
+        .route("/api/oauth/providers", get(oauth_providers))
+        .route("/api/oauth/apps", get(oauth_apps).post(save_oauth_app))
+        .route("/api/oauth/{provider}/start", post(oauth_start))
+        .route("/api/oauth/{provider}/callback", get(oauth_callback))
+        .route("/api/oauth/{provider}/sync", post(oauth_sync))
+        .route("/api/oauth/{provider}/retry", post(oauth_retry))
+        .route("/api/copies", get(copy_counts))
+        .route("/api/copies/{source}", get(copies))
+        .route("/api/copies/{source}/trash", post(trash_copies))
+        .route("/api/oauth/{provider}/disconnect", post(oauth_disconnect))
+        .route("/api/oauth/{provider}", patch(oauth_update))
+        .route("/api/connectors", get(connectors))
+        .route("/api/connectors/{id}", patch(change_connector))
+        .route("/api/connectors/{id}/sync", post(run_connector))
+        .route("/api/connectors/{id}/disconnect", post(remove_connector))
+        .route("/api/agent/threads", get(threads))
         .route("/api/agent/ask", post(api_ask_mind))
-        .route("/api/agent/threads/{id}", delete(api_delete_thread))
-        // Proactive Insights & Privacy Controls
-        .route("/api/insights", get(api_insights))
-        .route("/api/privacy", get(api_get_privacy).post(api_set_privacy))
-        // Halos Pro Custom Remote MCP Servers
-        .route("/api/custom-mcp", get(api_list_custom_mcp).post(api_add_custom_mcp))
-        .route("/api/custom-mcp/{id}", delete(api_delete_custom_mcp))
-        .route("/api/custom-mcp/{id}/invoke", post(api_invoke_custom_mcp))
-        // Enterprise Brain (Routing Rules, Batch Push, Pull Skills, Ontologies, Recall)
-        .route("/api/gateway/rules", get(api_list_rules).post(api_create_rule))
-        .route("/api/gateway/rules/{id}", delete(api_delete_rule))
-        .route("/api/gateway/suggestions", get(api_gateway_suggestions))
-        .route("/api/enterprise/batch-push", post(api_enterprise_batch_push))
-        .route("/api/enterprise/pull-skills", post(api_enterprise_pull_skills))
-        .route("/api/enterprise/ontologies", get(api_enterprise_ontologies))
-        .route("/api/enterprise/recall", post(api_enterprise_recall))
+        .route("/api/agent/threads/{id}", delete(remove_thread))
+        .route("/api/agent/threads/{id}/messages/{message}/drafts/{index}", post(decide_draft))
+        .route("/api/insights", get(insights))
+        .route("/api/privacy", get(privacy).post(set_privacy))
+        .route("/api/policy", get(policy))
+        .route("/api/custom-mcp", get(custom_mcp).post(add_custom_mcp))
+        .route("/api/custom-mcp/{id}", delete(remove_custom_mcp))
+        .route("/api/custom-mcp/{id}/move", post(move_custom_mcp))
+        .route("/api/gateway/rules", get(rules).post(create_rule))
+        .route("/api/gateway/rules/{id}", delete(remove_rule))
+        .route("/api/gateway/suggestions", get(suggestions))
+        .route("/api/enterprise/browser-connect/start", post(enterprise_page))
+        .route("/api/enterprise/batch-push", post(enterprise_batch))
+        .route("/api/enterprise/pull-skills", post(enterprise_skills))
+        .route("/api/enterprise/ontologies", get(enterprise_ontologies))
+        .route("/api/enterprise/recall", post(enterprise_recall))
 }
 
-#[derive(Deserialize)]
-struct PinReq {
-    pinned: bool,
+type App = State<AppState>;
+
+fn yes() -> bool {
+    true
 }
 
-async fn api_pin_note(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    Json(req): Json<PinReq>,
-) -> Response {
-    match st.current_vault().pin_note(&id, req.pinned) {
-        Ok(note) => Json(json!({ "ok": true, "note": note })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
-    }
+fn gone(found: bool, id: String, what: &str) -> Answer {
+    if found { Ok(Json(json!({ "ok": true, "deleted": id }))) } else { Err(Fault::missing(what)) }
 }
 
-#[derive(Deserialize)]
-struct FolderMoveReq {
-    folder: String,
+// ---- Apps on this computer ----
+
+async fn connectors(State(app): App) -> Answer {
+    app.work(|v| Ok(Json(json!({ "platform": std::env::consts::OS, "connectors": list_connectors(v) })))).await
 }
 
-async fn api_move_note_folder(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    Json(req): Json<FolderMoveReq>,
-) -> Response {
-    match st.current_vault().move_note_folder(&id, &req.folder) {
-        Ok(note) => Json(json!({ "ok": true, "note": note })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
-    }
-}
-
-#[derive(Deserialize)]
-struct LockReq {
-    passphrase: String,
-}
-
-async fn api_lock_note(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    Json(req): Json<LockReq>,
-) -> Response {
-    match st.current_vault().lock_note(&id, &req.passphrase) {
-        Ok(note) => Json(json!({ "ok": true, "note": note })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UnlockReq {
-    passphrase: String,
-    #[serde(default)]
-    persist_unlocked: bool,
-}
-
-async fn api_unlock_note(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    Json(req): Json<UnlockReq>,
-) -> Response {
-    match st.current_vault().unlock_note(&id, &req.passphrase, req.persist_unlocked) {
-        Ok(note) => Json(json!({ "ok": true, "note": note })).into_response(),
-        Err(e) => (StatusCode::UNAUTHORIZED, Json(json!({ "error": e.to_string() }))).into_response(),
-    }
-}
-
-#[derive(Deserialize)]
-struct ToggleCheckboxReq {
-    index: usize,
-}
-
-async fn api_toggle_checkbox(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    Json(req): Json<ToggleCheckboxReq>,
-) -> Response {
-    match st.current_vault().toggle_note_checkbox(&id, req.index) {
-        Ok(note) => Json(json!({ "ok": true, "note": note })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AddAttachmentReq {
-    filename: String,
-    #[serde(default = "default_mime")]
-    mime: String,
-    content_base64: String,
-}
-
-fn default_mime() -> String {
-    "application/octet-stream".into()
-}
-
-async fn api_add_attachment(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    Json(req): Json<AddAttachmentReq>,
-) -> Response {
-    let bytes = match B64.decode(req.content_base64.trim()) {
-        Ok(b) => b,
-        Err(_) => {
-            return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid base64 attachment payload" })))
-                .into_response();
-        }
-    };
-    match st
-        .current_vault()
-        .add_note_attachment(&id, &req.filename, &req.mime, &bytes)
-    {
-        Ok((note, attachment)) => {
-            (StatusCode::CREATED, Json(json!({ "ok": true, "note": note, "attachment": attachment })))
-                .into_response()
-        }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
-    }
-}
-
-async fn api_list_folders(State(st): State<AppState>) -> Json<Value> {
-    Json(json!({ "folders": st.current_vault().list_folders() }))
-}
-
-#[derive(Deserialize)]
-struct CreateFolderReq {
-    name: String,
-}
-
-async fn api_create_folder(
-    State(st): State<AppState>,
-    Json(req): Json<CreateFolderReq>,
-) -> Response {
-    match st.current_vault().create_folder(&req.name) {
-        Ok(folders) => (StatusCode::CREATED, Json(json!({ "ok": true, "folders": folders }))).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
-    }
-}
-
-async fn api_list_smart_folders(State(st): State<AppState>) -> Json<Value> {
-    Json(json!({ "smartFolders": load_smart_folders(st.current_vault().root()) }))
-}
-
-async fn api_save_smart_folder(
-    State(st): State<AppState>,
-    Json(folder): Json<SmartFolder>,
-) -> Response {
-    match save_smart_folder(st.current_vault().root(), folder) {
-        Ok(list) => (StatusCode::CREATED, Json(json!({ "ok": true, "smartFolders": list }))).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
-}
-
-// ---- Halos Mac On-Device Connectors ----
-
-async fn api_list_connectors(State(st): State<AppState>) -> Json<Value> {
-    let vault = st.current_vault();
-    Json(json!({
-        "platform": std::env::consts::OS,
-        "connectors": list_connectors(&vault)
-    }))
-}
-
-async fn api_update_connector(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    Json(req): Json<ConnectorUpdateInput>,
-) -> Response {
-    match update_connector(&st.current_vault(), &id, req) {
-        Ok(c) => Json(json!({ "ok": true, "connector": c })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
+async fn change_connector(State(app): App, AxumPath(id): AxumPath<String>, Json(input): Json<ConnectorUpdateInput>) -> Answer {
+    app.work(move |v| Ok(Json(json!({ "ok": true, "connector": update_connector(v, &id, input)? })))).await
 }
 
 #[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct SyncConnectorReq {
-    #[serde(default)]
+#[serde(rename_all = "camelCase", default)]
+struct SyncFrom {
     custom_path: Option<String>,
 }
 
-async fn api_sync_connector(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    body: Option<Json<SyncConnectorReq>>,
-) -> Response {
-    let override_path = body.and_then(|b| b.0.custom_path);
-    match sync_connector(&st.current_vault(), &id, override_path.as_deref()) {
-        Ok(report) => Json(json!({ "ok": true, "report": report })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+async fn run_connector(State(app): App, AxumPath(id): AxumPath<String>, body: Option<Json<SyncFrom>>) -> Answer {
+    let path = body.and_then(|b| b.0.custom_path);
+    guard::policy::never_on_a_server("A folder or app of this computer")
+        .map_err(|why| Fault::new(StatusCode::FORBIDDEN, why.message))?;
+    // Feeds are read over the web, so they ask first where the privacy setting says so.
+    if id == "feeds" {
+        let vault = app.current_vault();
+        let report = crew_core::feeds::sync(app.web_config(&vault), vault, true).await.map_err(worded)?;
+        return Ok(Json(json!({ "ok": true, "report": report })));
     }
+    app.work(move |v| Ok(Json(json!({ "ok": true, "report": sync_connector(v, &id, path.as_deref())? })))).await
 }
 
 #[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct DisconnectConnectorReq {
-    #[serde(default)]
+#[serde(rename_all = "camelCase", default)]
+struct RemoveConnector {
     remove_synced_copies: bool,
 }
 
-async fn api_disconnect_connector(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    body: Option<Json<DisconnectConnectorReq>>,
-) -> Response {
-    let remove = body.map(|b| b.0.remove_synced_copies).unwrap_or(false);
-    match disconnect_connector(&st.current_vault(), &id, remove) {
-        Ok(removed) => Json(json!({ "ok": true, "removedCopies": removed })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
+async fn remove_connector(State(app): App, AxumPath(id): AxumPath<String>, body: Option<Json<RemoveConnector>>) -> Answer {
+    let copies = body.is_some_and(|b| b.remove_synced_copies);
+    app.work(move |v| Ok(Json(json!({ "ok": true, "removedCopies": disconnect_connector(v, &id, copies)? })))).await
 }
 
-// ---- Halos Pro Meetings ----
+// ---- Questions about the vault ----
 
-async fn api_list_meetings(State(st): State<AppState>) -> Json<Value> {
-    Json(json!({ "meetings": st.current_vault().load_meetings() }))
+async fn threads(State(app): App) -> Answer {
+    app.work(|v| {
+        hide_now_locked(v)?;
+        Ok(Json(json!({ "threads": list_threads(v.root()) })))
+    })
+    .await
 }
 
-async fn api_create_meeting(
-    State(st): State<AppState>,
-    Json(req): Json<CreateMeetingInput>,
-) -> Response {
-    match st.current_vault().create_meeting(req) {
-        Ok(meeting) => (StatusCode::CREATED, Json(json!({ "ok": true, "meeting": meeting }))).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
-    }
-}
-
-async fn api_delete_meeting(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    match st.current_vault().delete_meeting(&id) {
-        Ok(true) => Json(json!({ "ok": true, "deleted": id })).into_response(),
-        Ok(false) => (StatusCode::NOT_FOUND, Json(json!({ "error": "not_found" }))).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
-    }
-}
-
-async fn api_meeting_actions_to_tasks(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    let vault = st.current_vault();
-    let Some(mtg) = vault.load_meetings().into_iter().find(|m| m.id == id) else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "meeting not found" }))).into_response();
+async fn api_ask_mind(State(st): App, Json(req): Json<AskMindRequest>) -> Response {
+    let (state, question) = (st.clone(), req.prompt.clone());
+    // The files are read by the answer itself; these are the records of the Brain.
+    let known = tokio::task::spawn_blocking(move || state.sources(None, &question)).await;
+    let (known, weights) = known.unwrap_or_default();
+    let answered = match st.opened().await {
+        Ok((vault, registry)) => ask_mind_with(&vault, &st.settings_root(&vault), &registry, req, known, weights).await,
+        Err(error) => Err(error),
     };
-    let mut created = Vec::new();
-    for item in mtg.action_items.iter().filter(|a| !a.done) {
-        if let Ok(task) = vault.upsert_task(
-            None,
-            &item.text,
-            &format!("Action item extracted from meeting '{}'.", mtg.title),
-            "todo",
-            "high",
-            item.owner.clone(),
-            item.due.clone(),
-            Some(mtg.title.clone()),
-            None,
-            vec!["meeting-action".into()],
-        ) {
-            created.push(task);
+    match answered {
+        Ok((thread, reply)) => Json(json!({ "ok": true, "thread": thread, "reply": reply })).into_response(),
+        Err(e) => Fault::from(e).into_response(),
+    }
+}
+
+async fn remove_thread(State(app): App, AxumPath(id): AxumPath<String>) -> Answer {
+    app.work(move |v| gone(delete_thread(v.root(), &id)?, id, "conversation")).await
+}
+
+#[derive(Deserialize)]
+struct Decision {
+    save: bool,
+}
+
+async fn decide_draft(State(app): App, AxumPath((thread, message, index)): AxumPath<(String, String, usize)>, Json(decision): Json<Decision>) -> Answer {
+    let (thread, made) = app.work(move |v| resolve_draft(v, &thread, &message, index, decision.save)).await?;
+    if let Some((event, id)) = made {
+        app.announce(event, &id);
+    }
+    Ok(Json(json!({ "ok": true, "thread": thread })))
+}
+
+// ---- Insights and privacy ----
+
+async fn insights(State(app): App) -> Answer {
+    app.work(|v| Ok(Json(json!(crate::overview(v).insights)))).await
+}
+
+/// The settings in force. `managed` says that the organization holds "on-device only" on.
+fn privacy_in_force(root: &std::path::Path) -> Value {
+    let mut settings = load_privacy_settings(root);
+    let managed = Policy::current(Some(root)).on_device_only;
+    if managed {
+        settings.model_mode = PrivacySettings::default().model_mode;
+    }
+    let mut shown = json!(settings);
+    shown["managed"] = managed.into();
+    shown["askAgain"] = (!managed && asks_again(root)).into();
+    shown
+}
+
+/// Refused before anything is saved, so that nothing changes when the organization's rule ends.
+fn may_choose(root: &std::path::Path, model_mode: &str) -> Result<(), Fault> {
+    if model_mode == "cloud_enabled" && Policy::current(Some(root)).on_device_only {
+        let why = "Set by your organization: on-device only. It cannot be switched off on this Mac.";
+        return Err(Fault::new(StatusCode::FORBIDDEN, why));
+    }
+    Ok(())
+}
+
+async fn privacy(State(app): App) -> Answer {
+    let held = app.clone();
+    app.work(move |v| Ok(Json(privacy_in_force(&held.settings_root(v))))).await
+}
+
+/// On a server the setting is everybody's, so only its owner changes it. On a Mac nobody is asked.
+fn may_set(visit: Option<&Extension<Visit>>) -> Result<(), Fault> {
+    match visit {
+        Some(visit) if !visit.owner => {
+            Err(Fault::new(StatusCode::FORBIDDEN, "Only the owner of this server can do this."))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What a page may ask to change. What it leaves out stays as it is.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AskedPrivacy {
+    storage_mode: Option<String>,
+    model_mode: Option<String>,
+    mcp_safe_append_only: Option<bool>,
+    /// What [`privacy_in_force`] says about the settings comes back with them, and is not a setting.
+    #[serde(rename = "managed")]
+    _managed: Option<bool>,
+    #[serde(rename = "askAgain")]
+    _ask_again: Option<bool>,
+}
+
+/// One of the two words a setting has.
+fn either(asked: Option<&str>, words: [&str; 2]) -> Result<(), Fault> {
+    match asked.is_none_or(|word| words.contains(&word)) {
+        true => Ok(()),
+        false => {
+            let why = format!("Choose {} or {}.", words[0], words[1]);
+            Err(Fault::new(StatusCode::UNPROCESSABLE_ENTITY, why))
         }
     }
-    Json(json!({ "ok": true, "createdCount": created.len(), "tasks": created })).into_response()
 }
 
-// ---- Halos Pro Personal Agent ("Ask your Mind") ----
+const WHERE_MODELS_RUN: [&str; 2] = ["on_device_only", "cloud_enabled"];
 
-async fn api_list_threads(State(st): State<AppState>) -> Json<Value> {
-    Json(json!({ "threads": list_threads(st.current_vault().root()) }))
+/// Without `modelMode` nothing is said about where models may run: the folder's own value and the
+/// yes on this Mac both stay as they are.
+async fn set_privacy(State(app): App, visit: Option<Extension<Visit>>, Json(asked): Json<Value>) -> Answer {
+    may_set(visit.as_ref())?;
+    let asked: AskedPrivacy = crate::reply::settings(asked)?;
+    either(asked.storage_mode.as_deref(), ["this_mac", "enterprise_connected"])?;
+    either(asked.model_mode.as_deref(), WHERE_MODELS_RUN)?;
+    let held = app.clone();
+    app.work(move |v| {
+        let root = held.settings_root(v);
+        let says_where = asked.model_mode.is_some();
+        let before = in_folder(&root);
+        let settings = PrivacySettings {
+            storage_mode: asked.storage_mode.unwrap_or(before.storage_mode),
+            model_mode: asked.model_mode.unwrap_or(before.model_mode),
+            mcp_safe_append_only: asked.mcp_safe_append_only.unwrap_or(before.mcp_safe_append_only),
+        };
+        if says_where {
+            may_choose(&root, &settings.model_mode)?;
+            choose(&root, v.root(), settings)?;
+        } else {
+            save_privacy_settings(&root, settings)?;
+            privacy_recorded(&root, v.root());
+        }
+        Ok(Json(json!({ "ok": true, "privacy": privacy_in_force(&root) })))
+    })
+    .await
 }
 
-async fn api_ask_mind(
-    State(st): State<AppState>,
-    Json(req): Json<AskMindRequest>,
-) -> Response {
-    let vault = st.current_vault();
-    let llm_cfg = st.llm_config.read().expect("llm lock").clone();
-    match ask_mind(&vault, &llm_cfg, req).await {
-        Ok((thread, reply)) => Json(json!({ "ok": true, "thread": thread, "reply": reply })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+/// Saves what the person chose here, in the folder and as their yes on this Mac. `record` is the vault
+/// of whoever chose.
+fn choose(root: &std::path::Path, record: &std::path::Path, settings: PrivacySettings) -> Result<(), Fault> {
+    let saved = save_privacy_settings(root, settings)?;
+    remember_cloud_yes(root, saved.model_mode == "cloud_enabled")?;
+    privacy_recorded(root, record);
+    Ok(())
+}
+
+/// Where models may run is a protection, so a change of it goes into the record of actions.
+fn privacy_recorded(root: &std::path::Path, record: &std::path::Path) {
+    let cloud = load_privacy_settings(root).model_mode == "cloud_enabled";
+    let outcome = if cloud { "Cloud models allowed" } else { "On this computer only" };
+    actions::noted(record, &Act { kind: "setting", destination: "Where models run", outcome, ..Act::default() });
+}
+
+// ---- What the organization set ----
+
+async fn policy(State(app): App) -> Answer {
+    let held = app.clone();
+    app.work(move |v| {
+        let policy = Policy::current(Some(&held.settings_root(v)));
+        Ok(Json(json!({
+            "onDeviceOnly": policy.on_device_only,
+            "allowCustomServers": !policy.no_custom_servers,
+            "allowPrograms": !policy.no_programs,
+            "allowHover": !policy.no_hover,
+            "allowDictation": !policy.no_dictation,
+            "allowCommands": !policy.no_commands,
+            "enterpriseServer": policy.enterprise_server,
+            "damaged": policy.damaged,
+        })))
+    })
+    .await
+}
+
+// ---- Other servers with tools ----
+
+async fn custom_mcp(State(app): App) -> Answer {
+    app.work(|v| Ok(Json(json!({ "servers": list_custom_mcp_servers(v.root())? })))).await
+}
+
+async fn add_custom_mcp(State(app): App, Json(req): Json<AddCustomMcpRequest>) -> Reply {
+    let server = add_custom_mcp_server(app.current_vault().root(), req).await?;
+    Ok((StatusCode::CREATED, Json(json!({ "ok": true, "server": server }))).into_response())
+}
+
+async fn remove_custom_mcp(State(app): App, AxumPath(id): AxumPath<String>) -> Answer {
+    app.work(move |v| gone(delete_custom_mcp_server(v.root(), &id)?, id, "server")).await
+}
+
+/// Moves a server added under Mind, Connections into the one list of connections, where agents can
+/// be allowed to use it. No agent may until the person says so.
+async fn move_custom_mcp(State(app): App, AxumPath(id): AxumPath<String>) -> Reply {
+    let closed = || Fault::new(StatusCode::CONFLICT, "Open this in the Mercury app to move the server.");
+    let Some(Shared::App(store, actor)) = app.company.get() else { return Err(closed()) };
+    let hub = store.config.apps.get().cloned().ok_or_else(closed)?;
+    let root = app.current_vault().root().to_path_buf();
+    let server = open_server(&root, &id)?;
+    let token = server.token.as_deref().unwrap_or_default();
+    let added = hub.add_server(actor, &server.name, &server.url, token).await;
+    let added = added.map_err(|error| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, error.message))?;
+    // One that still waits for a sign-in stays here, so that giving up loses nothing.
+    if added.get("connection").is_some() {
+        delete_custom_mcp_server(&root, &id)?;
     }
+    // On a server a sign-in comes back to the door, which needs this browser's cookie for it.
+    let began = began(hub, actor, Ok(added)).map_err(|_| closed())?;
+    Ok(began.into_response())
 }
 
-async fn api_delete_thread(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    match delete_thread(st.current_vault().root(), &id) {
-        Ok(true) => Json(json!({ "ok": true, "deleted": id })).into_response(),
-        Ok(false) => (StatusCode::NOT_FOUND, Json(json!({ "error": "not_found" }))).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
+// ---- Department brains ----
+
+async fn rules(State(app): App) -> Answer {
+    app.work(|v| Ok(Json(json!({ "rules": load_routing_rules(v.root()) })))).await
 }
 
-// ---- Proactive Insights & Privacy Controls ----
-
-async fn api_insights(State(st): State<AppState>) -> Json<Value> {
-    Json(serde_json::to_value(st.current_vault().overview().insights).unwrap_or_default())
+async fn create_rule(State(app): App, Json(input): Json<CreateRoutingRuleInput>) -> Reply {
+    let rule = app.work(move |v| Ok(add_routing_rule(v.root(), input)?)).await?;
+    Ok((StatusCode::CREATED, Json(json!({ "ok": true, "rule": rule }))).into_response())
 }
 
-async fn api_get_privacy(State(st): State<AppState>) -> Json<Value> {
-    Json(serde_json::to_value(load_privacy_settings(st.current_vault().root())).unwrap_or_default())
+async fn remove_rule(State(app): App, AxumPath(id): AxumPath<String>) -> Answer {
+    app.work(move |v| gone(delete_routing_rule(v.root(), &id)?, id, "rule")).await
 }
 
-async fn api_set_privacy(
-    State(st): State<AppState>,
-    Json(req): Json<PrivacySettings>,
-) -> Response {
-    match save_privacy_settings(st.current_vault().root(), req) {
-        Ok(saved) => Json(json!({ "ok": true, "privacy": saved })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
-}
-
-// ---- Custom Remote MCP Servers ----
-
-async fn api_list_custom_mcp(State(st): State<AppState>) -> Json<Value> {
-    Json(json!({ "servers": list_custom_mcp_servers(st.current_vault().root()) }))
-}
-
-async fn api_add_custom_mcp(
-    State(st): State<AppState>,
-    Json(req): Json<AddCustomMcpRequest>,
-) -> Response {
-    match add_custom_mcp_server(st.current_vault().root(), req).await {
-        Ok(server) => (StatusCode::CREATED, Json(json!({ "ok": true, "server": server }))).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
-}
-
-async fn api_delete_custom_mcp(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    match delete_custom_mcp_server(st.current_vault().root(), &id) {
-        Ok(true) => Json(json!({ "ok": true, "deleted": id })).into_response(),
-        Ok(false) => (StatusCode::NOT_FOUND, Json(json!({ "error": "not_found" }))).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
-}
-
-#[derive(Deserialize)]
-struct InvokeMcpReq {
-    tool: String,
-    #[serde(default)]
-    arguments: Value,
-}
-
-async fn api_invoke_custom_mcp(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    Json(req): Json<InvokeMcpReq>,
-) -> Response {
-    match invoke_custom_mcp_tool(st.current_vault().root(), &id, &req.tool, req.arguments).await {
-        Ok(result) => Json(json!({ "ok": true, "result": result })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
-}
-
-// ---- Enterprise Department Brain Gateway ----
-
-async fn api_list_rules(State(st): State<AppState>) -> Json<Value> {
-    Json(json!({ "rules": load_routing_rules(st.current_vault().root()) }))
-}
-
-async fn api_create_rule(
-    State(st): State<AppState>,
-    Json(req): Json<CreateRoutingRuleInput>,
-) -> Response {
-    match add_routing_rule(st.current_vault().root(), req) {
-        Ok(rule) => (StatusCode::CREATED, Json(json!({ "ok": true, "rule": rule }))).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
-}
-
-async fn api_delete_rule(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    match delete_routing_rule(st.current_vault().root(), &id) {
-        Ok(true) => Json(json!({ "ok": true, "deleted": id })).into_response(),
-        Ok(false) => (StatusCode::NOT_FOUND, Json(json!({ "error": "not_found" }))).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
-}
-
-async fn api_gateway_suggestions(State(st): State<AppState>) -> Json<Value> {
-    let vault = st.current_vault();
-    let ent = load_enterprise_status(vault.root());
-    let rules = load_routing_rules(vault.root());
-    let auth_targets: Vec<(String, String)> = ent
-        .targets
-        .iter()
-        .map(|t| (t.brain_id.clone(), t.label.clone()))
-        .collect();
-    let pushed_ids: Vec<String> = ent
-        .recent_pushes
-        .iter()
-        .filter_map(|p| p.note_id.clone())
-        .collect();
-    let notes = vault.load_notes();
-    let meetings = vault.load_meetings();
-    let suggestions =
-        compute_routing_suggestions(&rules, &auth_targets, &notes, &meetings, &pushed_ids);
-    Json(json!({
-        "connected": ent.connected,
-        "rules": rules,
-        "suggestions": suggestions
-    }))
-}
-
-async fn api_enterprise_batch_push(
-    State(st): State<AppState>,
-    Json(req): Json<BatchPushRequest>,
-) -> Response {
-    match batch_push_to_enterprise(&st.current_vault(), req).await {
-        Ok(outcomes) => Json(json!({ "ok": true, "outcomes": outcomes })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
-}
-
-async fn api_enterprise_pull_skills(State(st): State<AppState>) -> Response {
-    match pull_enterprise_skills(&st.current_vault()).await {
-        Ok(report) => Json(json!({ "ok": true, "report": report })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
-}
-
-async fn api_enterprise_ontologies(State(st): State<AppState>) -> Response {
-    match fetch_enterprise_ontologies(st.current_vault().root()).await {
-        Ok(data) => Json(data).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
-}
-
-#[derive(Deserialize)]
-struct RecallReq {
-    query: String,
-}
-
-async fn api_enterprise_recall(
-    State(st): State<AppState>,
-    Json(req): Json<RecallReq>,
-) -> Response {
-    match query_enterprise_memory(st.current_vault().root(), &req.query).await {
-        Ok(hits) => Json(json!({ "ok": true, "results": hits })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
-}
-
-// ---- Safe Local Attachment Reader, Link Capture & Offline Privacy Firewall Preview ----
-
-async fn api_get_attachment(
-    State(st): State<AppState>,
-    AxumPath((note_id, att_id)): AxumPath<(String, String)>,
-) -> Response {
-    let vault = st.current_vault();
-    let Some(note) = vault.load_notes().into_iter().find(|n| n.id == note_id) else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "note_not_found" }))).into_response();
-    };
-    if note.locked {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({ "error": "Unlock note before reading its attachments." })),
-        )
-            .into_response();
-    }
-    let Some(att) = note.attachments.iter().find(|a| a.id == att_id) else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "attachment_not_found" })))
-            .into_response();
-    };
-    let Ok(abs) = safe_join(vault.root(), &att.path) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_attachment_path" })))
-            .into_response();
-    };
-    let Ok(bytes) = std::fs::read(&abs) else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "attachment_file_missing" })))
-            .into_response();
-    };
-    // Only allow safe inline rendering for standard image types; force download for everything else
-    let is_safe_image = matches!(
-        att.mime.as_str(),
-        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
-    );
-    let content_type = if is_safe_image {
-        att.mime.as_str()
-    } else {
-        "application/octet-stream"
-    };
-    let disposition = if is_safe_image {
-        format!("inline; filename=\"{}\"", att.name.replace('"', ""))
-    } else {
-        format!("attachment; filename=\"{}\"", att.name.replace('"', ""))
-    };
-    let mut resp = Response::new(axum::body::Body::from(bytes));
-    if let Ok(hv) = HeaderValue::from_str(content_type) {
-        resp.headers_mut().insert(header::CONTENT_TYPE, hv);
-    }
-    if let Ok(hv) = HeaderValue::from_str(&disposition) {
-        resp.headers_mut().insert(header::CONTENT_DISPOSITION, hv);
-    }
-    resp
+async fn suggestions(State(app): App) -> Answer {
+    app.work(|v| {
+        let status = load_enterprise_status(v.root());
+        let rules = load_routing_rules(v.root());
+        let targets: Vec<(String, String)> = status.targets.iter().map(|t| (t.brain_id.clone(), t.label.clone())).collect();
+        let notes = v.load_notes();
+        let sent: Vec<String> = notes.iter().filter(|n| n.pushed_to.is_some()).map(|n| n.id.clone()).collect();
+        let found = compute_routing_suggestions(&rules, &targets, &notes, &v.load_meetings(), &sent);
+        Ok(Json(json!({ "connected": status.connected, "rules": rules, "suggestions": found })))
+    })
+    .await
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct CaptureLinkReq {
+struct SignInPage {
+    server_url: String,
+    #[serde(default = "yes")]
+    open_browser: bool,
+}
+
+/// Opens the page where a person makes a token for Mercury.
+async fn enterprise_page(Json(page): Json<SignInPage>) -> Answer {
+    let url = sign_in_page(&page.server_url)?;
+    let opened = page.open_browser && launch_system_browser(&url);
+    Ok(Json(json!({ "ok": true, "pairingUrl": url, "launchedBrowser": opened })))
+}
+
+async fn enterprise_batch(State(app): App, Json(req): Json<BatchPushRequest>) -> Answer {
+    Ok(Json(json!({ "ok": true, "outcomes": batch_push_to_enterprise(&app.current_vault(), req).await? })))
+}
+
+async fn enterprise_skills(State(app): App) -> Answer {
+    Ok(Json(json!({ "ok": true, "report": pull_enterprise_skills(&app.current_vault()).await? })))
+}
+
+async fn enterprise_ontologies(State(app): App) -> Answer {
+    Ok(Json(fetch_enterprise_ontologies(app.current_vault().root()).await?))
+}
+
+#[derive(Deserialize)]
+struct Recall {
+    query: String,
+}
+
+async fn enterprise_recall(State(app): App, Json(recall): Json<Recall>) -> Answer {
+    Ok(Json(json!({ "ok": true, "results": query_enterprise_memory(app.current_vault().root(), &recall.query).await? })))
+}
+
+// ---- Quick capture and the privacy preview ----
+
+#[derive(Deserialize)]
+struct Link {
     url: String,
     #[serde(default)]
     title: Option<String>,
@@ -627,176 +436,270 @@ struct CaptureLinkReq {
     note: Option<String>,
     #[serde(default)]
     tags: Vec<String>,
+    #[serde(default)]
+    folder: Option<String>,
 }
 
-async fn api_capture_link(
-    State(st): State<AppState>,
-    Json(req): Json<CaptureLinkReq>,
-) -> Response {
-    let raw_url = req.url.trim();
-    if !(raw_url.starts_with("https://") || raw_url.starts_with("http://")) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "URL must start with https:// or http://" })),
-        )
-            .into_response();
+fn worded(error: crew_core::Error) -> Fault {
+    Fault::new(StatusCode::from_u16(error.status).unwrap_or(StatusCode::UNPROCESSABLE_ENTITY), &error.message)
+}
+
+async fn capture_link(State(app): App, Json(link): Json<Link>) -> Reply {
+    let refuse = |why: &str| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, why);
+    let mut url = Url::parse(link.url.trim()).map_err(|_| refuse("This is not a web address. It starts with https:// or http://."))?;
+    if !matches!(url.scheme(), "https" | "http") {
+        return Err(refuse("A web address starts with https:// or http://."));
     }
-    let host = raw_url
-        .split("://")
-        .nth(1)
-        .unwrap_or(raw_url)
-        .split('/')
-        .next()
-        .unwrap_or("link")
-        .trim_start_matches("www.");
-    let final_title = req
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .unwrap_or_else(|| format!("Link: {host}"));
-    let note_body = match req.note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(extra) => format!("Source: {raw_url}\nDomain: `{host}`\n\n{extra}\n"),
-        None => format!("Source: {raw_url}\nDomain: `{host}`\n\nSaved locally in Mercury Context Store.\n"),
+    // A password in an address does not belong in a note.
+    let _ = (url.set_username(""), url.set_password(None));
+    let given = |text: Option<String>| text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    let host = url.host_str().unwrap_or_default().trim_start_matches("www.");
+    let title = given(link.title).unwrap_or_else(|| format!("Link: {host}"));
+    let body = match given(link.note) {
+        Some(note) => format!("<{url}>\n\n{note}\n"),
+        None => format!("<{url}>\n"),
     };
-    let mut tags = req.tags;
+    let mut tags = link.tags;
     if !tags.iter().any(|t| t.eq_ignore_ascii_case("link")) {
         tags.push("link".into());
     }
-    match st.current_vault().upsert_note_full(
-        None,
-        &final_title,
-        &note_body,
-        Some("link"),
-        None,
-        tags,
-        Some("Links"),
-        None,
-        Some("web_link"),
-        Some(raw_url),
-    ) {
-        Ok(note) => (StatusCode::CREATED, Json(json!({ "ok": true, "note": note }))).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
-    }
+    let address = url.to_string();
+    let folder = given(link.folder).unwrap_or_else(|| capture::FOLDER.into());
+    let reference = address.clone();
+    let mut note = app
+        .work(move |v| {
+            let note = v.upsert_note_full(None, &title, &body, Some("link"), None, tags, Some(&folder), None, Some("web_link"), Some(&reference))?;
+            v.searchable(&note.id)?;
+            Ok(note)
+        })
+        .await?;
+    app.announce("note.created", &note.id);
+    // The link is kept first. Reading its page may need a yes, which the window then asks for.
+    let vault = app.current_vault();
+    let page = match guard::policy::outbound(Some(&app.settings_root(&vault)), &address, true) {
+        Err(refused) => json!({ "read": false, "why": refused.message, "ask": refused.ask }),
+        Ok(()) => match capture::read_page(app.web_config(&vault), vault, &note.id).await {
+            Ok(found) => {
+                note = found.note;
+                json!({ "read": found.read, "why": found.why })
+            }
+            Err(error) => json!({ "read": false, "why": error.message }),
+        },
+    };
+    Ok((StatusCode::CREATED, Json(json!({ "ok": true, "note": note, "page": page, "message": "Saved, and searchable." }))).into_response())
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LocalFirewallPreviewReq {
+struct Page {
+    id: String,
+}
+
+/// Reads the page of a link that is already kept.
+async fn capture_page(State(app): App, Json(page): Json<Page>) -> Answer {
+    let vault = app.current_vault();
+    let found = capture::read_page(app.web_config(&vault), vault, &page.id).await.map_err(worded)?;
+    Ok(Json(json!(found)))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Anything {
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    folder: String,
+    /// The name of a file, sent with its bytes.
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    content_base64: String,
+}
+
+/// Keeps words or one file, without asking where they go.
+async fn capture_anything(State(app): App, Json(thing): Json<Anything>) -> Reply {
+    let saved = app
+        .work(move |v| {
+            if thing.content_base64.is_empty() {
+                return capture::text(v, &thing.title, &thing.text, &thing.folder).map_err(worded);
+            }
+            let data = STANDARD.decode(thing.content_base64.as_bytes());
+            let data = data.map_err(|_| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, "This file did not arrive whole. Try again."))?;
+            capture::file(v, &thing.name, &data, &thing.folder).map_err(worded)
+        })
+        .await?;
+    for note in &saved.notes {
+        app.announce("note.created", &note.id);
+    }
+    Ok((StatusCode::CREATED, Json(json!(saved))).into_response())
+}
+
+#[derive(Deserialize)]
+struct Preview {
     #[serde(default)]
     title: String,
     content: String,
 }
 
-async fn api_local_firewall_preview(Json(req): Json<LocalFirewallPreviewReq>) -> Json<Value> {
-    let title = if req.title.trim().is_empty() {
-        "Untitled Note"
-    } else {
-        req.title.trim()
-    };
-    let preview = preview_privacy_firewall(title, &req.content);
-    Json(json!({ "ok": true, "firewall": preview }))
+async fn firewall_preview(Json(text): Json<Preview>) -> Json<Value> {
+    Json(json!({ "ok": true, "firewall": preview_privacy_firewall(text.title.trim(), &text.content) }))
 }
 
-// ---- Hindsight Cognitive Ontology & Knowledge Graph ----
+// ---- What the vault says about itself ----
 
-async fn api_hindsight_graph(State(st): State<AppState>) -> Json<Value> {
-    let payload = st.current_vault().hindsight_graph();
-    Json(serde_json::to_value(payload).unwrap_or_default())
+async fn hindsight_graph(State(app): App) -> Answer {
+    let state = app.clone();
+    app.work(move |v| {
+        let mut graph = v.hindsight_graph();
+        state.draw_records(&mut graph);
+        Ok(Json(json!(graph)))
+    })
+    .await
 }
 
-async fn api_hindsight_reflect(State(st): State<AppState>) -> Response {
-    match st.current_vault().reflect_hindsight() {
-        Ok(payload) => Json(json!({ "ok": true, "graph": payload })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
+async fn hindsight_reflect(State(app): App) -> Answer {
+    app.work(|v| Ok(Json(json!({ "ok": true, "graph": v.reflect_hindsight()? })))).await
 }
 
-async fn api_get_hindsight_labels(State(st): State<AppState>) -> Json<Value> {
-    let vault = st.current_vault();
-    let cfg = load_ontology_labels(vault.root());
-    Json(serde_json::to_value(cfg).unwrap_or_default())
+async fn hindsight_labels(State(app): App) -> Answer {
+    app.work(|v| Ok(Json(json!(load_ontology_labels(v.root()))))).await
 }
 
-async fn api_save_hindsight_labels(
-    State(st): State<AppState>,
-    Json(cfg): Json<OntologyLabelsConfig>,
-) -> Response {
-    let vault = st.current_vault();
-    match save_ontology_labels(vault.root(), cfg) {
-        Ok(saved) => Json(json!({ "ok": true, "labels": saved })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
-}
-
-// ---- Real RFC 8252 Browser OAuth 2.0 + PKCE Cloud Connectors ----
-
-async fn api_list_oauth_providers(State(st): State<AppState>) -> Json<Value> {
-    let vault = st.current_vault();
-    let providers = list_oauth_providers(vault.root(), &st.public_url, &st.pending_oauth);
-    let apps = get_oauth_apps_summary(vault.root());
-    Json(json!({
-        "providers": providers,
-        "apps": apps
-    }))
-}
-
-async fn api_get_oauth_apps(State(st): State<AppState>) -> Json<Value> {
-    let vault = st.current_vault();
-    Json(serde_json::to_value(get_oauth_apps_summary(vault.root())).unwrap_or_default())
-}
-
-async fn api_save_oauth_app(
-    State(st): State<AppState>,
-    Json(req): Json<SaveOAuthAppRequest>,
-) -> Response {
-    let vault = st.current_vault();
-    match save_oauth_app_config(vault.root(), req).await {
-        Ok(summary) => Json(json!({ "ok": true, "apps": summary })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct StartOAuthBody {
-    #[serde(default = "default_true_flag")]
-    open_browser: bool,
-}
-fn default_true_flag() -> bool {
-    true
-}
-
-async fn api_oauth_start(
-    State(st): State<AppState>,
-    AxumPath(provider_raw): AxumPath<String>,
-    body: Option<Json<StartOAuthBody>>,
-) -> Response {
-    let Some(provider) = OAuthProvider::from_str_id(&provider_raw) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": format!("Unknown OAuth provider '{provider_raw}'") })),
-        )
-            .into_response();
-    };
-    let open_browser = body.map(|b| b.open_browser).unwrap_or(true);
-    let vault = st.current_vault();
-    match start_oauth_flow(
-        vault.root(),
-        &st.public_url,
-        &st.pending_oauth,
-        provider,
-        open_browser,
-        None,
-    ) {
-        Ok(res) => Json(serde_json::to_value(res).unwrap_or_default()).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
+async fn save_hindsight_labels(State(app): App, Json(labels): Json<OntologyLabelsConfig>) -> Answer {
+    app.work(move |v| Ok(Json(json!({ "ok": true, "labels": save_ontology_labels(v.root(), labels)? })))).await
 }
 
 #[derive(Deserialize)]
-struct OAuthCallbackQuery {
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ContextPackBody {
+    query: String,
+    #[serde(default)]
+    token_budget: Option<usize>,
+    #[serde(default)]
+    max_items: Option<usize>,
+    #[serde(default)]
+    domain: Option<String>,
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    include_graph: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ContextReflectBody {
+    topic: String,
+    #[serde(default)]
+    token_budget: Option<usize>,
+    #[serde(default)]
+    domain: Option<String>,
+    #[serde(default)]
+    format: Option<String>,
+}
+
+async fn context_pack(State(app): App, Json(body): Json<ContextPackBody>) -> Answer {
+    let req = workspace_core::ContextPackRequest {
+        query: body.query.trim().chars().take(4_000).collect(),
+        token_budget: body.token_budget.unwrap_or(4_000).clamp(256, 16_000),
+        max_items: body.max_items.unwrap_or(12).clamp(1, 40),
+        domain: body.domain.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()),
+        format: if body.format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("xml")) {
+            "xml".into()
+        } else {
+            "markdown".into()
+        },
+        include_graph: body.include_graph.unwrap_or(true),
+    };
+    app.work(move |v| Ok(Json(json!(v.for_assistants().context_pack(req))))).await
+}
+
+async fn context_reflect(State(app): App, Json(body): Json<ContextReflectBody>) -> Answer {
+    let req = workspace_core::ReflectRequest {
+        topic: body.topic.trim().chars().take(4_000).collect(),
+        token_budget: body.token_budget.unwrap_or(4_000).clamp(256, 16_000),
+        domain: body.domain.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()),
+        format: if body.format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("xml")) {
+            "xml".into()
+        } else {
+            "markdown".into()
+        },
+    };
+    app.work(move |v| Ok(Json(json!(v.for_assistants().reflect_context(req, &[]))))).await
+}
+
+// ---- Accounts ----
+
+fn provider(id: &str) -> Result<OAuthProvider, Fault> {
+    OAuthProvider::from_str_id(id).ok_or_else(|| Fault::new(StatusCode::NOT_FOUND, format!("Mercury has no connector called {id}.")))
+}
+
+/// The accounts as a screen may list them: a failed document that has a copy takes its name from
+/// it, and one whose copy is locked is not listed.
+fn accounts(app: &AppState, vault: &WorkspaceVault) -> Vec<OAuthProviderView> {
+    let mut accounts = list_oauth_providers(vault.root(), &app.public_url, &app.pending_oauth);
+    for account in &mut accounts {
+        let id = account.id.clone();
+        account.failed.retain_mut(|failed| match account_copy(vault, &id, &failed.reference) {
+            Some((true, _)) => false,
+            Some((false, title)) => {
+                failed.name = title;
+                true
+            }
+            None => true,
+        });
+    }
+    accounts
+}
+
+async fn oauth_providers(State(app): App) -> Json<Value> {
+    let vault = app.current_vault();
+    Json(json!({ "providers": accounts(&app, &vault), "apps": get_oauth_apps_summary(vault.root()) }))
+}
+
+async fn oauth_apps(State(app): App) -> Json<Value> {
+    Json(json!(get_oauth_apps_summary(app.current_vault().root())))
+}
+
+async fn save_oauth_app(State(app): App, due: crate::Due, Json(req): Json<SaveOAuthAppRequest>) -> Reply {
+    if due.is_some() && replaces_app_secret(app.current_vault().root(), &req)? {
+        return Ok(crate::crew::identity::refusal("replace a stored key"));
+    }
+    Ok(Json(json!({ "ok": true, "apps": save_oauth_app_config(app.current_vault().root(), req).await? })).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartSignIn {
+    #[serde(default = "yes")]
+    open_browser: bool,
+}
+
+async fn oauth_start(
+    State(app): App,
+    due: crate::Due,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<StartSignIn>>,
+) -> Reply {
+    let (vault, provider) = (app.current_vault(), provider(&id)?);
+    if due.is_some() && signed_in(vault.root(), provider) {
+        return Ok(crate::crew::identity::refusal("replace a stored key"));
+    }
+    let open = body.is_none_or(|b| b.open_browser);
+    let started = start_oauth_flow(vault.root(), &app.public_url, &app.pending_oauth, provider, open, None)?;
+    // On a server the answer comes back to the door, which hands it to this.
+    let attempt = guard::policy::on_server().then(|| {
+        Attempt::new(&started.authorize_url, move |mut query| {
+            let mut of = |name: &str| query.remove(name);
+            let back = Callback { code: of("code").unwrap_or_default(), state: of("state").unwrap_or_default(), error: of("error"), error_description: of("error_description") };
+            async move { returned(app, provider, back).await.map_err(|(_, why)| why) }
+        })
+    });
+    Ok((attempt.flatten().map(Extension), Json(json!(started))).into_response())
+}
+
+#[derive(Deserialize)]
+struct Callback {
     #[serde(default)]
     code: String,
     #[serde(default)]
@@ -807,217 +710,113 @@ struct OAuthCallbackQuery {
     error_description: Option<String>,
 }
 
-async fn api_oauth_callback(
-    State(st): State<AppState>,
-    AxumPath(provider_raw): AxumPath<String>,
-    Query(q): Query<OAuthCallbackQuery>,
-) -> Response {
-    let Some(provider) = OAuthProvider::from_str_id(&provider_raw) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Html(render_callback_html(
-                "Unknown provider",
-                "This OAuth callback does not match a supported Mercury Brain connector.",
-                false,
-            )),
-        )
-            .into_response();
-    };
-
-    if let Some(err) = q.error.filter(|s| !s.trim().is_empty()) {
-        let desc = q
-            .error_description
-            .unwrap_or_else(|| format!("Provider declined authorization ({err})."));
-        return (
-            StatusCode::BAD_REQUEST,
-            Html(render_callback_html(
-                &format!("{} sign-in cancelled", provider.display_name()),
-                &desc,
-                false,
-            )),
-        )
-            .into_response();
+/// Finishes a sign-in with what the vendor sent back, and starts the first copy. Says what to show.
+async fn returned(app: AppState, provider: OAuthProvider, q: Callback) -> Result<String, (String, String)> {
+    let name = provider.display_name();
+    if let Some(code) = q.error.filter(|s| !s.trim().is_empty()) {
+        let why = q.error_description.unwrap_or_else(|| format!("{name} did not allow the sign-in ({code})."));
+        return Err((format!("{name} sign-in canceled"), why));
     }
+    let vault = app.current_vault();
+    let account = complete_oauth_callback(vault.root(), &app.pending_oauth, provider, &q.code, &q.state).await;
+    let account = account.map_err(|why| (format!("Could not connect {name}"), why))?;
+    tokio::spawn(async move {
+        // A failure is kept with the account and shown there.
+        let _ = sync_oauth_provider(&vault, provider).await;
+    });
+    let who = account.account_email.or(account.account_name).map(|w| format!(" as {w}")).unwrap_or_default();
+    Ok(format!("Mercury is signed in{who} and has started to copy into your vault. You can close this page."))
+}
 
-    let vault = st.current_vault();
-    match complete_oauth_callback(vault.root(), &st.pending_oauth, provider, &q.code, &q.state).await {
-        Ok(conn) => {
-            // Kick off immediate incremental sync in background so callback completes swiftly
-            let vault_bg = vault.clone();
-            tokio::spawn(async move {
-                let _ = sync_oauth_provider(&vault_bg, provider).await;
-            });
-            let who = conn
-                .account_email
-                .or(conn.account_name)
-                .unwrap_or_else(|| "your account".into());
-            Html(render_callback_html(
-                &format!("Connected to {}", provider.display_name()),
-                &format!("Mercury Brain sealed OAuth credentials for {who} in local Keychain and started syncing into your local vault."),
-                true,
-            ))
-            .into_response()
-        }
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Html(render_callback_html(
-                &format!("Could not connect {}", provider.display_name()),
-                &e,
-                false,
-            )),
-        )
-            .into_response(),
+async fn oauth_callback(State(app): App, AxumPath(id): AxumPath<String>, Query(q): Query<Callback>) -> Response {
+    let page = |status: StatusCode, title: String, detail: &str| (status, Html(render_callback_html(&title, detail, status.is_success()))).into_response();
+    let Some(provider) = OAuthProvider::from_str_id(&id) else {
+        return page(StatusCode::NOT_FOUND, "Unknown service".into(), "Mercury has no connector for this sign-in.");
+    };
+    match returned(app, provider, q).await {
+        Ok(detail) => page(StatusCode::OK, format!("Connected to {}", provider.display_name()), &detail),
+        Err((title, why)) => page(StatusCode::BAD_REQUEST, title, &why),
     }
 }
 
-async fn api_oauth_sync(
-    State(st): State<AppState>,
-    AxumPath(provider_raw): AxumPath<String>,
-) -> Response {
-    let Some(provider) = OAuthProvider::from_str_id(&provider_raw) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": format!("Unknown OAuth provider '{provider_raw}'") })),
-        )
-            .into_response();
-    };
-    let vault = st.current_vault();
-    match sync_oauth_provider(&vault, provider).await {
-        Ok(report) => Json(json!({ "ok": true, "report": report })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
+async fn oauth_sync(State(app): App, AxumPath(id): AxumPath<String>) -> Answer {
+    Ok(Json(json!({ "ok": true, "report": sync_oauth_provider(&app.current_vault(), provider(&id)?).await? })))
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct OAuthUpdateReq {
-    #[serde(default)]
+struct ChangeAccount {
     paused: Option<bool>,
-    #[serde(default)]
     sync_interval_mins: Option<u32>,
 }
 
-async fn api_oauth_update(
-    State(st): State<AppState>,
-    AxumPath(provider_raw): AxumPath<String>,
-    Json(req): Json<OAuthUpdateReq>,
-) -> Response {
-    let Some(provider) = OAuthProvider::from_str_id(&provider_raw) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": format!("Unknown OAuth provider '{provider_raw}'") })),
-        )
-            .into_response();
-    };
-    let vault = st.current_vault();
-    match update_oauth_connection_settings(vault.root(), provider, req.paused, req.sync_interval_mins) {
-        Ok(()) => Json(json!({
-            "ok": true,
-            "providers": list_oauth_providers(vault.root(), &st.public_url, &st.pending_oauth)
-        }))
-        .into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
+async fn oauth_update(State(app): App, AxumPath(id): AxumPath<String>, Json(to): Json<ChangeAccount>) -> Answer {
+    let vault = app.current_vault();
+    update_oauth_connection_settings(vault.root(), provider(&id)?, to.paused, to.sync_interval_mins)?;
+    Ok(Json(json!({ "ok": true, "providers": accounts(&app, &vault) })))
 }
 
 #[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct OAuthDisconnectReq {
-    #[serde(default)]
+#[serde(rename_all = "camelCase", default)]
+struct RemoveAccount {
     purge_copies: bool,
 }
 
-async fn api_oauth_disconnect(
-    State(st): State<AppState>,
-    AxumPath(provider_raw): AxumPath<String>,
-    body: Option<Json<OAuthDisconnectReq>>,
-) -> Response {
-    let Some(provider) = OAuthProvider::from_str_id(&provider_raw) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": format!("Unknown OAuth provider '{provider_raw}'") })),
-        )
-            .into_response();
-    };
-    let purge = body.map(|b| b.purge_copies).unwrap_or(false);
-    let vault = st.current_vault();
-    let removed_copies = if purge {
-        purge_oauth_synced_notes(&vault, provider)
-    } else {
-        0
-    };
-    match disconnect_oauth_provider(vault.root(), provider) {
-        Ok(()) => Json(json!({
-            "ok": true,
-            "removedCopies": removed_copies,
-            "providers": list_oauth_providers(vault.root(), &st.public_url, &st.pending_oauth)
-        }))
-        .into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
+async fn oauth_disconnect(State(app): App, AxumPath(id): AxumPath<String>, body: Option<Json<RemoveAccount>>) -> Answer {
+    let (provider, purge) = (provider(&id)?, body.is_some_and(|b| b.purge_copies));
+    let removed = app
+        .work(move |v| {
+            disconnect_oauth_provider(v.root(), provider)?;
+            Ok(if purge { purge_oauth_synced_notes(v, provider)? } else { 0 })
+        })
+        .await?;
+    let providers = accounts(&app, &app.current_vault());
+    Ok(Json(json!({ "ok": true, "removedCopies": removed, "providers": providers })))
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EnterpriseBrowserStartReq {
-    server_url: String,
-    #[serde(default = "default_true_flag")]
-    open_browser: bool,
+struct Retry {
+    reference: String,
 }
 
-async fn api_enterprise_browser_start(
-    State(st): State<AppState>,
-    Json(req): Json<EnterpriseBrowserStartReq>,
-) -> Response {
-    let validated = match validate_outbound_url_ssrf(&req.server_url, true).await {
-        Ok(u) => u,
-        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    };
-    let origin = validated
-        .trim_end_matches("/bridge/v1")
-        .trim_end_matches("/bridge");
-    let pairing_url = format!(
-        "{origin}/connect-mercury?client=mercury-mac&return_to={}",
-        url_encode(&st.public_url)
-    );
-    let launched = if req.open_browser {
-        launch_system_browser(&pairing_url)
-    } else {
-        false
-    };
-    Json(json!({
-        "ok": true,
-        "pairingUrl": pairing_url,
-        "launchedBrowser": launched
-    }))
-    .into_response()
+async fn oauth_retry(State(app): App, AxumPath(id): AxumPath<String>, Json(one): Json<Retry>) -> Answer {
+    let report = retry_copy(&app.current_vault(), provider(&id)?, &one.reference).await?;
+    Ok(Json(json!({ "ok": true, "report": report })))
 }
 
-// ---------- Proactive Alerts & Plug-and-Play Onboarding Handlers ----------
+// ---- Copies kept from a source ----
 
-fn compute_live_alerts(st: &AppState) -> workspace_core::ProactiveAlertsPayload {
-    let vault = st.current_vault();
-    let overview = vault.overview();
+async fn copy_counts(State(app): App) -> Answer {
+    app.work(|v| Ok(Json(json!({ "counts": source_copy_counts(v) })))).await
+}
+
+async fn copies(State(app): App, AxumPath(source): AxumPath<String>) -> Answer {
+    app.work(move |v| Ok(Json(json!({ "copies": source_copies(v, &source) })))).await
+}
+
+#[derive(Deserialize)]
+struct Chosen {
+    ids: Vec<String>,
+}
+
+async fn trash_copies(State(app): App, AxumPath(source): AxumPath<String>, Json(chosen): Json<Chosen>) -> Answer {
+    let by = OAuthProvider::from_str_id(&source).map_or_else(|| source.clone(), |p| p.display_name().into());
+    let removed = app.work(move |v| Ok(trash_source_copies(v, &source, &chosen.ids, &by)?)).await?;
+    Ok(Json(json!({ "ok": true, "removedCopies": removed })))
+}
+
+// ---- Alerts and the first start ----
+
+fn alerts_now(app: &AppState, vault: &WorkspaceVault) -> Value {
+    let overview = crate::overview(vault);
     let hindsight = vault.hindsight_graph();
-    let oauth_providers = list_oauth_providers(vault.root(), &st.public_url, &st.pending_oauth);
-    let mac_connectors = list_connectors(&vault);
-
-    let connected_oauth_count = oauth_providers.iter().filter(|p| p.connected).count();
-    let connected_mac_count = mac_connectors
-        .iter()
-        .filter(|c| c.enabled || c.synced_count > 0)
-        .count();
-    let oauth_errors: Vec<(String, String, String)> = oauth_providers
-        .iter()
-        .filter_map(|p| {
-            p.last_error
-                .as_ref()
-                .filter(|e| !e.trim().is_empty())
-                .map(|e| (p.id.clone(), p.name.clone(), e.clone()))
-        })
-        .collect();
-
-    evaluate_proactive_alerts(
+    let accounts = list_oauth_providers(vault.root(), &app.public_url, &app.pending_oauth);
+    let errors = accounts.iter().filter_map(|a| Some((a.id.clone(), a.name.clone(), a.last_error.clone().filter(|e| !e.trim().is_empty())?)));
+    // A server has no apps of a computer to bring in, and its first sign-ins belong to its owner,
+    // so there nobody is asked to connect anything.
+    let served = usize::from(guard::policy::on_server());
+    json!(evaluate_proactive_alerts_on(
+        vault.today(),
         vault.root(),
         &AlertEvalContext {
             notes: &overview.notes,
@@ -1025,124 +824,90 @@ fn compute_live_alerts(st: &AppState) -> workspace_core::ProactiveAlertsPayload 
             meetings: &overview.meetings,
             unlinked_mentions: &overview.unlinked_mentions,
             mental_models: &hindsight.mental_models,
-            connected_oauth_count,
-            connected_mac_count,
-            oauth_errors: &oauth_errors,
+            connected_oauth_count: accounts.iter().filter(|a| a.connected).count() + served,
+            connected_mac_count: list_connectors(vault).iter().filter(|c| c.enabled || c.synced_count > 0).count() + served,
+            oauth_errors: &errors.collect::<Vec<_>>(),
+            old_key_file: crate::keychain::vault_key_left(vault.root()),
+            unfinished: &vault.unfinished_locks(),
         },
-    )
+    ))
 }
 
-async fn api_get_proactive_alerts(State(st): State<AppState>) -> Response {
-    Json(compute_live_alerts(&st)).into_response()
+async fn after(app: AppState, change: impl FnOnce(&WorkspaceVault) -> Result<Value, Fault> + Send + 'static) -> Answer {
+    let state = app.clone();
+    app.work(move |v| {
+        let mut body = change(v)?;
+        body["ok"] = true.into();
+        body["alerts"] = alerts_now(&state, v);
+        Ok(Json(body))
+    })
+    .await
 }
 
-async fn api_dismiss_alert(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-) -> Response {
-    let vault = st.current_vault();
-    if let Err(e) = dismiss_alert(vault.root(), &id) {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
-    }
-    Json(json!({ "ok": true, "alerts": compute_live_alerts(&st) })).into_response()
+async fn alerts(State(app): App) -> Answer {
+    let state = app.clone();
+    app.work(move |v| Ok(Json(alerts_now(&state, v)))).await
 }
 
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct SnoozeReq {
-    #[serde(default = "default_snooze_minutes")]
+async fn dismiss(State(app): App, AxumPath(id): AxumPath<String>) -> Answer {
+    after(app, move |v| Ok(dismiss_alert(v.root(), &id).map(|_| json!({}))?)).await
+}
+
+#[derive(Deserialize)]
+struct Snooze {
     minutes: i64,
 }
 
-fn default_snooze_minutes() -> i64 {
-    240
+async fn snooze(State(app): App, AxumPath(id): AxumPath<String>, body: Option<Json<Snooze>>) -> Answer {
+    let minutes = body.map_or(240, |b| b.minutes);
+    after(app, move |v| Ok(snooze_alert(v.root(), &id, minutes).map(|_| json!({}))?)).await
 }
 
-async fn api_snooze_alert(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    body: Option<Json<SnoozeReq>>,
-) -> Response {
-    let mins = body.map(|b| b.minutes).unwrap_or(240);
-    let vault = st.current_vault();
-    if let Err(e) = snooze_alert(vault.root(), &id, mins) {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
-    }
-    Json(json!({ "ok": true, "alerts": compute_live_alerts(&st) })).into_response()
+async fn restore_alerts(State(app): App) -> Answer {
+    after(app, |v| Ok(restore_dismissed_alerts(v.root()).map(|_| json!({}))?)).await
 }
 
-async fn api_restore_alerts(State(st): State<AppState>) -> Response {
-    let vault = st.current_vault();
-    if let Err(e) = restore_dismissed_alerts(vault.root()) {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
-    }
-    Json(json!({ "ok": true, "alerts": compute_live_alerts(&st) })).into_response()
+async fn alert_preferences(State(app): App) -> Answer {
+    app.work(|v| Ok(Json(json!({ "preferences": load_alerts_state(v.root()).preferences })))).await
 }
 
-async fn api_get_alert_prefs(State(st): State<AppState>) -> Response {
-    let state = load_alerts_state(st.current_vault().root());
-    Json(json!({ "preferences": state.preferences })).into_response()
+async fn save_alert_preferences(State(app): App, Json(wanted): Json<AlertPreferences>) -> Answer {
+    after(app, move |v| Ok(json!({ "preferences": update_alert_preferences(v.root(), wanted)? }))).await
 }
 
-async fn api_save_alert_prefs(
-    State(st): State<AppState>,
-    Json(prefs): Json<AlertPreferences>,
-) -> Response {
-    let vault = st.current_vault();
-    match update_alert_preferences(vault.root(), prefs) {
-        Ok(saved) => Json(json!({
-            "ok": true,
-            "preferences": saved,
-            "alerts": compute_live_alerts(&st)
-        }))
-        .into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
-}
-
-async fn api_get_onboarding(State(st): State<AppState>) -> Response {
-    let state = load_onboarding_state(st.current_vault().root());
-    Json(state).into_response()
+async fn onboarding(State(app): App) -> Answer {
+    app.work(|v| Ok(Json(json!(load_onboarding_state(v.root()))))).await
 }
 
 #[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct CompleteOnboardingReq {
-    #[serde(default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+struct Finished {
     skipped: bool,
+    /// Where models may run: "on_device_only" or "cloud_enabled".
     selected_posture: Option<String>,
 }
 
-async fn api_complete_onboarding(
-    State(st): State<AppState>,
-    body: Option<Json<CompleteOnboardingReq>>,
-) -> Response {
-    let req = body.map(|b| b.0).unwrap_or_default();
-    let vault = st.current_vault();
-    if let Some(posture) = req.selected_posture.as_deref()
-        && matches!(posture, "on_device_only" | "cloud_enabled")
-    {
-        let mut priv_cfg = load_privacy_settings(vault.root());
-        priv_cfg.model_mode = posture.to_string();
-        let _ = save_privacy_settings(vault.root(), priv_cfg);
+async fn complete_onboarding(State(app): App, visit: Option<Extension<Visit>>, body: Option<Json<Value>>) -> Answer {
+    let done: Finished = body.map(|b| crate::reply::settings(b.0)).transpose()?.unwrap_or_default();
+    either(done.selected_posture.as_deref(), WHERE_MODELS_RUN)?;
+    // Anybody finishes setup. Saying where models run is the part that may be somebody else's.
+    if done.selected_posture.is_some() {
+        may_set(visit.as_ref())?;
     }
-    match save_onboarding_state(
-        vault.root(),
-        true,
-        req.skipped,
-        req.selected_posture.as_deref(),
-    ) {
-        Ok(saved) => Json(json!({ "ok": true, "onboarding": saved })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
+    let held = app.clone();
+    app.work(move |v| {
+        let mode = done.selected_posture.as_deref();
+        if let Some(mode) = mode {
+            let root = held.settings_root(v);
+            may_choose(&root, mode)?;
+            let settings = PrivacySettings { model_mode: mode.into(), ..load_privacy_settings(&root) };
+            choose(&root, v.root(), settings)?;
+        }
+        Ok(Json(json!({ "ok": true, "onboarding": save_onboarding_state(v.root(), true, done.skipped, mode)? })))
+    })
+    .await
 }
 
-async fn api_reset_onboarding(State(st): State<AppState>) -> Response {
-    let vault = st.current_vault();
-    match save_onboarding_state(vault.root(), false, false, None) {
-        Ok(saved) => Json(json!({ "ok": true, "onboarding": saved })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-    }
+async fn reset_onboarding(State(app): App) -> Answer {
+    app.work(|v| Ok(Json(json!({ "ok": true, "onboarding": save_onboarding_state(v.root(), false, false, None)? })))).await
 }
-
-
