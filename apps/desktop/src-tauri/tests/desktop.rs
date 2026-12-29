@@ -267,9 +267,7 @@ impl Desktop {
     }
 
     fn sync(&self, change: Value) {
-        let mut desk = json!({ "dock": null, "notch": false, "notchKey": null, "askKey": null, "askBeforeQuitting": true,
-            "badge": 0, "waiting": [], "working": [], "paused": false });
-        desk.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        let desk = desk_with(change);
         assert_eq!(self.run("main", &format!("return invoke('sync', {{ desk: {desk} }})")), json!([]));
     }
 
@@ -385,6 +383,13 @@ fn mercury(home: &Path) -> Command {
     command
 }
 
+/// The desk the interface sends, from the app's own type, with `change` laid over it.
+fn desk_with(change: Value) -> Value {
+    let mut desk = mercury_desktop::desk_at_rest();
+    desk.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+    desk
+}
+
 fn launch(home: &Path, site: &str) -> Child {
     mercury(home).env("MERCURY_DEV_URL", site).env("MERCURY_DEV_SITES", "1").spawn().unwrap()
 }
@@ -469,8 +474,7 @@ fn clicks_pass_through_the_empty_parts_of_a_floating_window() {
 fn shortcuts_open_the_notch_and_quick_ask_from_another_app() {
     let desktop = Desktop::start();
     // The window manager of these tests holds this one.
-    let taken = json!({ "dock": null, "notch": true, "notchKey": "Meta+KeyD", "askKey": null, "askBeforeQuitting": true,
-        "badge": 0, "waiting": [], "working": [], "paused": false });
+    let taken = desk_with(json!({ "notch": true, "notchKey": "Meta+KeyD" }));
     assert_eq!(desktop.run("main", &format!("return invoke('sync', {{ desk: {taken} }})")), json!(["Meta+KeyD"]));
     desktop.sync(json!({ "notch": true, "notchKey": "Alt+Space", "askKey": "Meta+Shift+Space" }));
     until("the notch", || visible("Agent activity"));
