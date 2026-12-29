@@ -9,6 +9,7 @@ mod brain_folder;
 pub mod brief;
 mod closed;
 pub mod connectors;
+pub mod context_pack;
 pub mod crypto;
 pub mod defense;
 pub mod embed;
@@ -31,6 +32,7 @@ mod names;
 mod places;
 pub mod privacy;
 pub mod reading;
+pub mod repo_context;
 pub mod search;
 pub mod seed;
 pub mod sensitive;
@@ -60,6 +62,10 @@ pub use connectors::{
 pub use archive::{Export, ZipImportReport};
 pub use brain_folder::{BRAIN_KEYS, BRAIN_MARK, BrainFolder, brain_keep, stamp_text};
 pub use closed::{Closed, Read, Readers};
+pub use context_pack::{
+    ContextPack, ContextPackRequest, ContradictionNote, PackedEntity, PackedEvidence, PackedModel,
+    RecallMetricsSnapshot, ReflectBrief, ReflectRequest, TemporalWindow, parse_temporal_window,
+};
 pub use crypto::{build_aad, decrypt_hkdf_with_aad, decrypt_note_body, encrypt_hkdf_with_aad, encrypt_note_body};
 pub use defense::{
     DefenseResult, ExcludedPassage, LocalFirewallPreview, ThreatFinding, count_invisible_smuggling, preview_privacy_firewall,
@@ -95,7 +101,8 @@ pub use meetings::{
     ActionEdit, CreateMeetingInput, MeetingActionItem, MeetingEdit, MeetingOntologyCandidate, MeetingRecord, TranscriptFacts,
     analyze_transcript,
 };
-pub use search::{IndexStats, SearchHit, SearchResults};
+pub use repo_context::{CodeSymbol, RepoCommit, RepoDoc, RepoSnapshot, inspect_repo};
+pub use search::{ChannelResults, IndexStats, SearchHit, SearchResults};
 pub use tidy::{TidyMove, TidyPlan, TidyResult};
 pub use lock::LockedEdit;
 pub use trash::TrashItem;

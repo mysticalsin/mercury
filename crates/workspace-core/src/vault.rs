@@ -179,6 +179,8 @@ struct Shared {
     cache_epoch: AtomicU64,
     overview_cache: Mutex<HashMap<(CacheKey, bool), Arc<crate::VaultOverview>>>,
     hindsight_cache: Mutex<HashMap<CacheKey, Arc<crate::HindsightGraphPayload>>>,
+    retrieval_graph_cache: Mutex<HashMap<CacheKey, Arc<crate::context_pack::RetrievalGraph>>>,
+    recall_metrics: Mutex<crate::context_pack::RecallMetrics>,
     warming: AtomicBool,
 }
 
@@ -349,6 +351,8 @@ impl WorkspaceVault {
                     cache_epoch: AtomicU64::new(0),
                     overview_cache: Mutex::default(),
                     hindsight_cache: Mutex::default(),
+                    retrieval_graph_cache: Mutex::default(),
+                    recall_metrics: Mutex::default(),
                     warming: AtomicBool::new(false),
                 });
                 open.insert(dir, Arc::downgrade(&shared));
@@ -465,6 +469,7 @@ impl WorkspaceVault {
             let _ = vault.shared.index.alone(|| vault.sync_index());
             let _ = vault.overview_arc(false);
             let _ = vault.hindsight_graph_arc();
+            let _ = vault.for_assistants().retrieval_graph_arc();
         });
         if spawned.is_err() {
             self.shared.warming.store(false, Ordering::Release);
@@ -1058,6 +1063,238 @@ impl WorkspaceVault {
             cache.clear();
         }
         cache.insert(key, value);
+    }
+
+    fn cached_retrieval_graph(&self, key: &CacheKey) -> Option<Arc<crate::context_pack::RetrievalGraph>> {
+        let mut cache = self.shared.retrieval_graph_cache.lock().expect("retrieval graph cache");
+        if self.shared.cache_epoch.load(Ordering::Acquire) != key.cache_epoch {
+            return None;
+        }
+        cache.retain(|k, _| k.cache_epoch == key.cache_epoch && k.sidecar == key.sidecar);
+        cache.get(key).cloned()
+    }
+
+    fn store_retrieval_graph(&self, key: CacheKey, value: Arc<crate::context_pack::RetrievalGraph>) {
+        let mut cache = self.shared.retrieval_graph_cache.lock().expect("retrieval graph cache");
+        if self.shared.cache_epoch.load(Ordering::Acquire) != key.cache_epoch {
+            return;
+        }
+        cache.retain(|k, _| k.cache_epoch == key.cache_epoch && k.sidecar == key.sidecar);
+        if cache.len() >= MAX_CACHE_ENTRIES && !cache.contains_key(&key) {
+            cache.clear();
+        }
+        cache.insert(key, value);
+    }
+
+    /// Cached `Arc`-backed uncapped `O(N)` `RetrievalGraph` plus cache-hit flag.
+    pub(crate) fn retrieval_graph_arc(&self) -> (Arc<crate::context_pack::RetrievalGraph>, bool) {
+        let key = self.cache_key();
+        if let Some(hit) = self.cached_retrieval_graph(&key) {
+            return (hit, true);
+        }
+        let (mut notes, tasks, mut meetings, mut skills, orbs, stamps, hidden, store_key) = {
+            let files = self.files();
+            let store_key = self.cache_key();
+            let stamps: HashMap<String, Stamp> = files.items.iter().map(|(rel, (stamp, _))| (rel.clone(), *stamp)).collect();
+            let hidden = self.hidden_titles(&files);
+            let (tasks, meetings, skills, orbs) = if self.only.is_some() {
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+            } else {
+                (self.tasks_in(&files), files.meetings(), files.skills(), self.orbs_in(&files).0)
+            };
+            (self.notes_in(&files), tasks, meetings, skills, orbs, stamps, hidden, store_key)
+        };
+        if let Some(titles) = &hidden {
+            for note in &mut notes {
+                titles.hide(&mut note.title);
+                titles.hide(&mut note.body);
+                for link in &mut note.outgoing_links {
+                    titles.hide(link);
+                }
+            }
+            for meeting in &mut meetings {
+                titles.hide(&mut meeting.title);
+                titles.hide(&mut meeting.summary);
+                titles.hide(&mut meeting.transcript);
+                for d in &mut meeting.decisions {
+                    titles.hide(d);
+                }
+                for r in &mut meeting.risks {
+                    titles.hide(r);
+                }
+            }
+            for skill in &mut skills {
+                titles.hide(&mut skill.name);
+                titles.hide(&mut skill.description);
+                titles.hide(&mut skill.body);
+            }
+        }
+        let graph = Arc::new(crate::context_pack::RetrievalGraph::build(&notes, &meetings, &tasks, &orbs, &skills, &stamps, store_key.today));
+        self.store_retrieval_graph(store_key, Arc::clone(&graph));
+        (graph, false)
+    }
+
+    fn verify_live_path(&self, rel: &str, cached_stamp: Option<Stamp>) -> crate::context_pack::LivePathStatus {
+        use crate::context_pack::LivePathStatus;
+        let disk_stamp = Stamp::at(&self.root.join(rel));
+        if cached_stamp.is_some() && disk_stamp == cached_stamp {
+            return LivePathStatus::Fresh;
+        }
+        if disk_stamp.is_none() {
+            {
+                let mut files = self.shared.files.lock().expect("vault files");
+                files.items.remove(rel);
+            }
+            let _ = self.shared.index.remove(rel);
+            self.bump_cache_epoch();
+            return LivePathStatus::Drop;
+        }
+        match self.reload(rel) {
+            Ok(item) => {
+                let _ = self.index_file(rel, Some(&item));
+                match item {
+                    Item::Note(n) => {
+                        if n.locked
+                            || !self.chosen_here(&n)
+                            || self.closed_here().is_some_and(|closed| closed.note(&n))
+                        {
+                            LivePathStatus::Drop
+                        } else {
+                            LivePathStatus::Updated {
+                                title: n.title.clone(),
+                                body: n.body.clone(),
+                                updated_at: n.updated.clone(),
+                            }
+                        }
+                    }
+                    Item::Meeting(m) => {
+                        let body = if m.summary.is_empty() {
+                            m.transcript.clone()
+                        } else if m.transcript.is_empty() {
+                            m.summary.clone()
+                        } else {
+                            format!("{}\n{}", m.summary, m.transcript)
+                        };
+                        LivePathStatus::Updated { title: m.title.clone(), body, updated_at: m.updated.clone() }
+                    }
+                    Item::Task(t) => LivePathStatus::Updated { title: t.title.clone(), body: t.body.clone(), updated_at: t.updated.clone() },
+                    Item::Skill(s) => LivePathStatus::Updated { title: s.name.clone(), body: format!("{}\n{}", s.description, s.body), updated_at: String::new() },
+                    Item::Orb(o) => LivePathStatus::Updated { title: o.name.clone(), body: o.instructions.clone(), updated_at: o.updated.clone() },
+                    _ => LivePathStatus::Drop,
+                }
+            }
+            Err(FormatError::Unavailable(_)) if self.for_assistants => LivePathStatus::Drop,
+            Err(FormatError::NotFound(_)) => {
+                {
+                    let mut files = self.shared.files.lock().expect("vault files");
+                    files.items.remove(rel);
+                }
+                let _ = self.shared.index.remove(rel);
+                self.bump_cache_epoch();
+                LivePathStatus::Drop
+            }
+            Err(_) => {
+                if self.for_assistants { LivePathStatus::Drop } else { LivePathStatus::Fresh }
+            }
+        }
+    }
+
+    /// Runs 4-way Hindsight recall over the vault with no external repository overlay.
+    pub fn context_pack(&self, req: crate::ContextPackRequest) -> crate::ContextPack {
+        self.context_pack_with_repos(req, &[])
+    }
+
+    /// Runs 4-way Hindsight recall (BM25 + Model2Vec Vector + 1–2 hop Graph + Temporal/Authority),
+    /// ephemeral `RepoSnapshot` fusion, per-hit `Stamp::at` freshness verification, MMR diversity
+    /// reranking, prompt-injection quarantine, and secret scrubbing.
+    pub fn context_pack_with_repos(&self, req: crate::ContextPackRequest, repos: &[crate::RepoSnapshot]) -> crate::ContextPack {
+        let started = std::time::Instant::now();
+        let index = &self.shared.index;
+        if !index.is_ready() {
+            let _ = self.sync_index();
+        } else if index.synced.lock().expect("index lock").is_none_or(|at| at.elapsed() > STALE) {
+            let vault = self.clone();
+            std::thread::spawn(move || vault.shared.index.alone(|| vault.sync_index()));
+        }
+
+        let (graph, cache_hit) = self.retrieval_graph_arc();
+        let today = self.today();
+        let tw = crate::context_pack::parse_temporal_window(&req.query, today);
+        let lexical_query = crate::context_pack::clean_lexical_query(&req.query, tw.as_ref());
+        let base_limit = req.max_items.clamp(1, 40).saturating_mul(4).clamp(40, 120);
+        let channel_limit = if self.only.is_some() {
+            10_000
+        } else if self.closed_here().is_some() {
+            base_limit.saturating_mul(2).saturating_add(40)
+        } else {
+            base_limit
+        };
+        let channels = index.search_channels(&lexical_query, channel_limit);
+        let hidden = if self.for_assistants {
+            let files = self.shared.files.lock().expect("vault files");
+            self.hidden_titles(&files)
+        } else {
+            None
+        };
+
+        let mut pack = crate::context_pack::build_context_pack(
+            &graph,
+            &channels,
+            repos,
+            &req,
+            today,
+            |rel, stamp| self.verify_live_path(rel, stamp),
+            |text| {
+                if let Some(titles) = &hidden {
+                    titles.hide(text);
+                }
+            },
+        );
+        let total_ms = started.elapsed().as_secs_f64() * 1000.0;
+        pack.elapsed_ms = total_ms;
+        self.shared.recall_metrics.lock().expect("recall metrics").record(total_ms, cache_hit);
+        pack
+    }
+
+    /// Synthesizes a grounded Hindsight `ReflectBrief` for a topic across World facts,
+    /// Experiences, Observations, Mental Models, active decisions, open risks, and contradictions.
+    pub fn reflect_context(&self, req: crate::ReflectRequest, repos: &[crate::RepoSnapshot]) -> crate::ReflectBrief {
+        let pack = self.context_pack_with_repos(
+            crate::ContextPackRequest {
+                query: req.topic.clone(),
+                token_budget: req.token_budget,
+                domain: req.domain.clone(),
+                max_items: 16,
+                include_graph: true,
+                format: req.format.clone(),
+            },
+            repos,
+        );
+        let (graph, _) = self.retrieval_graph_arc();
+        let hidden = if self.for_assistants {
+            let files = self.shared.files.lock().expect("vault files");
+            self.hidden_titles(&files)
+        } else {
+            None
+        };
+        crate::context_pack::build_reflect_brief(&graph, pack, &req, |text| {
+            if let Some(titles) = &hidden {
+                titles.hide(text);
+            }
+        })
+    }
+
+    /// Returns Hindsight recall latency percentiles, cache hit/miss counts, and visible graph stats.
+    /// Never discloses locked or agent-closed note counts.
+    pub fn recall_metrics(&self) -> crate::RecallMetricsSnapshot {
+        let (graph, _) = self.retrieval_graph_arc();
+        let indexed_docs = if self.for_assistants || self.agents || self.only.is_some() {
+            graph.node_count()
+        } else {
+            self.shared.index.len().max(graph.node_count())
+        };
+        let metrics = self.shared.recall_metrics.lock().expect("recall metrics");
+        metrics.snapshot(self.search_engine(), indexed_docs, &graph)
     }
 
     /// Everything the main window needs, computed from what is in the vault now.
@@ -2516,23 +2753,32 @@ pub(crate) mod tests {
         write(&vault, "Plan", "initial");
         let stale_ov = vault.overview_arc(false);
         let stale_hg = vault.hindsight_graph_arc();
+        let (stale_rg, hit_cold) = vault.retrieval_graph_arc();
+        assert!(!hit_cold);
         let stale_key = vault.cache_key();
 
         // Advance epoch and cache fresh entries under the newer epoch.
         write(&vault, "Second", "newer");
         let fresh_ov = vault.overview_arc(false);
         let fresh_hg = vault.hindsight_graph_arc();
+        let (fresh_rg, hit_after_write) = vault.retrieval_graph_arc();
+        assert!(!hit_after_write);
         assert!(!Arc::ptr_eq(&stale_ov, &fresh_ov));
         assert!(!Arc::ptr_eq(&stale_hg, &fresh_hg));
+        assert!(!Arc::ptr_eq(&stale_rg, &fresh_rg));
 
         // A late-arriving lookup or store from the older epoch must not evict the newer epoch entries.
         assert!(vault.cached_overview(&(stale_key, false)).is_none());
         assert!(vault.cached_hindsight(&stale_key).is_none());
+        assert!(vault.cached_retrieval_graph(&stale_key).is_none());
         vault.store_overview((stale_key, false), Arc::clone(&stale_ov));
         vault.store_hindsight(stale_key, Arc::clone(&stale_hg));
+        vault.store_retrieval_graph(stale_key, Arc::clone(&stale_rg));
 
         assert!(Arc::ptr_eq(&fresh_ov, &vault.overview_arc(false)));
         assert!(Arc::ptr_eq(&fresh_hg, &vault.hindsight_graph_arc()));
+        let (again_rg, hit_warm) = vault.retrieval_graph_arc();
+        assert!(hit_warm && Arc::ptr_eq(&fresh_rg, &again_rg));
 
         // A sidecar change without an epoch bump evicts prior sidecar entries on the next store.
         let mut sf = crate::load_smart_folders(vault.root()).remove(0);

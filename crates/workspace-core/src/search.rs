@@ -47,6 +47,17 @@ pub struct SearchResults {
     pub results: Vec<SearchHit>,
 }
 
+/// Separate ranked results from BM25 and on-device vector channels for multi-way RRF fusion.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelResults {
+    /// "keyword", or "hybrid" when the on-device model took part.
+    pub engine: String,
+    pub elapsed_ms: f64,
+    pub bm25: Vec<SearchHit>,
+    pub vector: Vec<SearchHit>,
+}
+
 /// One searchable document.
 #[derive(Debug, Clone, Default)]
 pub struct Doc {
@@ -397,6 +408,39 @@ impl Index {
         order.sort_by(|a, b| scores[b].total_cmp(&scores[a]));
         let results = order.iter().take(limit).filter_map(|row| hit(&db, *row, scores[row], &words).ok()).collect();
         SearchResults { engine: self.engine().into(), elapsed_ms: started.elapsed().as_secs_f64() * 1000.0, results }
+    }
+
+    /// Returns ranked BM25 lexical hits and on-device Model2Vec vector hits separately
+    /// so higher-level 4-way Hindsight fusion can combine them with graph & temporal channels.
+    pub fn search_channels(&self, query: &str, limit: usize) -> ChannelResults {
+        let started = Instant::now();
+        let engine = self.engine().to_string();
+        if limit == 0 || query.trim().is_empty() {
+            return ChannelResults { engine, elapsed_ms: started.elapsed().as_secs_f64() * 1000.0, bm25: Vec::new(), vector: Vec::new() };
+        }
+        let words = words(query);
+        let vec_rows = self.by_meaning(query, limit);
+        let db = self.read.lock().expect("index lock");
+        let bm25_rows = if words.is_empty() { Vec::new() } else { self.by_word(&db, &words, limit).unwrap_or_default() };
+        let mut hydrated: HashMap<i64, SearchHit> = HashMap::with_capacity(bm25_rows.len() + vec_rows.len());
+        let mut hydrate = |rows: &[i64]| -> Vec<SearchHit> {
+            let mut out = Vec::with_capacity(rows.len());
+            for (rank, &row) in rows.iter().enumerate() {
+                let rrf = 1.0 / (FUSION + rank as f64 + 1.0);
+                if let Some(base) = hydrated.get(&row) {
+                    let mut cloned = base.clone();
+                    cloned.score = rrf;
+                    out.push(cloned);
+                } else if let Ok(found) = hit(&db, row, rrf, &words) {
+                    hydrated.insert(row, found.clone());
+                    out.push(found);
+                }
+            }
+            out
+        };
+        let bm25 = hydrate(&bm25_rows);
+        let vector = hydrate(&vec_rows);
+        ChannelResults { engine, elapsed_ms: started.elapsed().as_secs_f64() * 1000.0, bm25, vector }
     }
 
     fn by_meaning(&self, query: &str, limit: usize) -> Vec<i64> {
@@ -852,5 +896,22 @@ mod tests {
         assert_eq!(index.vectors.read().unwrap().docs.len(), 2);
         let stored: Vec<u8> = index.read.lock().unwrap().query_row("SELECT data FROM vectors LIMIT 1", [], |r| r.get(0)).unwrap();
         assert_eq!(stored.len(), 4, "one signed byte per dimension");
+    }
+
+    #[test]
+    fn search_channels_separates_bm25_and_vector_hits() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path()).unwrap();
+        index.use_model(embed::tests::tiny());
+        for d in [doc("a", "Club", "fitness club"), doc("b", "Invoice", "pay the bill"), doc("c", "Gym", "gym")] {
+            index.put(&d).unwrap();
+        }
+        let channels = index.search_channels("gym", 5);
+        assert_eq!(channels.engine, "hybrid");
+        assert_eq!(channels.bm25.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["c"]);
+        let vec_ids: Vec<&str> = channels.vector.iter().map(|h| h.id.as_str()).collect();
+        assert!(vec_ids.contains(&"c") && vec_ids.contains(&"a"), "vector channel must find semantic match a: {vec_ids:?}");
+        assert!(index.search_channels("   ", 5).bm25.is_empty());
+        assert!(index.search_channels("gym", 0).bm25.is_empty());
     }
 }

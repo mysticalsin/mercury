@@ -14,6 +14,7 @@ mod locks;
 mod meetings;
 mod notes;
 mod programs;
+mod recall_eval;
 mod review;
 mod tidy;
 mod words;

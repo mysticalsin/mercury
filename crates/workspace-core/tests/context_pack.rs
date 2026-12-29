@@ -1,7 +1,12 @@
 use std::fs;
+use std::path::Path;
+use std::process::Command;
 use std::sync::Arc;
 
-use workspace_core::{NoteEdit, WorkspaceVault, load_smart_folders, save_smart_folder};
+use chrono::NaiveDate;
+use workspace_core::{
+    ContextPackRequest, CreateMeetingInput, NoteEdit, ReflectRequest, WorkspaceVault, inspect_repo, load_smart_folders, save_smart_folder,
+};
 
 fn empty_vault() -> (tempfile::TempDir, WorkspaceVault) {
     let dir = tempfile::tempdir().unwrap();
@@ -186,4 +191,538 @@ fn batched_rename_folder_moves_fifty_notes_preserving_links_closed_and_locked_st
     let hits = vault.search("Spec 49", 5);
     assert!(hits.iter().any(|hit| hit.id == notes[49].id && hit.path == "Notes/Platform/Spec 49.md"), "expected Spec 49 in Platform: {hits:?}");
     assert!(hits.iter().all(|hit| !hit.path.starts_with("Notes/Eng/")), "no stale Eng paths in index: {hits:?}");
+}
+
+fn init_test_git_repo(root: &Path) {
+    fs::create_dir_all(root).unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Mercury Test")
+            .env("GIT_AUTHOR_EMAIL", "test@mercury.local")
+            .env("GIT_COMMITTER_NAME", "Mercury Test")
+            .env("GIT_COMMITTER_EMAIL", "test@mercury.local")
+            .output()
+            .expect("git must be installed");
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    run(&["init", "-b", "main"]);
+    run(&["config", "user.name", "Mercury Test"]);
+    run(&["config", "user.email", "test@mercury.local"]);
+}
+
+#[test]
+fn context_pack_lifts_one_hop_wikilink_adr_with_zero_shared_keywords() {
+    let (_dir, vault) = empty_vault();
+    let adr = vault
+        .save_note(NoteEdit {
+            title: Some("ADR-091 Token Bucket Cap".into()),
+            body: Some("Enforce 200 requests per second burst ceiling using lock-free atomic counters.".into()),
+            tags: Some(vec!["engineering".into(), "adr".into()]),
+            ..Default::default()
+        })
+        .unwrap();
+    vault
+        .save_note(NoteEdit {
+            title: Some("Checkout Latency Investigation".into()),
+            body: Some("Checkout p99 spiked during flash sales. Mitigation governs throttling in [[ADR-091 Token Bucket Cap]].".into()),
+            tags: Some(vec!["engineering".into()]),
+            ..Default::default()
+        })
+        .unwrap();
+    vault.sync_index().unwrap();
+
+    let pack = vault.for_assistants().context_pack(ContextPackRequest {
+        query: "checkout latency flash sales".into(),
+        ..Default::default()
+    });
+    assert!(pack.channels_used.iter().any(|c| c == "graph"), "graph channel should participate: {:?}", pack.channels_used);
+    let lifted = pack.evidence.iter().find(|e| e.id == adr.id).expect("1-hop wikilink ADR with zero shared keywords must be lifted");
+    assert_eq!(lifted.hop, 1, "expected 1-hop graph lift: {lifted:?}");
+    assert!(lifted.channels.iter().any(|c| c == "graph"), "expected graph provenance: {:?}", lifted.channels);
+    assert!(lifted.via.as_deref().unwrap_or("").to_lowercase().contains("wikilink"));
+    assert!(pack.formatted_prompt.contains("<mercury_context"));
+    assert!(pack.formatted_prompt.contains("</mercury_context>"));
+}
+
+#[test]
+fn context_pack_detects_bitemporal_supersession_and_contradictions() {
+    let (_dir, vault) = empty_vault();
+    let old_adr = vault
+        .save_note(NoteEdit {
+            title: Some("ADR-019 Session Cookie Storage".into()),
+            body: Some("Store user sessions in Redis cluster for Session Gateway.".into()),
+            tags: Some(vec!["engineering".into(), "adr".into()]),
+            created: Some("2026-09-01T10:00:00Z".into()),
+            updated: Some("2026-09-01T10:00:00Z".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let new_adr = vault
+        .save_note(NoteEdit {
+            title: Some("ADR-042 SQLite WAL Session Storage".into()),
+            body: Some("ADR-042 supersedes ADR-019 for Session Gateway. Store signed sessions in local SQLite WAL instead of Redis cluster.".into()),
+            tags: Some(vec!["engineering".into(), "adr".into()]),
+            created: Some("2026-12-15T10:00:00Z".into()),
+            updated: Some("2026-12-15T10:00:00Z".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    vault.sync_index().unwrap();
+
+    let pack = vault.for_assistants().context_pack(ContextPackRequest {
+        query: "Session Gateway storage ADR-019".into(),
+        ..Default::default()
+    });
+    assert!(!pack.contradictions.is_empty(), "expected supersession contradiction: {pack:?}");
+    let c = &pack.contradictions[0];
+    assert_eq!(c.older_id, old_adr.id);
+    assert_eq!(c.newer_id, new_adr.id);
+    assert!(c.older_title.contains("ADR-019"));
+    assert!(c.newer_title.contains("ADR-042"));
+
+    let new_pos = pack.evidence.iter().position(|e| e.id == new_adr.id).expect("newer ADR-042 must be present");
+    let old_pos = pack.evidence.iter().position(|e| e.id == old_adr.id).expect("older ADR-019 should still appear as superseded context");
+    assert!(new_pos < old_pos, "newer superseding ADR-042 (pos {new_pos}) must rank ahead of superseded ADR-019 (pos {old_pos})");
+    assert_eq!(pack.evidence[old_pos].superseded_by.as_deref(), Some("ADR-042 SQLite WAL Session Storage"));
+}
+
+#[test]
+fn context_pack_calibrates_epistemic_confidence_and_missing_entities() {
+    let (_dir, vault) = empty_vault();
+    vault
+        .save_note(NoteEdit {
+            title: Some("Billing Engine Architecture".into()),
+            body: Some("Billing Engine processes invoices via deterministic ledger writes.".into()),
+            tags: Some(vec!["engineering".into()]),
+            ..Default::default()
+        })
+        .unwrap();
+    vault.sync_index().unwrap();
+
+    let grounded = vault.for_assistants().context_pack(ContextPackRequest {
+        query: "Billing Engine ledger invoices".into(),
+        ..Default::default()
+    });
+    assert!(matches!(grounded.confidence.as_str(), "high" | "medium"), "expected grounded confidence: {:?}", grounded.confidence);
+    assert!(grounded.missing_entities.is_empty(), "expected no missing entities: {:?}", grounded.missing_entities);
+
+    let missing = vault.for_assistants().context_pack(ContextPackRequest {
+        query: "What is our SLA for Project ZephyrQuantum and KestrelDB?".into(),
+        ..Default::default()
+    });
+    assert_eq!(missing.confidence, "low", "unknown entity query must report low confidence");
+    assert!(
+        missing.missing_entities.iter().any(|e| e.contains("ZephyrQuantum")),
+        "expected ZephyrQuantum in missing_entities: {:?}",
+        missing.missing_entities
+    );
+}
+
+#[test]
+fn context_pack_parses_temporal_window_without_misparsing_adr_numbers_and_clamps_bounds() {
+    let (_dir, vault) = empty_vault();
+    let today = NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+    let dated_vault = vault.on_day(Some(today)).for_assistants();
+
+    let old_note = vault
+        .save_note(NoteEdit {
+            title: Some("Deployment Incident Old".into()),
+            body: Some("Deployment pipeline stalled during October release rollback.".into()),
+            created: Some("2026-10-05T10:00:00Z".into()),
+            updated: Some("2026-10-05T10:00:00Z".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let recent_note = vault
+        .save_note(NoteEdit {
+            title: Some("Deployment Incident Recent".into()),
+            body: Some("Deployment pipeline stalled during December release rollback.".into()),
+            created: Some("2026-12-26T10:00:00Z".into()),
+            updated: Some("2026-12-26T10:00:00Z".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    vault
+        .save_note(NoteEdit {
+            title: Some("ADR-042 Pure Rust Index".into()),
+            body: Some("ADR-042 specifies SQLite WAL mode with FTS5 postings.".into()),
+            created: Some("2026-12-20T10:00:00Z".into()),
+            updated: Some("2026-12-20T10:00:00Z".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    vault.sync_index().unwrap();
+
+    // "last week" sets temporal window [2026-12-22, 2026-12-29] and promotes recent_note over old_note.
+    let recent_pack = dated_vault.context_pack(ContextPackRequest {
+        query: "deployment pipeline stalled last week".into(),
+        ..Default::default()
+    });
+    let tw = recent_pack.temporal_window.as_ref().expect("last week should produce a TemporalWindow");
+    assert_eq!(tw.start.as_deref(), Some("2026-12-22"));
+    assert_eq!(tw.end.as_deref(), Some("2026-12-29"));
+    assert_eq!(recent_pack.evidence[0].id, recent_note.id, "in-window note must outrank older note ({})", old_note.id);
+
+    // ADR-042 must NOT be misparsed as a temporal year/date window.
+    let adr_pack = dated_vault.context_pack(ContextPackRequest {
+        query: "ADR-042 SQLite WAL".into(),
+        ..Default::default()
+    });
+    assert!(adr_pack.temporal_window.is_none(), "ADR-042 must never be misparsed as a year/date: {:?}", adr_pack.temporal_window);
+
+    // Extreme budgets (0 / 999_999), max_items (0 / 500), and empty/punctuation queries must clamp & never panic.
+    let tiny = dated_vault.context_pack(ContextPackRequest {
+        query: "   !!! ??? --- ".into(),
+        token_budget: 0,
+        max_items: 0,
+        format: "xml".into(),
+        ..Default::default()
+    });
+    assert_eq!(tiny.token_budget, 256);
+    assert_eq!(tiny.format, "xml");
+    assert!(tiny.evidence.is_empty());
+    assert_eq!(tiny.confidence, "low");
+    assert!(tiny.formatted_prompt.contains("<mercury_context"));
+
+    let huge = dated_vault.context_pack(ContextPackRequest {
+        query: "ADR-042".into(),
+        token_budget: 999_999,
+        max_items: 500,
+        ..Default::default()
+    });
+    assert_eq!(huge.token_budget, 16_000);
+    assert!(huge.evidence.len() <= 40);
+}
+
+#[test]
+fn context_pack_mmr_diversity_prevents_near_duplicates_crowding_out_distinct_sources() {
+    let (_dir, vault) = empty_vault();
+    // 3 near-duplicate chunks repeating almost identical text about Kafka consumer lag.
+    for idx in 1..=3 {
+        vault
+            .save_note(NoteEdit {
+                title: Some(format!("Kafka Lag Draft {idx}")),
+                body: Some(format!(
+                    "Kafka consumer lag alert runbook: restart consumer group workers when partition offset lag exceeds ten thousand messages in production cluster v{idx}."
+                )),
+                tags: Some(vec!["engineering".into()]),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    // Distinct complementary source on the same query with genuinely different architectural context.
+    let distinct = vault
+        .save_note(NoteEdit {
+            title: Some("Kafka Partition Rebalance Architecture".into()),
+            body: Some(
+                "Cooperative sticky assignor eliminates stop-the-world pauses during broker rolling upgrades and prevents consumer lag spikes across payment partitions.".into(),
+            ),
+            tags: Some(vec!["engineering".into(), "architecture".into()]),
+            ..Default::default()
+        })
+        .unwrap();
+    vault.sync_index().unwrap();
+
+    let pack = vault.for_assistants().context_pack(ContextPackRequest {
+        query: "Kafka consumer lag partition".into(),
+        max_items: 2,
+        ..Default::default()
+    });
+    assert_eq!(pack.evidence.len(), 2, "expected 2 evidence items: {:?}", pack.evidence);
+    assert!(
+        pack.evidence.iter().any(|e| e.id == distinct.id),
+        "MMR diversity must keep distinct architecture note in top 2 instead of returning two near-duplicate drafts: {:?}",
+        pack.evidence.iter().map(|e| &e.title).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn reflect_context_synthesizes_grounded_brief_with_citations_and_contradictions() {
+    let (_dir, vault) = empty_vault();
+    vault
+        .save_note(NoteEdit {
+            title: Some("ADR-011 Legacy Polling".into()),
+            body: Some("Use 5 second full-workspace polling for Desktop Sync.".into()),
+            created: Some("2026-08-10T10:00:00Z".into()),
+            updated: Some("2026-08-10T10:00:00Z".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    vault
+        .save_note(NoteEdit {
+            title: Some("ADR-055 Incremental Delta Sync".into()),
+            body: Some("ADR-055 supersedes ADR-011 for Desktop Sync. Use revision-based incremental delta sync instead of full polling.".into()),
+            created: Some("2026-12-20T10:00:00Z".into()),
+            updated: Some("2026-12-20T10:00:00Z".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    vault
+        .create_meeting(CreateMeetingInput {
+            title: "Desktop Sync Architecture Review".into(),
+            transcript: "Decision: Ship incremental delta sync in Q4 for Desktop Sync.\nRisk: Out-of-order delta revisions could drop updates if not guarded.\n".into(),
+            attendees: vec!["Alice Chen".into(), "Bob Park".into()],
+            department: Some("Engineering".into()),
+            duration_minutes: Some(30),
+            date: Some("2026-12-22".into()),
+            recording: None,
+        })
+        .unwrap();
+    vault.sync_index().unwrap();
+
+    let brief = vault.for_assistants().reflect_context(
+        ReflectRequest {
+            topic: "Desktop Sync".into(),
+            domain: Some("engineering".into()),
+            ..Default::default()
+        },
+        &[],
+    );
+    assert!(!brief.summary.is_empty());
+    assert!(!brief.world_facts.is_empty(), "expected world_facts in reflect brief");
+    assert!(!brief.experiences.is_empty(), "expected meeting experience in reflect brief");
+    assert!(!brief.decisions.is_empty(), "expected decisions in reflect brief");
+    assert!(!brief.open_risks.is_empty(), "expected open_risks from meeting");
+    assert!(!brief.contradictions.is_empty(), "expected ADR-055 superseding ADR-011 contradiction");
+    assert!(!brief.citations.is_empty());
+    assert!(brief.formatted_prompt.contains("[1]"));
+    assert!(brief.formatted_prompt.contains("<mercury_context"));
+
+    // Confirm zero locked-note count disclosure fields anywhere in serialized output.
+    let json = serde_json::to_string(&brief).unwrap();
+    assert!(!json.contains("lockedExcluded") && !json.contains("lockedNotes"));
+}
+
+#[test]
+fn repo_context_inspects_git_docs_and_symbols_while_rejecting_escaping_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // Non-git directory degrades cleanly to None.
+    let non_git = dir.path().join("plain");
+    fs::create_dir_all(&non_git).unwrap();
+    assert!(inspect_repo(&non_git).is_none(), "non-git directory must return None");
+
+    // Outside secret file targeted by an escaping symlink inside the repo.
+    let outside_secret = dir.path().join("outside_secret.md");
+    fs::write(&outside_secret, "TOP_SECRET_OUTSIDE_SYMLINK_PAYLOAD").unwrap();
+    let outside_rs = dir.path().join("outside.rs");
+    fs::write(&outside_rs, "pub fn leaked_outside_symbol() {}\n").unwrap();
+
+    let repo = dir.path().join("sample-repo");
+    init_test_git_repo(&repo);
+    fs::write(repo.join("AGENTS.md"), "# Agent Rules\nPure Rust core with zero unsafe.\n").unwrap();
+    fs::create_dir_all(repo.join("docs/adr")).unwrap();
+    fs::write(repo.join("docs/adr/ADR-077-worktrees.md"), "# ADR-077 Worktrees\nIsolate parallel agents in git worktrees.\n").unwrap();
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::write(
+        repo.join("src/engine.rs"),
+        "pub struct RecallEngine {\n    pub budget: usize,\n}\n\npub fn compute_rrf_score(rank: usize) -> f64 {\n    1.0 / (60.0 + rank as f64)\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("src/inspector.ts"),
+        "export interface ContextPackView {\n  query: string;\n}\n\nexport function renderRecallInspector(view: ContextPackView) {\n  return view.query;\n}\n",
+    )
+    .unwrap();
+    // Ignored build directories must be skipped.
+    fs::create_dir_all(repo.join("target/debug")).unwrap();
+    fs::write(repo.join("target/debug/generated.rs"), "pub fn ignored_target_symbol() {}\n").unwrap();
+    fs::create_dir_all(repo.join("node_modules/pkg")).unwrap();
+    fs::write(repo.join("node_modules/pkg/index.ts"), "export function ignoredNodeModulesSymbol() {}\n").unwrap();
+
+    // Commit initial files.
+    let commit_out = Command::new("git")
+        .current_dir(&repo)
+        .args(["add", "AGENTS.md", "docs/adr/ADR-077-worktrees.md", "src/engine.rs", "src/inspector.ts"])
+        .output()
+        .unwrap();
+    assert!(commit_out.status.success());
+    let commit_out = Command::new("git")
+        .current_dir(&repo)
+        .args(["commit", "-m", "feat: add RecallEngine and ADR-077"])
+        .env("GIT_AUTHOR_NAME", "Mercury Test")
+        .env("GIT_AUTHOR_EMAIL", "test@mercury.local")
+        .env("GIT_COMMITTER_NAME", "Mercury Test")
+        .env("GIT_COMMITTER_EMAIL", "test@mercury.local")
+        .output()
+        .unwrap();
+    assert!(commit_out.status.success());
+
+    // Create escaping symlinks for both docs and source files.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside_secret, repo.join("CLAUDE.md")).unwrap();
+        std::os::unix::fs::symlink(&outside_secret, repo.join("docs/adr/ADR-999-escape.md")).unwrap();
+        std::os::unix::fs::symlink(&outside_rs, repo.join("src/escaped.rs")).unwrap();
+    }
+
+    let snap = inspect_repo(&repo).expect("valid git repo must yield RepoSnapshot");
+    assert_eq!(snap.branch, "main");
+    assert_eq!(snap.recent_commits.len(), 1);
+    assert!(snap.recent_commits[0].subject.contains("RecallEngine"));
+    assert!(snap.docs.iter().any(|d| d.path == "AGENTS.md"));
+    assert!(snap.docs.iter().any(|d| d.path == "docs/adr/ADR-077-worktrees.md"));
+
+    // Verify Rust & TS CodeSymbol extraction with accurate 1-based line numbers.
+    let rust_struct = snap.symbols.iter().find(|s| s.name == "RecallEngine" && s.kind == "struct").expect("RecallEngine struct");
+    assert_eq!(rust_struct.path, "src/engine.rs");
+    assert_eq!(rust_struct.line, 1);
+    let rust_fn = snap.symbols.iter().find(|s| s.name == "compute_rrf_score" && s.kind == "fn").expect("compute_rrf_score fn");
+    assert_eq!(rust_fn.line, 5);
+    let ts_fn = snap.symbols.iter().find(|s| s.name == "renderRecallInspector").expect("renderRecallInspector ts fn");
+    assert_eq!(ts_fn.path, "src/inspector.ts");
+    assert_eq!(ts_fn.line, 5);
+
+    // Verify ignored dirs & escaping symlinks were rejected.
+    assert!(!snap.symbols.iter().any(|s| s.name == "ignored_target_symbol"));
+    assert!(!snap.symbols.iter().any(|s| s.name == "ignoredNodeModulesSymbol"));
+    assert!(!snap.symbols.iter().any(|s| s.name == "leaked_outside_symbol"));
+    let serialized = serde_json::to_string(&snap).unwrap();
+    assert!(!serialized.contains("TOP_SECRET_OUTSIDE_SYMLINK_PAYLOAD"));
+}
+
+#[test]
+fn context_pack_drops_externally_deleted_and_locked_files_within_stale_window() {
+    let (_dir, vault) = empty_vault();
+    let doomed = vault
+        .save_note(NoteEdit {
+            title: Some("Ephemeral Runbook".into()),
+            body: Some("QuartzCobalt emergency database recovery runbook.".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let locked_later = vault
+        .save_note(NoteEdit {
+            title: Some("Private Equity Terms".into()),
+            body: Some("AmberVelvet term sheet valuation waterfall.".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    vault.sync_index().unwrap();
+
+    // Warm assistant retrieval graph & confirm both notes are initially found.
+    let outside = vault.for_assistants();
+    let warm1 = outside.context_pack(ContextPackRequest {
+        query: "QuartzCobalt recovery".into(),
+        ..Default::default()
+    });
+    assert!(warm1.evidence.iter().any(|e| e.id == doomed.id));
+    let warm2 = outside.context_pack(ContextPackRequest {
+        query: "AmberVelvet waterfall".into(),
+        ..Default::default()
+    });
+    assert!(warm2.evidence.iter().any(|e| e.id == locked_later.id));
+
+    // Externally delete doomed file AND externally rewrite locked_later as locked on disk
+    // WITHOUT calling vault.look(), well within the 2-second STALE cache window.
+    fs::remove_file(vault.root().join(&doomed.path)).unwrap();
+    fs::write(
+        vault.root().join(&locked_later.path),
+        format!(
+            "---\nid: {:?}\ntitle: \"Private Equity Terms\"\nlocked: true\nencrypted_blob: \"rain-lock:v1:stub\"\n---\n\n[Locked Note]\n",
+            locked_later.id
+        ),
+    )
+    .unwrap();
+
+    let after_delete = outside.context_pack(ContextPackRequest {
+        query: "QuartzCobalt recovery".into(),
+        ..Default::default()
+    });
+    assert!(
+        !after_delete.evidence.iter().any(|e| e.id == doomed.id),
+        "externally deleted file must be dropped immediately via Stamp::at within 2s STALE window"
+    );
+    assert!(!after_delete.formatted_prompt.contains("Ephemeral Runbook"));
+    assert!(!after_delete.formatted_prompt.contains("emergency database recovery"));
+    assert!(after_delete.entities.is_empty());
+
+    let after_lock = outside.context_pack(ContextPackRequest {
+        query: "AmberVelvet waterfall".into(),
+        ..Default::default()
+    });
+    assert!(
+        !after_lock.evidence.iter().any(|e| e.id == locked_later.id),
+        "externally locked file must be dropped immediately via Stamp::at within 2s STALE window"
+    );
+    assert!(!after_lock.formatted_prompt.contains("Private Equity Terms"));
+    assert!(!after_lock.formatted_prompt.contains("term sheet valuation"));
+    assert!(after_lock.entities.is_empty());
+}
+
+#[test]
+fn warm_recall_on_thousand_notes_with_hub_tag_meets_latency_budget_and_records_metrics() {
+    let (_dir, vault) = empty_vault();
+    // Write 1,000 notes directly to disk so test setup is fast, all sharing an ultra-common hub tag `#engineering`.
+    let notes_dir = vault.root().join("Notes");
+    fs::create_dir_all(&notes_dir).unwrap();
+    for i in 0..1000usize {
+        let extra_body = if i == 777 {
+            "Needle target: Meridian Gateway uses deterministic RRF scoring. Linked to [[Note 778]]."
+        } else if i == 778 {
+            "Architectural invariant: zero O(N^2) edge blowup on hub entities."
+        } else {
+            "Routine engineering log entry covering build pipelines and deployment checklists."
+        };
+        let content = format!(
+            "---\nid: \"note_{i:04}\"\ntitle: \"Note {i}\"\ntags:\n  - engineering\ncreated: \"2026-12-01T10:00:00Z\"\nupdated: \"2026-12-20T10:00:00Z\"\n---\n\n{extra_body}\n"
+        );
+        fs::write(notes_dir.join(format!("Note {i}.md")), content).unwrap();
+    }
+    // Also create a locked note to verify zero locked-note disclosure in ContextPack & RecallMetricsSnapshot.
+    let secret = vault
+        .save_note(NoteEdit {
+            title: Some("Vault Secret Key".into()),
+            body: Some("HyperSecretToken999".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    vault.lock_note(&secret.id, "strong-passphrase-2026").unwrap();
+
+    vault.sync_index().unwrap();
+    let outside = vault.for_assistants();
+
+    // First call warms the cached RetrievalGraph (cache miss).
+    let cold = outside.context_pack(ContextPackRequest {
+        query: "Meridian Gateway deterministic RRF".into(),
+        ..Default::default()
+    });
+    assert!(cold.evidence.iter().any(|e| e.id == "note_0777"));
+    assert!(cold.evidence.iter().any(|e| e.id == "note_0778"), "1-hop wikilink from Note 777 should be lifted");
+
+    // Warm recall must hit RetrievalGraph cache and stay fast (< 80 ms in debug, < 5 ms in release).
+    let warm = outside.context_pack(ContextPackRequest {
+        query: "Meridian Gateway deterministic RRF".into(),
+        ..Default::default()
+    });
+    eprintln!(
+        "WARM_1000_RECALL_MS cold={:.2} warm={:.2} evidence={}",
+        cold.elapsed_ms,
+        warm.elapsed_ms,
+        warm.evidence.len()
+    );
+    assert!(
+        warm.elapsed_ms < 80.0,
+        "warm 1,000-note hub-tag recall took {:.2} ms (budget < 80.0 ms debug)",
+        warm.elapsed_ms
+    );
+    assert!(warm.evidence.iter().any(|e| e.id == "note_0777"));
+    let pack_json = serde_json::to_string(&warm).unwrap();
+    assert!(!pack_json.contains("HyperSecretToken999"));
+    assert!(!pack_json.contains("lockedExcluded") && !pack_json.contains("lockedNotes"));
+
+    // Verify recall_metrics() recorded hits, misses, percentiles, and graph stats without locked counts.
+    let metrics = outside.recall_metrics();
+    assert!(metrics.available);
+    assert!(metrics.cache_misses >= 1);
+    assert!(metrics.cache_hits >= 1);
+    assert!(metrics.last_recall_ms >= 0.0);
+    assert!(metrics.p50_recall_ms >= 0.0);
+    assert!(metrics.p95_recall_ms >= metrics.p50_recall_ms);
+    assert!(metrics.recent_ms.len() >= 2);
+    assert_eq!(metrics.indexed_docs, 1000, "locked note must not inflate assistant indexed_docs");
+    let metrics_json = serde_json::to_string(&metrics).unwrap();
+    assert!(!metrics_json.contains("lockedExcluded") && !metrics_json.contains("lockedNotes"));
 }
