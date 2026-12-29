@@ -1,10 +1,12 @@
 //! The account, its workspaces and what a member sees in them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::LazyLock;
 
 use axum::body::Body as Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -24,7 +26,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{Body, CrewState, Refusal, Reply, computer};
+use super::{Body, CrewState, DeltaBaseline, Refusal, Reply, computer};
 use crate::door::Visit;
 
 pub fn routes() -> Router<CrewState> {
@@ -41,6 +43,7 @@ pub fn routes() -> Router<CrewState> {
         .route("/api/exports/{key}", get(download_export))
         .route("/api/exports/{key}/remove", post(remove_export))
         .route("/api/w/{wid}", get(state))
+        .route("/api/w/{wid}/delta", get(delta))
         .route("/api/w/{wid}/revision", get(revision))
         .route("/api/w/{wid}/confirmations", post(confirmations))
         .route("/api/w/{wid}/action/{op}", post(act))
@@ -351,22 +354,159 @@ fn account_revision(ctx: &Ctx) -> Result<i64> {
     Ok(ctx.db.query_row("SELECT revision FROM accounts WHERE address=?", [&ctx.actor], |r| r.get(0))?)
 }
 
-/// Everything the interface shows of one workspace.
-fn snapshot(ctx: &Ctx) -> Result<Value> {
-    let mut entries = ctx.everything()?;
-    entries.extend(attention::notices(ctx, &entries)?);
-    Ok(json!({
-        "id": ctx.wid, "name": ctx.name, "revision": ctx.revision, "userRevision": account_revision(ctx)?,
-        "role": ctx.role, "admin": ctx.admin, "inbox": attention::summary(ctx, &entries)?,
-        "notch": notch::visible(ctx, &entries)?, "actor": ctx.actor, "entries": present(ctx, &entries)?,
-        "members": workspaces::members(ctx)?, "invitations": workspaces::invitations(ctx)?,
-        "member": settings::member(ctx)?, "personal": settings::personal(ctx)?, "workspace": settings::workspace(ctx)?,
-        "resting": crew_core::keep::server::resting(ctx.db)?,
-    }))
+fn hash_json(v: &Value) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    serde_json::to_string(v).unwrap_or_default().hash(&mut hasher);
+    hasher.finish()
+}
+
+struct SnapshotBuilt {
+    workspace: Value,
+    entries: Vec<Value>,
+    baseline: DeltaBaseline,
+    user_revision: i64,
+    inbox: Value,
+    notch: Value,
+    resting: Value,
+}
+
+/// Everything the interface shows of one workspace, paired with its delta fingerprint.
+fn snapshot_built(ctx: &Ctx) -> Result<SnapshotBuilt> {
+    let mut raw_entries = ctx.everything()?;
+    raw_entries.extend(attention::notices(ctx, &raw_entries)?);
+    let user_revision = account_revision(ctx)?;
+    let inbox = json!(attention::summary(ctx, &raw_entries)?);
+    let notch = json!(notch::visible(ctx, &raw_entries)?);
+    let presented = present(ctx, &raw_entries)?;
+    let members = json!(workspaces::members(ctx)?);
+    let invitations = json!(workspaces::invitations(ctx)?);
+    let member = json!(settings::member(ctx)?);
+    let personal = json!(settings::personal(ctx)?);
+    let ws_settings = json!(settings::workspace(ctx)?);
+    let resting = json!(crew_core::keep::server::resting(ctx.db)?);
+
+    let meta_hash = hash_json(&json!({
+        "name": ctx.name,
+        "role": ctx.role,
+        "admin": ctx.admin,
+        "members": members,
+        "invitations": invitations,
+        "member": member,
+        "personal": personal,
+        "workspace": ws_settings,
+        "resting": resting,
+    }));
+    let mut entry_hashes = HashMap::with_capacity(presented.len());
+    for item in &presented {
+        if let Some(id) = item["id"].as_str() {
+            entry_hashes.insert(id.to_string(), hash_json(item));
+        }
+    }
+    let baseline = DeltaBaseline {
+        revision: ctx.revision,
+        meta_hash,
+        entries: entry_hashes,
+    };
+    let workspace = json!({
+        "id": ctx.wid, "name": ctx.name, "revision": ctx.revision, "userRevision": user_revision,
+        "role": ctx.role, "admin": ctx.admin, "inbox": inbox,
+        "notch": notch, "actor": ctx.actor, "entries": presented,
+        "members": members, "invitations": invitations,
+        "member": member, "personal": personal, "workspace": ws_settings,
+        "resting": resting,
+    });
+    Ok(SnapshotBuilt {
+        workspace,
+        entries: presented,
+        baseline,
+        user_revision,
+        inbox,
+        notch,
+        resting,
+    })
 }
 
 async fn state(State(state): State<CrewState>, Path(wid): Path<String>) -> Reply {
-    state.view(wid, |ctx| snapshot(ctx).map(Json)).await
+    let tid = state.request_tenant_id();
+    let actor = state.request_actor();
+    let wid_key = wid.clone();
+    let built = state.view(wid, snapshot_built).await?;
+    state.remember_delta(&tid, &wid_key, &actor, built.baseline);
+    Ok(Json(built.workspace))
+}
+
+#[derive(Deserialize)]
+struct DeltaQuery {
+    #[serde(default)]
+    since: i64,
+}
+
+async fn delta(
+    State(state): State<CrewState>,
+    Path(wid): Path<String>,
+    Query(query): Query<DeltaQuery>,
+) -> Reply {
+    let tid = state.request_tenant_id();
+    let actor = state.request_actor();
+    let wid_key = wid.clone();
+    let built = state.view(wid, snapshot_built).await?;
+    let current_rev = built.baseline.revision;
+    let prior = if query.since > 0 && query.since <= current_rev {
+        state.recall_delta(&tid, &wid_key, &actor, query.since)
+    } else {
+        None
+    };
+    state.remember_delta(&tid, &wid_key, &actor, built.baseline.clone());
+
+    if query.since <= 0 || query.since > current_rev {
+        return Ok(Json(json!({ "full": true, "workspace": built.workspace })));
+    }
+
+    let ids: Vec<String> = built
+        .entries
+        .iter()
+        .filter_map(|item| item["id"].as_str().map(String::from))
+        .collect();
+
+    if query.since == current_rev && prior.as_ref().is_none_or(|b| b.meta_hash == built.baseline.meta_hash) {
+        return Ok(Json(json!({
+            "full": false,
+            "revision": current_rev,
+            "userRevision": built.user_revision,
+            "upserted": [],
+            "ids": ids,
+            "inbox": built.inbox,
+            "notch": built.notch,
+            "resting": built.resting,
+        })));
+    }
+
+    let Some(base) = prior else {
+        return Ok(Json(json!({ "full": true, "workspace": built.workspace })));
+    };
+    if base.meta_hash != built.baseline.meta_hash {
+        return Ok(Json(json!({ "full": true, "workspace": built.workspace })));
+    }
+
+    let mut upserted = Vec::new();
+    for item in built.entries {
+        let Some(id) = item["id"].as_str() else { continue };
+        let current_hash = built.baseline.entries.get(id).copied().unwrap_or(0);
+        if base.entries.get(id).copied() != Some(current_hash) {
+            upserted.push(item);
+        }
+    }
+
+    Ok(Json(json!({
+        "full": false,
+        "revision": current_rev,
+        "userRevision": built.user_revision,
+        "upserted": upserted,
+        "ids": ids,
+        "inbox": built.inbox,
+        "notch": built.notch,
+        "resting": built.resting,
+    })))
 }
 
 async fn revision(State(state): State<CrewState>, Path(wid): Path<String>) -> Reply {

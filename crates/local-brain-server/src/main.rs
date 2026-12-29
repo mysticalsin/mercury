@@ -125,9 +125,70 @@ enum Commands {
         #[arg(long, default_value = "Mercury")]
         name: String,
     },
+    /// Build a fast, cited Hindsight context pack from local memory and optional git repos
+    Recall {
+        /// Query or topic to recall context for
+        query: String,
+        /// Target prompt token budget (clamped 256..=16000)
+        #[arg(long, default_value_t = 4000)]
+        budget: usize,
+        /// Maximum evidence items (clamped 1..=40)
+        #[arg(long, default_value_t = 12)]
+        max_items: usize,
+        /// Optional domain filter (e.g. engineering, product, finance)
+        #[arg(long)]
+        domain: Option<String>,
+        /// Output format: markdown, xml, or json
+        #[arg(long, default_value = "markdown")]
+        format: String,
+        /// Optional local git repositories to inspect read-only
+        #[arg(long = "repo")]
+        repos: Vec<PathBuf>,
+        /// Optional output file path (writes private file instead of stdout)
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Disable entity-graph expansion
+        #[arg(long)]
+        no_graph: bool,
+        /// Optional workspace SQLite database to merge approved Brain items
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// Optional workspace ID (used with --db)
+        #[arg(long)]
+        workspace: Option<String>,
+    },
+    /// Synthesize a cited Hindsight reflection brief (facts, decisions, contradictions, open risks)
+    Reflect {
+        /// Topic or question to reflect on
+        topic: String,
+        /// Target prompt token budget (clamped 256..=16000)
+        #[arg(long, default_value_t = 4000)]
+        budget: usize,
+        /// Optional domain filter
+        #[arg(long)]
+        domain: Option<String>,
+        /// Optional local git repositories to inspect read-only
+        #[arg(long = "repo")]
+        repos: Vec<PathBuf>,
+        /// Optional output file path (writes private file instead of stdout)
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Output full ReflectBrief as pretty JSON
+        #[arg(long)]
+        json: bool,
+        /// Optional workspace SQLite database to merge approved Brain items
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// Optional workspace ID (used with --db)
+        #[arg(long)]
+        workspace: Option<String>,
+    },
     /// 1-click plug-and-play install into claude-desktop, claude-code, cursor, or windsurf
     Connect {
         client: String,
+        /// Print an opt-in read-only auto-context hook config snippet without modifying any files
+        #[arg(long)]
+        hook_snippet: bool,
     },
     /// Print vault diagnostics, detected MCP clients, and local Ollama / LM Studio availability
     Doctor,
@@ -338,15 +399,141 @@ async fn program() -> launch::Outcome {
                 ov.skills.len()
             );
         }
-        Commands::Connect { client } => {
+        Commands::Recall {
+            query,
+            budget,
+            max_items,
+            domain,
+            format,
+            repos,
+            out,
+            no_graph,
+            db,
+            workspace,
+        } => {
             let vault = open("Mercury")?;
-            let report = install_client_config(
-                &client,
-                &bin,
-                &vault.root().display().to_string(),
-                None,
-            )?;
-            println!("{}", report.message);
+            let safe_vault = vault.for_assistants();
+            let repo_snaps: Vec<workspace_core::RepoSnapshot> = repos
+                .iter()
+                .filter_map(|p| workspace_core::inspect_repo(p))
+                .collect();
+            let fmt_lower = format.trim().to_ascii_lowercase();
+            let req = workspace_core::ContextPackRequest {
+                query: query.trim().chars().take(4_000).collect(),
+                token_budget: budget.clamp(256, 16_000),
+                max_items: max_items.clamp(1, 40),
+                domain: domain.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()),
+                format: if fmt_lower == "xml" { "xml".into() } else { "markdown".into() },
+                include_graph: !no_graph,
+            };
+            let output_text = if let (Some(db_path), Some(wid)) = (db, workspace) {
+                let store = crew_core::Store::open(db_path, std::sync::Arc::new(crew_core::Config::default()))
+                    .map_err(|e| e.message)?;
+                let actor = crew_core::workspaces::LOCAL;
+                let value = store
+                    .view(&wid, actor, |ctx| {
+                        let lead = ctx
+                            .all("agent")?
+                            .into_iter()
+                            .find(|a| !a.has("archived") && a.has("lead"))
+                            .or_else(|| ctx.all("agent").ok().and_then(|v| v.into_iter().next()))
+                            .ok_or_else(|| crew_core::Error::new(404, "No agent in workspace."))?;
+                        crew_core::retrieval::pack_context(ctx, &lead.id, None, Some(&safe_vault), &repo_snaps, req)
+                    })
+                    .map_err(|e| e.message)?;
+                if fmt_lower == "json" {
+                    serde_json::to_string_pretty(&value)?
+                } else {
+                    value["formattedPrompt"].as_str().unwrap_or_default().to_string()
+                }
+            } else {
+                let pack = safe_vault.context_pack_with_repos(req, &repo_snaps);
+                if fmt_lower == "json" {
+                    serde_json::to_string_pretty(&pack)?
+                } else {
+                    pack.formatted_prompt
+                }
+            };
+            if let Some(path) = out {
+                workspace_core::write_private(&path, output_text.as_bytes())?;
+            } else {
+                println!("{output_text}");
+            }
+        }
+        Commands::Reflect {
+            topic,
+            budget,
+            domain,
+            repos,
+            out,
+            json: as_json,
+            db,
+            workspace,
+        } => {
+            let vault = open("Mercury")?;
+            let safe_vault = vault.for_assistants();
+            let repo_snaps: Vec<workspace_core::RepoSnapshot> = repos
+                .iter()
+                .filter_map(|p| workspace_core::inspect_repo(p))
+                .collect();
+            let req = workspace_core::ReflectRequest {
+                topic: topic.trim().chars().take(4_000).collect(),
+                token_budget: budget.clamp(256, 16_000),
+                domain: domain.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()),
+                format: "markdown".into(),
+            };
+            let output_text = if let (Some(db_path), Some(wid)) = (db, workspace) {
+                let store = crew_core::Store::open(db_path, std::sync::Arc::new(crew_core::Config::default()))
+                    .map_err(|e| e.message)?;
+                let actor = crew_core::workspaces::LOCAL;
+                let value = store
+                    .view(&wid, actor, |ctx| {
+                        let lead = ctx
+                            .all("agent")?
+                            .into_iter()
+                            .find(|a| !a.has("archived") && a.has("lead"))
+                            .or_else(|| ctx.all("agent").ok().and_then(|v| v.into_iter().next()))
+                            .ok_or_else(|| crew_core::Error::new(404, "No agent in workspace."))?;
+                        crew_core::retrieval::reflect_context(ctx, &lead.id, None, Some(&safe_vault), &repo_snaps, req)
+                    })
+                    .map_err(|e| e.message)?;
+                if as_json {
+                    serde_json::to_string_pretty(&value)?
+                } else {
+                    value["formattedPrompt"].as_str().unwrap_or_default().to_string()
+                }
+            } else {
+                let brief = safe_vault.reflect_context(req, &repo_snaps);
+                if as_json {
+                    serde_json::to_string_pretty(&brief)?
+                } else {
+                    brief.formatted_prompt
+                }
+            };
+            if let Some(path) = out {
+                workspace_core::write_private(&path, output_text.as_bytes())?;
+            } else {
+                println!("{output_text}");
+            }
+        }
+        Commands::Connect { client, hook_snippet } => {
+            if hook_snippet {
+                let snippet = mcp_server::connect::context_hook_snippet(
+                    &client,
+                    &bin,
+                    &vault_dir.display().to_string(),
+                )?;
+                println!("{}", serde_json::to_string_pretty(&snippet)?);
+            } else {
+                let vault = open("Mercury")?;
+                let report = install_client_config(
+                    &client,
+                    &bin,
+                    &vault.root().display().to_string(),
+                    None,
+                )?;
+                println!("{}", report.message);
+            }
         }
         Commands::Doctor => {
             // A check changes nothing, so it never makes the folder it was asked about.

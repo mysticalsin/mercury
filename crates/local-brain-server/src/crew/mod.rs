@@ -19,7 +19,7 @@ pub mod recovery;
 pub mod skill_drafts;
 pub mod talk;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -49,6 +49,16 @@ use tower_http::services::ServeDir;
 use workspace_core::tenant::{DeploymentMode, LOCAL_TENANT_ID, TenantQuotaPolicy};
 
 const QUOTA_CACHE_TTL: Duration = Duration::from_secs(5);
+const MAX_DELTA_REVS_PER_KEY: usize = 8;
+const MAX_DELTA_KEYS: usize = 128;
+
+/// Per-(tenant, workspace, actor) snapshot fingerprint at a workspace revision for incremental delta sync.
+#[derive(Clone, Debug)]
+pub(crate) struct DeltaBaseline {
+    pub revision: i64,
+    pub meta_hash: u64,
+    pub entries: HashMap<String, u64>,
+}
 
 /// A sign-in that another part of the server started comes back the same way.
 pub(crate) use apps::began;
@@ -64,7 +74,7 @@ macro_rules! features {
 }
 
 features! {
-    actions, apps, backups, brain_client, company, computer, diagnostics, drafting, factory, files, folders, full_backup, model_setup, people, tools, web,
+    actions, apps, backups, brain_client, company, computer, context, diagnostics, drafting, factory, files, folders, full_backup, model_setup, people, tools, web,
 }
 
 pub struct Inner {
@@ -78,6 +88,7 @@ pub struct Inner {
     pub metrics: Arc<crate::telemetry::Metrics>,
     pub rate_limiter: crate::tenant_guard::TenantRateLimiter,
     quota_cache: Mutex<HashMap<String, (Instant, TenantQuotaPolicy)>>,
+    delta_cache: Mutex<HashMap<(String, String, String), VecDeque<DeltaBaseline>>>,
     /// The saved choice as it was when this server started.
     chosen: computer::Choice,
     pub(crate) instance: String,
@@ -146,6 +157,31 @@ pub(crate) fn work_on(store: &Arc<Store>, models: Arc<dyn Models>) -> Background
 }
 
 impl CrewState {
+    pub(crate) fn remember_delta(&self, tid: &str, wid: &str, actor: &str, baseline: DeltaBaseline) {
+        let Ok(mut map) = self.delta_cache.lock() else { return };
+        let key = (tid.to_string(), wid.to_string(), actor.to_string());
+        if !map.contains_key(&key)
+            && map.len() >= MAX_DELTA_KEYS
+            && let Some(first_key) = map.keys().next().cloned()
+        {
+            map.remove(&first_key);
+        }
+        let ring = map.entry(key).or_default();
+        if let Some(pos) = ring.iter().position(|b| b.revision == baseline.revision) {
+            ring.remove(pos);
+        }
+        ring.push_back(baseline);
+        while ring.len() > MAX_DELTA_REVS_PER_KEY {
+            ring.pop_front();
+        }
+    }
+
+    pub(crate) fn recall_delta(&self, tid: &str, wid: &str, actor: &str, since: i64) -> Option<DeltaBaseline> {
+        let map = self.delta_cache.lock().ok()?;
+        let key = (tid.to_string(), wid.to_string(), actor.to_string());
+        map.get(&key)?.iter().find(|b| b.revision == since).cloned()
+    }
+
     /// One signed-in person of a server: who they are, on the store that everybody shares. A server
     /// has no local session and no launch token, and nothing here starts or clears any work.
     pub(crate) fn of_person(opened: &Opened, actor: String, instance: String) -> Result<Self> {
@@ -166,6 +202,7 @@ impl CrewState {
             metrics: crate::telemetry::Metrics::new(deployment_mode),
             rate_limiter: crate::tenant_guard::TenantRateLimiter::new(),
             quota_cache: Mutex::new(HashMap::new()),
+            delta_cache: Mutex::new(HashMap::new()),
             instance,
             token: guard::Token::new(&unused)?,
             contact: Contact::default(),
@@ -251,6 +288,7 @@ impl CrewState {
             metrics,
             rate_limiter: crate::tenant_guard::TenantRateLimiter::new(),
             quota_cache: Mutex::new(HashMap::new()),
+            delta_cache: Mutex::new(HashMap::new()),
             instance,
             token: guard::Token::new(token)?,
             contact: Contact::default(),

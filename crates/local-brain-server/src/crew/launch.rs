@@ -236,6 +236,7 @@ impl Mercury {
             return Ok(Self::damaged(app, token));
         }
         let metrics = crate::telemetry::Metrics::new(mode);
+        vault.warm_background();
         let app_state = AppState::with_mode_and_metrics(
             vault,
             program,

@@ -245,3 +245,356 @@ async fn factory_exposes_vault_counts_without_ever_leaking_locked_note_titles_or
     assert!(!serialized.contains("TOP-SECRET-MERGER-TITLE"), "locked note title leaked into factory API!");
     assert!(!serialized.contains("CONFIDENTIAL-MERGER-PRICE-999M"), "locked note body leaked into factory API!");
 }
+
+#[tokio::test]
+async fn workspace_delta_endpoint_returns_only_changed_authorized_entries_and_blocks_outsiders() {
+    let case = Case::new();
+    let (owner, wid) = case.studio().await;
+    let outsider = case.serve(OTHER).await;
+
+    // 1. Outsider is rejected (403/404) before joining.
+    let denied = outsider.try_get(&format!("/api/w/{wid}/delta?since=1")).await;
+    assert!(
+        matches!(denied.status().as_u16(), 403 | 404),
+        "expected 403/404 for outsider on delta, got {}",
+        denied.status()
+    );
+
+    // 2. since=0 returns full snapshot payload.
+    let full = owner.get(&format!("/api/w/{wid}/delta?since=0")).await;
+    assert_eq!(full["full"], true, "since=0 must return full workspace: {full}");
+    let rev1 = full["workspace"]["revision"].as_i64().unwrap();
+    let initial_ids: Vec<String> = full["workspace"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["id"].as_str().map(String::from))
+        .collect();
+
+    // 3. Unchanged revision returns incremental delta with 0 upserted entries.
+    let noop = owner.get(&format!("/api/w/{wid}/delta?since={rev1}")).await;
+    assert_eq!(noop["full"], false, "unchanged rev should return full: false: {noop}");
+    assert_eq!(noop["revision"], rev1);
+    assert_eq!(noop["upserted"].as_array().unwrap().len(), 0);
+    assert_eq!(noop["ids"].as_array().unwrap().len(), initial_ids.len());
+
+    // 4. Mutate one ticket -> incremental delta returns ONLY the changed entry (not the whole workspace).
+    let created = owner
+        .act(
+            &wid,
+            "todo.create",
+            json!({"title": "Delta Sync Smoke Ticket", "text": "Only this entry should stream.", "due": "", "zone": "UTC"}),
+        )
+        .await;
+    let todo_id = created["id"].as_str().unwrap().to_string();
+
+    let delta = owner.get(&format!("/api/w/{wid}/delta?since={rev1}")).await;
+    assert_eq!(delta["full"], false, "incremental mutation should return delta: {delta}");
+    let rev2 = delta["revision"].as_i64().unwrap();
+    assert!(rev2 > rev1);
+    let upserted = delta["upserted"].as_array().unwrap();
+    assert!(
+        upserted.iter().any(|e| e["id"].as_str() == Some(todo_id.as_str())),
+        "new todo must appear in upserted: {upserted:?}"
+    );
+    assert!(
+        upserted.len() < initial_ids.len() + 1,
+        "delta must not re-send unchanged workspace entries: upserted={} total={}",
+        upserted.len(),
+        initial_ids.len() + 1
+    );
+    assert!(
+        delta["ids"].as_array().unwrap().iter().any(|id| id.as_str() == Some(todo_id.as_str())),
+        "new todo id must appear in visible ids list"
+    );
+
+    // 5. Same-workspace member NEVER receives owner's private ticket in delta `ids` or `upserted`.
+    owner.join(&wid, &outsider, "member").await;
+    let member_full = outsider.get(&format!("/api/w/{wid}/delta?since=0")).await;
+    let mrev = member_full["workspace"]["revision"].as_i64().unwrap();
+    owner
+        .act(
+            &wid,
+            "todo.create",
+            json!({"title": "OWNER-PRIVATE-DELTA-SECRET", "text": "Never visible to member", "due": "", "zone": "UTC"}),
+        )
+        .await;
+    let member_delta = outsider.get(&format!("/api/w/{wid}/delta?since={mrev}")).await;
+    let text = member_delta.to_string();
+    assert!(!text.contains("OWNER-PRIVATE-DELTA-SECRET"), "private entry leaked into member delta: {text}");
+}
+
+#[tokio::test]
+async fn context_pack_and_reflect_endpoints_enforce_auth_isolation_and_clamping() {
+    let case = Case::new();
+    let vault_dir = case.folder().join("vault");
+    let vault = workspace_core::WorkspaceVault::open_or_init(&vault_dir, "Context Vault").unwrap();
+    vault
+        .save_note(workspace_core::NoteEdit {
+            title: Some("ADR-088 Zero-Copy IPC".into()),
+            body: Some("Decision: Mercury IPC uses bounded ring buffers for sub-millisecond transport.".into()),
+            tags: Some(vec!["engineering".into()]),
+            ..Default::default()
+        })
+        .unwrap();
+    let secret = vault
+        .save_note(workspace_core::NoteEdit {
+            title: Some("Locked CFO Forecast".into()),
+            body: Some("Confidential CFO projection 88776655.".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    vault.lock_note(&secret.id, "strong-passphrase-2026!").unwrap();
+
+    let cfg = Config {
+        models: RwLock::new(vec!["Local tools".into()]),
+        user: OWNER.into(),
+        vault: Some(PathBuf::from(&vault_dir)),
+        notebook: Some(Arc::new(RwLock::new(vault))),
+        ..Config::default()
+    };
+    let owner = case.serve_with(cfg, 0, None).await;
+    let made = owner.post("/api/workspaces", json!({"name": "Context WS"})).await;
+    let wid = made["id"].as_str().unwrap();
+
+    owner
+        .act(
+            wid,
+            "brain.add",
+            json!({
+                "scope": "workspace",
+                "area": "Playbooks",
+                "title": "IPC Latency Budget",
+                "text": "Rule: Mercury IPC p95 must stay under 5 ms."
+            }),
+        )
+        .await;
+
+    // 1. Unauthenticated request -> 401.
+    let unauth = owner
+        .http
+        .post(format!("{}/api/w/{wid}/context/pack", owner.base))
+        .json(&json!({"query": "IPC"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status().as_u16(), 401);
+
+    // 2. Outsider -> 403/404.
+    let outsider = case.serve(OTHER).await;
+    let denied = outsider
+        .http
+        .post(format!("{}/api/w/{wid}/context/pack", outsider.base))
+        .bearer_auth(TOKEN)
+        .header("x-mercury", "local")
+        .json(&json!({"query": "IPC"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(matches!(denied.status().as_u16(), 403 | 404));
+
+    // 3. Authorized workspace context/pack clamps extreme tokenBudget and excludes locked notes.
+    let pack = owner
+        .post(
+            &format!("/api/w/{wid}/context/pack"),
+            json!({"query": "Mercury IPC", "tokenBudget": 999_999, "maxItems": 999, "format": "xml"}),
+        )
+        .await;
+    let pack_str = pack.to_string();
+    assert!(pack_str.contains("ADR-088 Zero-Copy IPC"), "expected vault ADR in pack: {pack_str}");
+    assert!(pack_str.contains("IPC Latency Budget"), "expected Brain rule in pack: {pack_str}");
+    assert!(pack["tokenBudget"].as_u64().unwrap() <= 16_000, "tokenBudget was not clamped: {pack}");
+    assert!(!pack_str.contains("88776655") && !pack_str.contains("Locked CFO Forecast"), "locked note leaked: {pack_str}");
+
+    // 4. Authorized workspace context/reflect synthesizes cited brief cleanly.
+    let brief = owner
+        .post(
+            &format!("/api/w/{wid}/context/reflect"),
+            json!({"topic": "Mercury IPC", "tokenBudget": 2000, "format": "markdown"}),
+        )
+        .await;
+    let brief_str = brief.to_string();
+    assert!(brief_str.contains("ADR-088 Zero-Copy IPC"), "expected ADR in reflect brief: {brief_str}");
+    assert!(!brief_str.contains("88776655") && !brief_str.contains("Locked CFO Forecast"), "locked note leaked in reflect: {brief_str}");
+}
+
+#[tokio::test]
+async fn factory_returns_5_stage_pipeline_knowledge_impact_repos_and_context_engine() {
+    let case = Case::new();
+    let vault_dir = case.folder().join("vault");
+    let vault = workspace_core::WorkspaceVault::open_or_init(&vault_dir, "Factory Vault").unwrap();
+    vault
+        .save_note(workspace_core::NoteEdit {
+            title: Some("ADR-091 Pipeline Architecture".into()),
+            body: Some("Decision: Software Factory tracks 5 stages end-to-end.".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let secret = vault
+        .save_note(workspace_core::NoteEdit {
+            title: Some("Locked Salary Matrix".into()),
+            body: Some("Confidential locked salary 44332211.".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    vault.lock_note(&secret.id, "factory-passphrase-2026!").unwrap();
+
+    // Initialize a real temporary git repo and register it as an approved folder.
+    let repo_dir = case.folder().join("demo-repo");
+    std::fs::create_dir_all(repo_dir.join("src")).unwrap();
+    std::fs::write(repo_dir.join("src/lib.rs"), "pub fn factory_engine_boot() -> bool { true }\n").unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo_dir)
+            .env("GIT_AUTHOR_NAME", "Mercury Test")
+            .env("GIT_AUTHOR_EMAIL", "test@mercury.invalid")
+            .env("GIT_COMMITTER_NAME", "Mercury Test")
+            .env("GIT_COMMITTER_EMAIL", "test@mercury.invalid")
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-b", "main"]);
+    git(&["add", "."]);
+    git(&["commit", "-m", "initial commit"]);
+
+    let mut folders = std::collections::BTreeMap::new();
+    folders.insert("demo-repo".into(), repo_dir.clone());
+    let cfg = Config {
+        models: RwLock::new(vec!["Local tools".into()]),
+        user: OWNER.into(),
+        vault: Some(PathBuf::from(&vault_dir)),
+        notebook: Some(Arc::new(RwLock::new(vault))),
+        folders,
+        ..Config::default()
+    };
+    let me = case.serve_with(cfg, 0, None).await;
+    let made = me.post("/api/workspaces", json!({"name": "Pipeline Factory"})).await;
+    let wid = made["id"].as_str().unwrap();
+
+    // Add 1 approved Brain item (owner) and 1 pending Brain suggestion (member) + 1 ticket + warm recall call.
+    let member = case.serve(OTHER).await;
+    me.join(wid, &member, "member").await;
+    me.act(
+        wid,
+        "brain.add",
+        json!({"scope": "workspace", "area": "Playbooks", "title": "Release Checklist", "text": "Verify build and tests."}),
+    )
+    .await;
+    member
+        .act(
+            wid,
+            "brain.add",
+            json!({"scope": "workspace", "area": "Learnings", "title": "Inferred Lesson", "text": "Always check lock state."}),
+        )
+        .await;
+    me.act(
+        wid,
+        "todo.create",
+        json!({"title": "Ship 5-stage pipeline", "text": "End-to-end delivery tracking", "due": "", "zone": "UTC"}),
+    )
+    .await;
+    // Trigger one recall so contextEngine metrics record a live timing sample.
+    let _ = me.post(&format!("/api/w/{wid}/context/pack"), json!({"query": "Pipeline Architecture"})).await;
+
+    let snap = me.get(&format!("/api/w/{wid}/factory")).await;
+    // 5-stage pipeline present with exact stages & slot capacity.
+    let stages = snap["pipeline"]["stages"].as_array().expect("pipeline.stages array");
+    assert_eq!(stages.len(), 5, "expected 5 pipeline stages: {stages:?}");
+    let stage_ids: Vec<&str> = stages.iter().filter_map(|s| s["id"].as_str()).collect();
+    assert_eq!(stage_ids, ["intent", "queued", "building", "verifying", "shipped"]);
+    assert_eq!(snap["pipeline"]["maxSlots"], 3);
+
+    // knowledgeImpact tracks review queue (both pending & review states).
+    assert!(snap["knowledgeImpact"]["reviewQueueCount"].as_u64().unwrap() >= 1, "expected reviewQueueCount >= 1: {}", snap["knowledgeImpact"]);
+    assert!(snap["knowledgeImpact"]["approvedCount"].as_u64().unwrap() >= 1);
+
+    // contextEngine exposes recall timing and graph counts WITHOUT locked-note counts.
+    assert_eq!(snap["contextEngine"]["available"], true);
+    assert!(snap["contextEngine"]["totalRecalls"].as_u64().unwrap() >= 1);
+    assert!(snap["contextEngine"].get("lockedNotes").is_none(), "contextEngine must never expose locked-note counts");
+
+    // repos lists approved local git repository summary.
+    let repos = snap["repos"].as_array().expect("repos array");
+    assert!(
+        repos.iter().any(|r| r["name"] == "demo-repo" && r["branch"] == "main"),
+        "expected demo-repo summary in factory.repos: {repos:?}"
+    );
+    assert!(!snap.to_string().contains("44332211"), "locked note body leaked in factory");
+}
+
+#[test]
+fn cli_recall_and_reflect_output_formats_and_write_out_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault_dir = dir.path().join("vault");
+    let vault = workspace_core::WorkspaceVault::open_or_init(&vault_dir, "CLI Vault").unwrap();
+    vault
+        .save_note(workspace_core::NoteEdit {
+            title: Some("ADR-077 CLI Engine".into()),
+            body: Some("Decision: local-brain recall outputs Markdown, XML, or JSON context packs.".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let secret = vault
+        .save_note(workspace_core::NoteEdit {
+            title: Some("Locked Key Material".into()),
+            body: Some("Top secret CLI vault token 77665544.".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    vault.lock_note(&secret.id, "cli-lock-passphrase-2026!").unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_local-brain");
+
+    // 1. `local-brain recall --format xml` -> stdout XML without locked note.
+    let xml_out = std::process::Command::new(bin)
+        .args(["--vault", vault_dir.to_str().unwrap(), "recall", "--format", "xml", "--budget", "2000", "CLI Engine"])
+        .output()
+        .expect("run local-brain recall xml");
+    assert!(xml_out.status.success(), "recall xml failed: {}", String::from_utf8_lossy(&xml_out.stderr));
+    let xml_stdout = String::from_utf8_lossy(&xml_out.stdout);
+    assert!(xml_stdout.contains("<mercury_context") && xml_stdout.contains("ADR-077 CLI Engine"), "unexpected xml: {xml_stdout}");
+    assert!(!xml_stdout.contains("77665544") && !xml_stdout.contains("Locked Key Material"), "locked note leaked in CLI recall");
+
+    // 2. `local-brain recall --format json --out <file>` -> writes valid JSON file.
+    let out_file = dir.path().join("pack.json");
+    let json_out = std::process::Command::new(bin)
+        .args([
+            "--vault",
+            vault_dir.to_str().unwrap(),
+            "recall",
+            "--format",
+            "json",
+            "--out",
+            out_file.to_str().unwrap(),
+            "CLI Engine",
+        ])
+        .output()
+        .expect("run local-brain recall json --out");
+    assert!(json_out.status.success(), "recall json failed: {}", String::from_utf8_lossy(&json_out.stderr));
+    let written: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&out_file).unwrap()).unwrap();
+    assert!(written["evidence"].as_array().unwrap().iter().any(|e| e["title"] == "ADR-077 CLI Engine"));
+
+    // 3. `local-brain reflect --json` -> returns ReflectBrief JSON.
+    let reflect_out = std::process::Command::new(bin)
+        .args(["--vault", vault_dir.to_str().unwrap(), "reflect", "--json", "CLI Engine"])
+        .output()
+        .expect("run local-brain reflect --json");
+    assert!(reflect_out.status.success(), "reflect failed: {}", String::from_utf8_lossy(&reflect_out.stderr));
+    let brief: serde_json::Value = serde_json::from_slice(&reflect_out.stdout).unwrap();
+    assert!(brief["citations"].as_array().unwrap().iter().any(|c| c["title"] == "ADR-077 CLI Engine"));
+    assert!(!brief.to_string().contains("77665544"));
+
+    // 4. `local-brain connect claude-code --hook-snippet` -> prints read-only opt-in JSON without mutating files.
+    let hook_out = std::process::Command::new(bin)
+        .args(["--vault", vault_dir.to_str().unwrap(), "connect", "claude-code", "--hook-snippet"])
+        .output()
+        .expect("run local-brain connect --hook-snippet");
+    assert!(hook_out.status.success(), "connect --hook-snippet failed: {}", String::from_utf8_lossy(&hook_out.stderr));
+    let hook: serde_json::Value = serde_json::from_slice(&hook_out.stdout).unwrap();
+    assert_eq!(hook["client"], "claude-code");
+    assert_eq!(hook["optInOnly"], true);
+    assert_eq!(hook["readOnly"], true);
+}
+

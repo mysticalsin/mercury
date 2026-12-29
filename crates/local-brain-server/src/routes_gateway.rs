@@ -54,6 +54,8 @@ pub fn gateway_router() -> Router<AppState> {
         .route("/api/hindsight/graph", get(hindsight_graph))
         .route("/api/hindsight/reflect", post(hindsight_reflect))
         .route("/api/hindsight/labels", get(hindsight_labels).post(save_hindsight_labels))
+        .route("/api/context/pack", post(context_pack))
+        .route("/api/context/reflect", post(context_reflect))
         .route("/api/alerts", get(alerts))
         .route("/api/alerts/{id}/dismiss", post(dismiss))
         .route("/api/alerts/{id}/snooze", post(snooze))
@@ -566,6 +568,64 @@ async fn hindsight_labels(State(app): App) -> Answer {
 
 async fn save_hindsight_labels(State(app): App, Json(labels): Json<OntologyLabelsConfig>) -> Answer {
     app.work(move |v| Ok(Json(json!({ "ok": true, "labels": save_ontology_labels(v.root(), labels)? })))).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ContextPackBody {
+    query: String,
+    #[serde(default)]
+    token_budget: Option<usize>,
+    #[serde(default)]
+    max_items: Option<usize>,
+    #[serde(default)]
+    domain: Option<String>,
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    include_graph: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ContextReflectBody {
+    topic: String,
+    #[serde(default)]
+    token_budget: Option<usize>,
+    #[serde(default)]
+    domain: Option<String>,
+    #[serde(default)]
+    format: Option<String>,
+}
+
+async fn context_pack(State(app): App, Json(body): Json<ContextPackBody>) -> Answer {
+    let req = workspace_core::ContextPackRequest {
+        query: body.query.trim().chars().take(4_000).collect(),
+        token_budget: body.token_budget.unwrap_or(4_000).clamp(256, 16_000),
+        max_items: body.max_items.unwrap_or(12).clamp(1, 40),
+        domain: body.domain.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()),
+        format: if body.format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("xml")) {
+            "xml".into()
+        } else {
+            "markdown".into()
+        },
+        include_graph: body.include_graph.unwrap_or(true),
+    };
+    app.work(move |v| Ok(Json(json!(v.for_assistants().context_pack(req))))).await
+}
+
+async fn context_reflect(State(app): App, Json(body): Json<ContextReflectBody>) -> Answer {
+    let req = workspace_core::ReflectRequest {
+        topic: body.topic.trim().chars().take(4_000).collect(),
+        token_budget: body.token_budget.unwrap_or(4_000).clamp(256, 16_000),
+        domain: body.domain.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()),
+        format: if body.format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("xml")) {
+            "xml".into()
+        } else {
+            "markdown".into()
+        },
+    };
+    app.work(move |v| Ok(Json(json!(v.for_assistants().reflect_context(req, &[]))))).await
 }
 
 // ---- Accounts ----

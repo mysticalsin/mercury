@@ -11,6 +11,7 @@ use axum::{Json, Router};
 use chrono::DateTime;
 use crew_core::actions::{self, Filter};
 use crew_core::{Ctx, Entry, Result, tenancy};
+use guard::policy::Policy;
 use serde_json::{Value, json};
 use workspace_core::tenant::LOCAL_TENANT_ID;
 
@@ -28,7 +29,8 @@ async fn show(State(state): State<CrewState>, Path(wid): Path<String>) -> Reply 
     let mut snap = state.view(wid_for_view, snapshot).await?;
 
     // Enrich with authoritative tenant governance posture, cryptographic WORM + action-record
-    // chain verification, and (in local desk mode only) Second Brain vault counts.
+    // chain verification, and (in local desk mode only) Second Brain vault counts, Hindsight
+    // Context Engine telemetry (strictly zero locked-note disclosure), and approved git repos.
     let extra = state
         .run(move |s| {
             let store = s.tenant_pool.store_for_tenant(&tid)?;
@@ -52,6 +54,23 @@ async fn show(State(state): State<CrewState>, Path(wid): Path<String>) -> Reply 
                 "doneTasks": 0,
                 "automations": 0,
             });
+            let mut context_engine = json!({
+                "available": false,
+                "engine": "unavailable",
+                "indexedDocs": 0,
+                "entityCount": 0,
+                "observationCount": 0,
+                "mentalModelCount": 0,
+                "edgeCount": 0,
+                "lastRecallMs": 0.0,
+                "p50RecallMs": 0.0,
+                "p95RecallMs": 0.0,
+                "cacheHits": 0,
+                "cacheMisses": 0,
+                "totalRecalls": 0,
+                "recentMs": [],
+            });
+            let mut repos_json: Vec<Value> = Vec::new();
             if tid == LOCAL_TENANT_ID
                 && s.store.config.at_desk(&actor)
                 && let Some(vault) = s.store.config.open_vault()
@@ -76,6 +95,42 @@ async fn show(State(state): State<CrewState>, Path(wid): Path<String>) -> Reply 
                     "doneTasks": done_tasks,
                     "automations": automations,
                 });
+
+                // Hindsight Context Engine telemetry: NEVER include locked-note counts.
+                let metrics = vault.recall_metrics();
+                let total_recalls = metrics.recent_ms.len() as u64;
+                let mut ce = json!(metrics);
+                if let Some(m) = ce.as_object_mut() {
+                    m.insert("totalRecalls".into(), json!(total_recalls));
+                }
+                context_engine = ce;
+
+                if !guard::policy::on_server() {
+                    let policy = Policy::current(s.store.config.root().as_deref());
+                    for (folder_name, folder_path) in &s.store.config.folders {
+                        if policy.folder(folder_path).is_err() {
+                            continue;
+                        }
+                        if let Some(repo) = workspace_core::inspect_repo(folder_path) {
+                            let head_sha = repo
+                                .recent_commits
+                                .first()
+                                .map(|c| c.sha.clone())
+                                .unwrap_or_default();
+                            repos_json.push(json!({
+                                "name": folder_name,
+                                "repoName": repo.name,
+                                "path": repo.root,
+                                "branch": repo.branch,
+                                "headSha": head_sha,
+                                "dirtyCount": repo.dirty_files.len(),
+                                "symbolsCount": repo.symbols.len(),
+                                "docsCount": repo.docs.len(),
+                                "scannedFiles": repo.scanned_files,
+                            }));
+                        }
+                    }
+                }
             }
 
             let governance = json!({
@@ -93,12 +148,12 @@ async fn show(State(state): State<CrewState>, Path(wid): Path<String>) -> Reply 
                 "actionRecordEntries": action_check.as_ref().map(|c| c.entries).unwrap_or(0),
                 "actionRecordProblems": action_check.as_ref().map(|c| c.problems.clone()).unwrap_or_default(),
             });
-            Ok((governance, vault_json))
+            Ok((governance, vault_json, context_engine, repos_json))
         })
         .await?;
 
     if let Some(obj) = snap.as_object_mut() {
-        let (governance, vault_json) = extra;
+        let (governance, vault_json, context_engine, repos_json) = extra;
         if vault_json["available"] == true
             && let Some(layers) = obj.get_mut("layers").and_then(Value::as_array_mut)
         {
@@ -143,6 +198,8 @@ async fn show(State(state): State<CrewState>, Path(wid): Path<String>) -> Reply 
         }
         obj.insert("governance".into(), governance);
         obj.insert("vault".into(), vault_json);
+        obj.insert("contextEngine".into(), context_engine);
+        obj.insert("repos".into(), Value::Array(repos_json));
     }
 
     Ok(Json(snap))
@@ -262,6 +319,8 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
 
     let mut completed_count: u64 = 0;
     let mut verifying_count: u64 = 0;
+    let mut building_count: u64 = 0;
+    let mut verifying_stage_count: u64 = 0;
     let mut todo_count: u64 = 0;
     let mut reverted_count: u64 = 0;
     let mut waiting_approvals: u64 = 0;
@@ -271,8 +330,14 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
     let mut source_count: u64 = 0;
     let mut artifact_count: u64 = 0;
     let mut knowledge_count: u64 = 0;
+    let mut review_queue_count: u64 = 0;
+    let mut stale_knowledge_count: u64 = 0;
     let mut room_count: u64 = 0;
     let mut site_count: u64 = 0;
+    let mut cycle_mins: Vec<f64> = Vec::new();
+    let mut citation_counts: HashMap<String, u64> = HashMap::new();
+    let mut knowledge_index: HashMap<String, (String, String)> = HashMap::new();
+    let stale_cutoff_ms = crew_core::now().saturating_sub(30_i64 * 86_400_000_i64);
 
     let mut knowledge_areas: BTreeMap<String, u64> = BTreeMap::new();
     let mut layers: Vec<Value> = Vec::new();
@@ -280,6 +345,13 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
     for e in &entries {
         match e.kind.as_str() {
             "job" => {
+                if let Some(cites) = e.data.get("citations").and_then(Value::as_array) {
+                    for cite in cites {
+                        if let Some(id) = cite.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                            *citation_counts.entry(id.to_string()).or_insert(0) += 1;
+                        }
+                    }
+                }
                 if e.has("parentJob") || e.has("planCheck") {
                     continue;
                 }
@@ -319,11 +391,13 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
                     }
                     "running" => {
                         verifying_count += 1;
+                        building_count += 1;
                         active_agent_ids.insert(agent_id.to_string(), "Working");
                         ("inProgress", "verifying", "building", "Building")
                     }
                     "waiting" => {
                         verifying_count += 1;
+                        verifying_stage_count += 1;
                         if wait == "approval" || wait == "question" || wait == "room" {
                             waiting_approvals += 1;
                             active_agent_ids.insert(agent_id.to_string(), "Needs you");
@@ -334,6 +408,10 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
                     }
                     "completed" => {
                         completed_count += 1;
+                        let ended = e.int("ended");
+                        if ended > e.created && e.created > 0 {
+                            cycle_mins.push((ended - e.created) as f64 / 60_000.0);
+                        }
                         ("merged", "merged", "verified", "Verified")
                     }
                     "failed" | "cancelled" => {
@@ -401,6 +479,7 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
                     }
                     "blocked" => {
                         verifying_count += 1;
+                        verifying_stage_count += 1;
                         waiting_approvals += 1;
                         ("inProgress", "verifying", "needs-you", "Blocked")
                     }
@@ -451,6 +530,7 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
             }
             "workflowProposal" if e.text("state") == "pending" => {
                 verifying_count += 1;
+                verifying_stage_count += 1;
                 waiting_approvals += 1;
                 let title = clip(e.text("name"), 92);
                 let at = e.updated.max(e.created);
@@ -523,10 +603,19 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
             "artifact" => {
                 artifact_count += 1;
             }
-            "knowledge" if e.text("state") == "approved" => {
-                knowledge_count += 1;
+            "knowledge" => {
+                let state = e.text("state");
                 let area = if e.text("area").is_empty() { "General" } else { e.text("area") };
-                *knowledge_areas.entry(area.to_string()).or_insert(0) += 1;
+                if state == "approved" {
+                    knowledge_count += 1;
+                    *knowledge_areas.entry(area.to_string()).or_insert(0) += 1;
+                    knowledge_index.insert(e.id.clone(), (clip(e.text("title"), 72), area.to_string()));
+                    if e.updated > 0 && e.updated < stale_cutoff_ms {
+                        stale_knowledge_count += 1;
+                    }
+                } else if matches!(state, "pending" | "review") {
+                    review_queue_count += 1;
+                }
             }
             "room" => {
                 room_count += 1;
@@ -736,6 +825,63 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
         ((reverted_count as f64 / total_terminal as f64) * 1000.0).round() / 10.0
     };
 
+    let intent_count = knowledge_count + source_count + room_count;
+    let total_work = todo_count + building_count + verifying_stage_count + completed_count + reverted_count;
+    let pct = |num: u64, den: u64| -> Value {
+        if den == 0 {
+            Value::Null
+        } else {
+            let ratio = ((num.min(den) as f64 / den as f64) * 1000.0).round() / 10.0;
+            json!(ratio)
+        }
+    };
+    let active_plus_shipped = building_count + verifying_stage_count + completed_count;
+    let verified_plus_shipped = verifying_stage_count + completed_count;
+    let bottleneck_stage = [
+        ("queued", todo_count),
+        ("building", building_count),
+        ("verifying", verifying_stage_count),
+    ]
+    .into_iter()
+    .filter(|(_, c)| *c > 0)
+    .max_by_key(|(_, c)| *c)
+    .map(|(id, _)| id);
+
+    cycle_mins.sort_by(|a, b| a.total_cmp(b));
+    let median_cycle_mins: Option<f64> = if cycle_mins.is_empty() {
+        None
+    } else {
+        let mid = cycle_mins.len() / 2;
+        let med = if cycle_mins.len() % 2 == 1 {
+            cycle_mins[mid]
+        } else {
+            (cycle_mins[mid - 1] + cycle_mins[mid]) / 2.0
+        };
+        Some((med * 10.0).round() / 10.0)
+    };
+
+    let mut cited_list: Vec<(u64, String, String, String)> = citation_counts
+        .into_iter()
+        .filter_map(|(id, count)| {
+            knowledge_index
+                .get(&id)
+                .map(|(title, area)| (count, id, title.clone(), area.clone()))
+        })
+        .collect();
+    cited_list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
+    let most_cited: Vec<Value> = cited_list
+        .into_iter()
+        .take(5)
+        .map(|(citations, id, title, area)| {
+            json!({
+                "id": id,
+                "title": title,
+                "area": area,
+                "citations": citations,
+            })
+        })
+        .collect();
+
     Ok(json!({
         "workspace": {
             "id": ctx.wid,
@@ -764,6 +910,25 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
             "sites": site_count,
             "auditTotal": audit_entries.len() as u64,
             "revertRatePct": revert_rate_pct,
+        },
+        "pipeline": {
+            "stages": [
+                { "id": "intent", "label": "Intent & Brain", "count": intent_count, "conversionPct": pct(total_work, intent_count.max(total_work)) },
+                { "id": "queued", "label": "Queued", "count": todo_count, "conversionPct": pct(active_plus_shipped, total_work) },
+                { "id": "building", "label": "Building", "count": building_count, "conversionPct": pct(verified_plus_shipped, active_plus_shipped) },
+                { "id": "verifying", "label": "Verifying & Proof", "count": verifying_stage_count, "conversionPct": pct(completed_count, verified_plus_shipped + reverted_count) },
+                { "id": "shipped", "label": "Shipped", "count": completed_count, "conversionPct": pct(completed_count, completed_count + reverted_count) },
+            ],
+            "medianCycleMins": median_cycle_mins,
+            "activeSlots": building_count,
+            "maxSlots": 3,
+            "bottleneckStage": bottleneck_stage,
+        },
+        "knowledgeImpact": {
+            "mostCited": most_cited,
+            "reviewQueueCount": review_queue_count,
+            "staleCount": stale_knowledge_count,
+            "approvedCount": knowledge_count,
         },
         "daily": daily_series,
         "waffle": waffle.into_iter().rev().take(240).collect::<Vec<_>>().into_iter().rev().map(|(_, v)| v).collect::<Vec<_>>(),
