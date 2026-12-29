@@ -218,7 +218,9 @@ fn own_search(ctx: &Ctx, job: &Entry, scope: &Scope, query: &str) -> Option<BoxF
     Some(Box::pin(async move {
         let found = tokio::task::spawn_blocking(move || {
             let notes = retrieval::notes(&vault, &query);
-            json!(retrieval::rank(&notes, model.as_deref(), &query, weights, false, count))
+            let hits = retrieval::rank(&notes, model.as_deref(), &query, weights, false, count);
+            let (hindsight, hindsight_notes) = retrieval::hindsight_summary(&vault, &query);
+            json!({"hits": hits, "hindsight": hindsight, "hindsightNotes": hindsight_notes})
         });
         found.await.map_err(|_| Error::new(500, "The notes could not be read."))
     }))
@@ -227,7 +229,18 @@ fn own_search(ctx: &Ctx, job: &Entry, scope: &Scope, query: &str) -> Option<BoxF
 /// The rest of `/search`, once the person's files have been read.
 fn searched(ctx: &Ctx, job: &mut Entry, result: Result<Value>) -> Result<Next> {
     let found = result?;
-    let hits = found.as_array().map(Vec::as_slice).unwrap_or_default();
+    let hits = found["hits"]
+        .as_array()
+        .or_else(|| found.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let hindsight = found["hindsight"].as_str();
+    let hindsight_notes: Vec<String> = found["hindsightNotes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect();
     let scope = validate_job(ctx, job)?;
     let (_, arg) = parse(job.text("prompt"), &scope.agent);
     let mut docs = material(ctx, job, &scope.files)?;
@@ -235,7 +248,21 @@ fn searched(ctx: &Ctx, job: &mut Entry, result: Result<Value>) -> Result<Next> {
     step(job, &format!("{} matching notes, tasks and meetings", hits.len()), "Brain");
     let text = |hit: &Value, key: &str| hit[key].as_str().unwrap_or("").to_string();
     docs.extend(hits.iter().map(|hit| format!("{} · {}\n{}", text(hit, "store"), text(hit, "title"), text(hit, "passage"))));
-    let notes: Vec<String> = hits.iter().filter(|hit| hit["store"] == "note").map(|hit| text(hit, "id")).collect();
+    let mut notes: Vec<String> = hits
+        .iter()
+        .filter(|hit| matches!(hit["store"].as_str(), Some("note" | "meeting")))
+        .map(|hit| text(hit, "id"))
+        .collect();
+    if !docs.is_empty()
+        && let Some(summary) = hindsight
+    {
+        docs.push(summary.to_string());
+        for id in hindsight_notes {
+            if !notes.contains(&id) {
+                notes.push(id);
+            }
+        }
+    }
     readers::seen(ctx, job, "note", &notes)?;
     agent_tools::note_read(job, notes);
     let result = answer(job, &scope, "search", &arg, docs.join("\n\n"))?;

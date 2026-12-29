@@ -55,6 +55,7 @@ mod public_links;
 mod queueing;
 mod races;
 mod ready;
+mod recall_context;
 mod records;
 mod retrieval;
 mod room_keys;

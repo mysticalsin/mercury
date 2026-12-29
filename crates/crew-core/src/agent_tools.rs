@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use agent_engine::Risk;
 use serde_json::{Map, Value, json};
-use workspace_core::{NoteEdit, TaskEdit, WorkspaceVault};
+use workspace_core::{ContextPackRequest, NoteEdit, ReflectRequest, RepoSnapshot, TaskEdit, WorkspaceVault, inspect_repo};
 
 use crate::entry::clip;
 use crate::module::{Module, Tool, ToolContext, ToolOutput};
@@ -69,6 +69,42 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
             "Search the approved knowledge of this workspace. Cite results by their number.",
             schema(&[("query", "Words to look for", true)]),
             search_brain,
+        ));
+        found.push(Tool::new(
+            "recall_context",
+            "Recall context",
+            Risk::Read,
+            "Recall a ranked Hindsight context pack from authorized Brain memory, notes, and repositories with entities, mental models, contradictions, and citations.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Question, entity, or topic to recall"},
+                    "tokenBudget": {"type": "integer", "description": "Token budget between 256 and 16000 (default 2400)"},
+                    "domain": {"type": "string", "description": "Optional domain filter such as engineering, finance, or product"},
+                    "maxItems": {"type": "integer", "description": "Maximum evidence items between 1 and 40 (default 12)"},
+                    "includeGraph": {"type": "boolean", "description": "Whether to include 1-2 hop graph expansion (default true)"},
+                    "format": {"type": "string", "description": "Output format: markdown or xml (default markdown)"}
+                },
+                "required": ["query"]
+            }),
+            recall_context,
+        ));
+        found.push(Tool::new(
+            "reflect_context",
+            "Reflect on context",
+            Risk::Read,
+            "Synthesize a grounded Hindsight brief on a topic from authorized Brain memory, notes, decisions, open risks, and contradictions with citations.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "topic": {"type": "string", "description": "Topic, entity, or decision area to reflect on"},
+                    "tokenBudget": {"type": "integer", "description": "Token budget between 256 and 16000 (default 2400)"},
+                    "domain": {"type": "string", "description": "Optional domain filter such as engineering, finance, or product"},
+                    "format": {"type": "string", "description": "Output format: markdown or xml (default markdown)"}
+                },
+                "required": ["topic"]
+            }),
+            reflect_context,
         ));
     }
     if can("Attachments") {
@@ -140,16 +176,184 @@ fn cited(job: &mut Entry, found: Vec<Value>) -> Vec<String> {
     found.into_iter().map(line).collect()
 }
 
+fn record_brain_citations(job: &mut Entry, citations: &[Value]) {
+    for cite in citations {
+        if !job.items("citations").iter().any(|known| known["id"] == cite["id"]) {
+            job.push("citations", cite.clone());
+        }
+    }
+}
+
+fn parse_usize_opt(input: &Value, keys: &[&str]) -> Option<usize> {
+    for key in keys {
+        match &input[*key] {
+            Value::Null => continue,
+            Value::String(s) => {
+                if let Ok(n) = s.trim().parse::<usize>() {
+                    return Some(n);
+                }
+            }
+            v => {
+                if let Some(n) = v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_bool_opt(input: &Value, keys: &[&str]) -> Option<bool> {
+    for key in keys {
+        match &input[*key] {
+            Value::Null => continue,
+            Value::Bool(b) => return Some(*b),
+            Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "true" => return Some(true),
+                "false" => return Some(false),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parse_opt_string(input: &Value, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(s) = input[*key].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(s.to_string());
+        }
+    }
+    None
+}
+
+async fn context_vault_and_repos(ctx: &ToolContext) -> Result<(Option<WorkspaceVault>, Vec<PathBuf>)> {
+    ctx.edit(|ctx, job, scope| {
+        let may = scope.room.is_none() && scope.agent.contains("tools", "Brain");
+        let vault = retrieval::own_notes(ctx, job, &scope.agent).filter(|_| may);
+        let roots = if may && !guard::policy::on_server() && ctx.config.at_desk(&ctx.actor) {
+            ctx.config.folders.values().cloned().collect()
+        } else {
+            Vec::new()
+        };
+        Ok((vault, roots))
+    })
+    .await
+}
+
+async fn recall_context(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
+    let query = text(&input, "query")?;
+    let mut req = ContextPackRequest { query, ..ContextPackRequest::default() };
+    if let Some(budget) = parse_usize_opt(&input, &["tokenBudget", "token_budget"]) {
+        req.token_budget = budget;
+    }
+    if let Some(max_items) = parse_usize_opt(&input, &["maxItems", "max_items"]) {
+        req.max_items = max_items;
+    }
+    if let Some(include_graph) = parse_bool_opt(&input, &["includeGraph", "include_graph"]) {
+        req.include_graph = include_graph;
+    }
+    if let Some(domain) = parse_opt_string(&input, &["domain"]) {
+        req.domain = Some(domain);
+    }
+    if let Some(format) = parse_opt_string(&input, &["format"]) {
+        req.format = format;
+    }
+    let req = retrieval::clamp_pack_request(&req);
+
+    let (vault, repo_roots) = context_vault_and_repos(&ctx).await?;
+    let vault_pack = match vault {
+        Some(vault) => {
+            let req_for_vault = req.clone();
+            tokio::task::spawn_blocking(move || {
+                let repos: Vec<RepoSnapshot> = repo_roots.iter().filter_map(|root| inspect_repo(root)).collect();
+                vault.for_assistants().context_pack_with_repos(req_for_vault, &repos)
+            })
+            .await
+            .map_err(|_| Error::new(500, "The context could not be recalled."))?
+            .into()
+        }
+        None => None,
+    };
+
+    ctx.edit(move |ctx, job, scope| {
+        let folders = !job.has("folderEvent");
+        let packed =
+            retrieval::merge_context_pack(ctx, &scope.agent.id, scope.room.as_ref(), vault_pack, &req, folders)?;
+        readers::seen_items(ctx, job, &packed.brain_citations)?;
+        record_brain_citations(job, &packed.brain_citations);
+        readers::seen(ctx, job, "note", &packed.note_ids)?;
+        note_read(job, packed.note_ids);
+        ctx.save(job)?;
+        Ok(said(packed.pack.formatted_prompt))
+    })
+    .await
+}
+
+async fn reflect_context(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
+    let topic = text(&input, "topic").or_else(|_| text(&input, "query"))?;
+    let mut req = ReflectRequest { topic, ..ReflectRequest::default() };
+    if let Some(budget) = parse_usize_opt(&input, &["tokenBudget", "token_budget"]) {
+        req.token_budget = budget;
+    }
+    if let Some(domain) = parse_opt_string(&input, &["domain"]) {
+        req.domain = Some(domain);
+    }
+    if let Some(format) = parse_opt_string(&input, &["format"]) {
+        req.format = format;
+    }
+    let req = retrieval::clamp_reflect_request(&req);
+
+    let (vault, repo_roots) = context_vault_and_repos(&ctx).await?;
+    let vault_brief = match vault {
+        Some(vault) => {
+            let req_for_vault = req.clone();
+            tokio::task::spawn_blocking(move || {
+                let repos: Vec<RepoSnapshot> = repo_roots.iter().filter_map(|root| inspect_repo(root)).collect();
+                vault.for_assistants().reflect_context(req_for_vault, &repos)
+            })
+            .await
+            .map_err(|_| Error::new(500, "The context could not be reflected."))?
+            .into()
+        }
+        None => None,
+    };
+
+    ctx.edit(move |ctx, job, scope| {
+        let folders = !job.has("folderEvent");
+        let reflected =
+            retrieval::merge_reflect_brief(ctx, &scope.agent.id, scope.room.as_ref(), vault_brief, &req, folders)?;
+        readers::seen_items(ctx, job, &reflected.brain_citations)?;
+        record_brain_citations(job, &reflected.brain_citations);
+        readers::seen(ctx, job, "note", &reflected.note_ids)?;
+        note_read(job, reflected.note_ids);
+        ctx.save(job)?;
+        Ok(said(reflected.brief.formatted_prompt))
+    })
+    .await
+}
+
 async fn search_brain(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     let query = text(&input, "query")?;
-    let (notes, seen) = own_hits(&ctx, &query, 8).await?;
+    let (notes, mut seen, hindsight, hindsight_notes) = own_hits(&ctx, &query, 8).await?;
     ctx.edit(move |ctx, job, scope| {
         let folders = !job.has("folderEvent");
         let found = brain::search(ctx, &query, &scope.agent.id, scope.room.as_ref(), 8, folders)?;
         readers::seen_items(ctx, job, &found)?;
-        readers::seen(ctx, job, "note", &seen)?;
         let mut lines = cited(job, found);
         lines.extend(own_lines(&notes));
+        if !lines.is_empty()
+            && let Some(summary) = hindsight
+        {
+            lines.push(summary);
+            for id in hindsight_notes {
+                if !seen.contains(&id) {
+                    seen.push(id);
+                }
+            }
+        }
+        readers::seen(ctx, job, "note", &seen)?;
         note_read(job, seen);
         // Saved here, so that two searches at once never use the same number.
         ctx.save(job)?;
@@ -158,8 +362,13 @@ async fn search_brain(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     .await
 }
 
-/// The passages of the person's own files that this run may quote, and the notes among them.
-async fn own_hits(ctx: &ToolContext, query: &str, limit: usize) -> Result<(Vec<retrieval::Hit>, Vec<String>)> {
+/// The passages of the person's own files that this run may quote, the notes among them,
+/// and an optional Hindsight entity/model summary with its backing note/meeting IDs.
+async fn own_hits(
+    ctx: &ToolContext,
+    query: &str,
+    limit: usize,
+) -> Result<(Vec<retrieval::Hit>, Vec<String>, Option<String>, Vec<String>)> {
     let (vault, weights, model) = ctx
         .edit(|ctx, job, scope| {
             let may = scope.room.is_none() && scope.agent.contains("tools", "Brain");
@@ -167,14 +376,16 @@ async fn own_hits(ctx: &ToolContext, query: &str, limit: usize) -> Result<(Vec<r
             Ok((vault, Weights::mine(ctx), recall::model(ctx.config)))
         })
         .await?;
-    let Some(vault) = vault else { return Ok((Vec::new(), Vec::new())) };
+    let Some(vault) = vault else { return Ok((Vec::new(), Vec::new(), None, Vec::new())) };
     let query = query.to_string();
     let found = tokio::task::spawn_blocking(move || {
-        retrieval::rank(&retrieval::notes(&vault, &query), model.as_deref(), &query, weights, false, limit)
+        let hits = retrieval::rank(&retrieval::notes(&vault, &query), model.as_deref(), &query, weights, false, limit);
+        let (hindsight, hindsight_notes) = retrieval::hindsight_summary(&vault, &query);
+        (hits, hindsight, hindsight_notes)
     });
-    let hits = found.await.map_err(|_| Error::new(500, "The notes could not be read."))?;
+    let (hits, hindsight, hindsight_notes) = found.await.map_err(|_| Error::new(500, "The notes could not be read."))?;
     let seen = read_of(&hits);
-    Ok((hits, seen))
+    Ok((hits, seen, hindsight, hindsight_notes))
 }
 
 /// The notes and meetings among the passages, which a later lock closes to the run again.
