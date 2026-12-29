@@ -112,7 +112,7 @@ fn earlier_revisions_open_with_a_handshake() {
 fn each_level_of_access_sees_and_does_only_its_part() {
     let (_dir, vault) = vault();
     let names = |access| tools::definitions(access).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-    assert_eq!((names(Access::Read).len(), names(Access::Append).len(), names(Access::Full).len()), (13, 16, 18));
+    assert_eq!((names(Access::Read).len(), names(Access::Append).len(), names(Access::Full).len()), (15, 18, 20));
     let plan = note(&vault, "Plan", "first");
 
     let args = json!({ "title": "New", "body": "x" });
@@ -147,6 +147,8 @@ fn every_tool_answers_and_wrong_arguments_are_named() {
         ("brain_overview", json!({}), "/counts/meetings", json!(1)),
         ("search_notes", json!({ "query": "boats" }), "/results/0/title", json!("Harbour")),
         ("ask_mind", json!({ "query": "where are the boats", "limit": 1 }), "/citations/0/id", json!(a.id)),
+        ("recall_context", json!({ "query": "boats", "tokenBudget": 2000 }), "/evidence/0/id", json!(a.id)),
+        ("reflect_context", json!({ "topic": "boats", "tokenBudget": 2000 }), "/citations/0/id", json!(a.id)),
         ("read_note", json!({ "idOrTitle": "harbour" }), "/note/body", json!("Boats lie here\n")),
         ("list_tasks", json!({ "status": "todo" }), "/tasks/0/title", json!("Paint")),
         ("list_meetings", json!({}), "/meetings/0/transcript", Value::Null),
@@ -284,7 +286,7 @@ fn http_checks_the_token_and_the_headers() {
         assert_eq!((reply.status, reply.body.unwrap()["error"]["message"].as_str()), (401, Some(NO_ACCESS)));
     }
     let auth = ("authorization", bearer.as_str());
-    assert_eq!(send(&[auth], list.clone()).body.unwrap()["result"]["tools"].as_array().unwrap().len(), 16);
+    assert_eq!(send(&[auth], list.clone()).body.unwrap()["result"]["tools"].as_array().unwrap().len(), 18);
     assert_eq!(send(&[auth, ("mcp-protocol-version", "2025-11-25")], list.clone()).status, 200);
     assert_eq!(send(&[auth, ("mcp-protocol-version", "2020-01-01")], list.clone()).status, 400);
     assert_eq!(send(&[auth, ("mcp-protocol-version", PROTOCOL)], list).status, 400);
@@ -625,3 +627,178 @@ fn a_refused_tool_is_sent_to_the_page_that_has_the_keys() {
     let refused = tool(&vault, Access::Read, "write_note", json!({ "title": "A", "body": "B" })).unwrap_err();
     assert!(refused.ends_with("under Settings > Connected agents > Manage AI tools."), "{refused}");
 }
+
+#[test]
+fn recall_and_reflect_mcp_tools_return_cited_packs_without_locked_disclosure() {
+    let (_dir, vault) = vault();
+    let unlocked = note(
+        &vault,
+        "ADR-014 Database Engine",
+        "Decision: Atlas uses SQLite WAL with mmap for sub-millisecond reads. API key sk-ant-secret12345678901234567890.",
+    );
+    let secret = note(
+        &vault,
+        "Atlas Board Compensation",
+        "Atlas locked executive compensation secret 999888777.",
+    );
+    vault.lock_note(&secret.id, "passphrase-123").unwrap();
+
+    // Read-only key gets recall_context & reflect_context in tools/list, and writes() marks them read-only.
+    let key = client(Access::Read);
+    let list_reply = handle(
+        &vault,
+        Some(&key),
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+    )
+    .body
+    .unwrap();
+    let names: Vec<&str> = list_reply["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(names.contains(&"recall_context"), "missing recall_context in tools/list: {names:?}");
+    assert!(names.contains(&"reflect_context"), "missing reflect_context in tools/list: {names:?}");
+    assert!(!writes(
+        None,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "recall_context", "arguments": { "query": "Atlas" } } })
+            .to_string()
+            .as_bytes()
+    ));
+    assert!(!writes(
+        None,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "reflect_context", "arguments": { "topic": "Atlas" } } })
+            .to_string()
+            .as_bytes()
+    ));
+
+    // recall_context returns cited pack, scrubs secrets, never discloses locked note or locked counts.
+    let pack = tool(
+        &vault,
+        Access::Read,
+        "recall_context",
+        json!({ "query": "Atlas SQLite", "tokenBudget": 2000, "maxItems": 6, "format": "xml", "includeGraph": true }),
+    )
+    .unwrap();
+    let pack_str = pack.to_string();
+    assert!(pack_str.contains("ADR-014 Database Engine"), "expected unlocked note in pack: {pack_str}");
+    assert!(pack["formattedPrompt"].as_str().unwrap().contains("<mercury_context"), "expected xml prompt: {pack_str}");
+    assert!(!pack_str.contains("999888777") && !pack_str.contains("Atlas Board Compensation"), "locked note leaked: {pack_str}");
+    assert!(!pack_str.contains("sk-ant-secret12345678901234567890"), "secret was not scrubbed: {pack_str}");
+
+    // reflect_context returns synthesized brief with decisions and zero locked disclosure.
+    let brief = tool(
+        &vault,
+        Access::Read,
+        "reflect_context",
+        json!({ "topic": "Atlas", "tokenBudget": 2000, "format": "markdown" }),
+    )
+    .unwrap();
+    let brief_str = brief.to_string();
+    assert!(brief_str.contains("ADR-014 Database Engine"), "expected unlocked decision in reflect brief: {brief_str}");
+    assert!(!brief_str.contains("999888777") && !brief_str.contains("Atlas Board Compensation"), "locked note leaked in reflect: {brief_str}");
+    assert!(!brief_str.contains("sk-ant-secret12345678901234567890"), "secret leaked in reflect: {brief_str}");
+
+    // Provenance reader log recorded the unlocked note read.
+    let readers = vault.readers("note", &unlocked.id).unwrap().readers;
+    assert!(!readers.is_empty(), "expected recall_context/reflect_context to record reader provenance");
+}
+
+#[test]
+fn dynamic_context_resources_read_cleanly_and_block_chosen_only_keys() {
+    let (_dir, vault) = vault();
+    let n1 = note(
+        &vault,
+        "ADR-021 Engineering Architecture",
+        "Decision: Core architecture uses pure Rust workers for zero-latency engineering pipelines.",
+    );
+    let locked = note(&vault, "Private Board Secret", "Secret engineering compensation 55443322.");
+    vault.lock_note(&locked.id, "lock-passphrase-123").unwrap();
+
+    let key = client(Access::Read);
+    // resources/list must NOT include dynamic mercury://context/* URIs (only real unlocked notes).
+    let listed = handle(
+        &vault,
+        Some(&key),
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/list", "params": {} }),
+    )
+    .body
+    .unwrap();
+    let uris: Vec<&str> = listed["result"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["uri"].as_str())
+        .collect();
+    assert!(!uris.iter().any(|u| u.starts_with("mercury://context/")), "dynamic context URIs must stay out of resources/list: {uris:?}");
+
+    // prompts/list must remain unsupported (-32601).
+    let prompts = handle(
+        &vault,
+        Some(&key),
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "prompts/list", "params": {} }),
+    )
+    .body
+    .unwrap();
+    assert_eq!(prompts["error"]["code"], -32601);
+
+    // Reading all three dynamic URIs returns markdown context with zero locked leakage.
+    for uri in ["mercury://context/active", "mercury://context/engineering", "mercury://context/decisions"] {
+        let res = handle(
+            &vault,
+            Some(&key),
+            &json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": { "uri": uri } }),
+        )
+        .body
+        .unwrap();
+        let text = res["result"]["contents"][0]["text"].as_str().unwrap_or_default();
+        assert!(!text.is_empty(), "expected non-empty markdown for {uri}: {res}");
+        assert!(text.contains("<mercury_context"), "expected structured mercury_context block for {uri}: {text}");
+        assert!(!text.contains("55443322") && !text.contains("Private Board Secret"), "locked note leaked in {uri}: {text}");
+    }
+
+    // Chosen-only key MUST be blocked from both dynamic context resources AND recall_context/reflect_context.
+    let mut chosen = client(Access::Read);
+    chosen.only = vec![n1.id.clone()];
+    for uri in ["mercury://context/active", "mercury://context/engineering", "mercury://context/decisions"] {
+        let denied = handle(
+            &vault,
+            Some(&chosen),
+            &json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": { "uri": uri } }),
+        )
+        .body
+        .unwrap();
+        assert!(denied["error"].is_object(), "chosen-only key must be denied {uri}: {denied}");
+    }
+    for name in ["recall_context", "reflect_context"] {
+        let denied = handle(
+            &vault,
+            Some(&chosen),
+            &json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": name, "arguments": { "query": "test", "topic": "test" } } }),
+        )
+        .body
+        .unwrap();
+        assert!(denied["result"]["isError"].as_bool().unwrap_or(false), "chosen-only key must be denied {name}: {denied}");
+    }
+}
+
+#[test]
+fn context_hook_snippet_generates_readonly_hook_configs_for_supported_clients() {
+    for id in ["claude-code", "codex", "cursor", "windsurf"] {
+        let out = crate::connect::context_hook_snippet(id, "/usr/local/bin/local-brain", "/Users/tony/Mercury Vault")
+            .unwrap_or_else(|e| panic!("expected snippet for {id}: {e}"));
+        assert_eq!(out["client"], id);
+        assert_eq!(out["optInOnly"], true);
+        assert_eq!(out["readOnly"], true);
+        let cmd = out["command"].as_str().unwrap();
+        assert!(cmd.contains("local-brain") && cmd.contains("recall") && cmd.contains("Mercury Vault"), "bad command for {id}: {cmd}");
+        assert!(!out["snippet"].is_null(), "missing snippet for {id}");
+        assert!(!out["configPath"].as_str().unwrap_or_default().is_empty(), "missing configPath for {id}");
+    }
+
+    assert!(crate::connect::context_hook_snippet("unknown-tool", "/bin/local-brain", "/tmp/v").is_err());
+    assert!(crate::connect::context_hook_snippet("claude-code", "/bin/local-brain\nrm -rf /", "/tmp/v").is_err());
+    assert!(crate::connect::context_hook_snippet("claude-code", "/bin/local-brain", "/tmp/v\nmalicious").is_err());
+}
+

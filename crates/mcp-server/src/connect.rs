@@ -323,6 +323,119 @@ pub fn connect_other(vault: &WorkspaceVault, kind: &str, name: &str, rights: Rig
     })
 }
 
+fn shell_quote(raw: &str) -> String {
+    format!("'{}'", raw.replace('\'', "'\\''"))
+}
+
+/// Generates an opt-in, strictly read-only auto-context hook configuration snippet for supported
+/// coding CLIs/IDEs (`claude-code`, `codex`, `cursor`, `windsurf`). Never mutates any file on disk.
+pub fn context_hook_snippet(client: &str, binary_path: &str, vault_path: &str) -> Result<Value, String> {
+    let bin = binary_path.trim();
+    let vault = vault_path.trim();
+    if bin.is_empty() || bin.chars().any(|c| c.is_control()) {
+        return Err("binary_path must be a non-empty path without control characters.".into());
+    }
+    if vault.is_empty() || vault.chars().any(|c| c.is_control()) {
+        return Err("vault_path must be a non-empty path without control characters.".into());
+    }
+    let normalized = client.trim().to_ascii_lowercase();
+    let command = format!(
+        "{} recall --vault {} --format xml --budget 2000 \"active decisions architecture\"",
+        shell_quote(bin),
+        shell_quote(vault),
+    );
+    let instructions = "Opt-in only: paste this read-only hook into your tool's settings to pull a local Mercury Hindsight context pack before a session. Locked notes are never included and nothing leaves this computer.";
+    match normalized.as_str() {
+        "claude-code" => Ok(json!({
+            "client": "claude-code",
+            "name": "Claude Code",
+            "optInOnly": true,
+            "readOnly": true,
+            "configPath": "~/.claude/settings.json",
+            "format": "json",
+            "command": command,
+            "instructions": instructions,
+            "snippet": {
+                "hooks": {
+                    "SessionStart": [
+                        {
+                            "matcher": "*",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": command
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        })),
+        "codex" => {
+            let toml_snippet = format!(
+                "# Opt-in read-only Mercury Hindsight context command for Codex\n\
+                 [mercury.context_hook]\n\
+                 read_only = true\n\
+                 command = {}\n",
+                serde_json::to_string(&command).expect("valid string")
+            );
+            Ok(json!({
+                "client": "codex",
+                "name": "Codex",
+                "optInOnly": true,
+                "readOnly": true,
+                "configPath": "~/.codex/config.toml",
+                "format": "toml",
+                "command": command,
+                "instructions": instructions,
+                "snippet": toml_snippet
+            }))
+        }
+        "cursor" => Ok(json!({
+            "client": "cursor",
+            "name": "Cursor",
+            "optInOnly": true,
+            "readOnly": true,
+            "configPath": ".cursor/hooks.json",
+            "format": "json",
+            "command": command,
+            "instructions": instructions,
+            "snippet": {
+                "version": 1,
+                "hooks": {
+                    "beforeSubmitPrompt": [
+                        {
+                            "command": command
+                        }
+                    ]
+                }
+            }
+        })),
+        "windsurf" => Ok(json!({
+            "client": "windsurf",
+            "name": "Windsurf",
+            "optInOnly": true,
+            "readOnly": true,
+            "configPath": "~/.codeium/windsurf/hooks.json",
+            "format": "json",
+            "command": command,
+            "instructions": instructions,
+            "snippet": {
+                "hooks": {
+                    "pre_user_prompt": [
+                        {
+                            "command": command
+                        }
+                    ]
+                }
+            }
+        })),
+        _ => Err(format!(
+            "Unsupported hook client \"{client}\". Supported clients: claude-code, codex, cursor, windsurf."
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use tempfile::{TempDir, tempdir};
@@ -482,7 +595,7 @@ mod tests {
         let header = http["mcpServers"]["mercury"]["headers"]["Authorization"].as_str().unwrap().to_string();
         let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string();
         let reply = crate::handle_http(&s.vault, |name| (name == "authorization").then(|| header.clone()), list.as_bytes());
-        assert_eq!(reply.body.unwrap()["result"]["tools"].as_array().unwrap().len(), 13);
+        assert_eq!(reply.body.unwrap()["result"]["tools"].as_array().unwrap().len(), 15);
         let stdio: Value = serde_json::from_str(&pasted.stdio).unwrap();
         assert_eq!(stdio["mcpServers"]["mercury"]["env"][TOKEN_VARIABLE], pasted.token);
     }
