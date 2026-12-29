@@ -88,6 +88,7 @@ function navigation() {
     ${ib('Waypoints','Mercury mind','go','mind',selected(s.page==='mind'),18,s.page==='mind'?'aria-current="page"':'')}
     ${ib('Sun','Today','go','today',selected(s.page==='today'),18,s.page==='today'?'aria-current="page"':'')}
     ${ib('Factory','Factory','go','factory',selected(s.page==='factory'),18,s.page==='factory'?'aria-current="page"':'')}
+    ${ib('GitBranch','Code','go','code',selected(s.page==='code'),18,s.page==='code'?'aria-current="page"':'')}
     <div class="fill"></div>
     ${ib('Bug','Report a problem','support','','',17)}
     ${ib('Settings','Settings','go','settings/profile',selected(s.page==='settings'),17)}
@@ -179,6 +180,7 @@ function searchable(q) {
   const targets=[
     ['Today','go','today','Sun'],
     ['Software Factory','go','factory','Factory','Factory slide showcase kanban telemetry pipeline'],
+    ['Code & Worktrees','go','code','GitBranch','Parallel git worktrees diffs terminal Orca T3'],
     ['Recall context','factory-inspector','open','Sparkles','Hindsight 4-way recall reflect contradictions memory context'],
     ...destinations.map((v,i)=>[v,'go',v.toLowerCase(),nav[i][0]]),
     ...mindShown().map(([k,v])=>[v.label,'go','mind/'+k,v.icon,'Mercury mind','Mercury mind']),

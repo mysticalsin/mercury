@@ -47,6 +47,7 @@ function lazyPage(key, loader, exportName) {
 
 const loadMarketplace=()=>import('./marketplace.js')
 const loadFactory=()=>import('./factory.js')
+const loadCode=()=>import('./code.js')
 lazyOn(['suggestion-away','market-clear','market-nav','market-offset','specialist'], loadMarketplace)
 lazyOn([
   'factory-layer','factory-slide','factory-live','factory-step','factory-play',
@@ -54,10 +55,15 @@ lazyOn([
   'factory-stage','factory-inspector','factory-recall','factory-reflect','factory-copy-context',
   'factory-dispatch-cited','factory-distill'
 ], loadFactory)
+lazyOn([
+  'code-refresh','code-select','code-tab','code-diff-mode','code-file',
+  'code-new','code-delete','code-revert','code-commit','code-run-cmd','code-stop','code-launch-cli'
+], loadCode)
 
 const pages={
   today:todayPage,
   factory:lazyPage('factory', loadFactory, 'factoryPage'),
+  code:lazyPage('code', loadCode, 'codePage'),
   pages:pageChat,
   marketplace:lazyPage('marketplace', loadMarketplace, 'marketplacePage'),
   brain:brainPage,

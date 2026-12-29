@@ -13,15 +13,14 @@ function activeTenantHeader() {
     return ''
   }
 }
-export async function api(path, data, nonce, allowed, proved) {
-  const init = {headers:{'X-Mercury':'local',...(allowed?allowing(allowed):{})}}
+async function request(path, method, data, nonce, allowed, proved) {
+  const init = {method, headers:{'X-Mercury':'local',...(allowed?allowing(allowed):{})}}
   const activeTid = activeTenantHeader()
   if (activeTid) init.headers['X-Tenant-Id']=activeTid
   if (sessionEpoch!==undefined) init.headers['X-Session-Epoch']=String(sessionEpoch)
   if (instance) init.headers['X-Account-Instance']=instance
   if (nonce) init.headers['X-Request-Id'] = nonce
   if (data !== undefined) {
-    init.method = 'POST'
     if (data instanceof FormData) init.body=data
     else { init.headers['Content-Type']='application/json'; init.body=JSON.stringify(data) }
   }
@@ -36,10 +35,10 @@ export async function api(path, data, nonce, allowed, proved) {
     detail:response.headers.get('X-Session-Ended')==='signed-out'
   }))
   if(response.status===403&&result.proof&&!proved){
-    if(await prove(result.proof))return api(path,data,nonce,allowed,true)
+    if(await prove(result.proof))return request(path,method,data,nonce,allowed,true)
     throw new ApiError(refused,response.status)
   }
-  if(response.status===403&&result.ask&&!allowed&&await askOnce(result.detail))return api(path,data,nonce,result.ask,proved)
+  if(response.status===403&&result.ask&&!allowed&&await askOnce(result.detail))return request(path,method,data,nonce,result.ask,proved)
   // A disk that is all but full is said once, at the top, until a change goes through again.
   // An action that has nothing to say answers with null.
   if(result?.full)diskBanner(result.detail)
@@ -51,6 +50,12 @@ export async function api(path, data, nonce, allowed, proved) {
     sessionEpoch=result.local.epoch
   }
   return result
+}
+export function api(path, data, nonce, allowed, proved) {
+  return request(path, data !== undefined ? 'POST' : 'GET', data, nonce, allowed, proved)
+}
+export function del(path, nonce) {
+  return request(path, 'DELETE', undefined, nonce)
 }
 function diskBanner(words){
   if(!globalThis.document?.body)return

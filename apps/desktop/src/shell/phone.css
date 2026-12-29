@@ -89,6 +89,9 @@
     & :is(.page-text,.mind,.dialog-body) table {display:block;max-width:100%;overflow-x:auto}
     & #app .settings-page {width:calc(100% - 20px)}
     & #app .setting-row {flex-wrap:wrap}
+    & #app .code-header, & #app .code-diff-bar, & #app .code-file-head, & #app .code-term-input-bar {flex-wrap:wrap;gap:6px}
+    & #app .code-workspace-body {padding:10px}
+    & #app .code-diff-table .code-ln {width:30px;padding:1px 3px}
 
     /* Dialogs and menus fit what is in sight, and start at the top, where no keyboard reaches. */
     & dialog {max-width:calc(100% - 12px);max-height:calc(var(--visible-height,100dvh) - 12px - env(safe-area-inset-top) - env(safe-area-inset-bottom));margin:calc(6px + env(safe-area-inset-top)) auto auto}
