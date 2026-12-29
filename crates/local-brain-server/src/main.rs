@@ -670,6 +670,11 @@ async fn program() -> launch::Outcome {
         }
         Commands::Serve { host, port, mode, ui_dir } => {
             let deployment_mode = DeploymentMode::parse(&mode)?;
+            #[cfg(not(feature = "desk"))]
+            if deployment_mode == DeploymentMode::LocalDesktop {
+                eprintln!("This build of Mercury runs a server only. Use `local-brain server` or `local-brain serve --mode on-prem`.");
+                std::process::exit(2);
+            }
             // In local desktop mode, never bind non-loopback interfaces; On-Prem/SaaS bind behind TLS/Ingress.
             let here = host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|at| at.is_loopback());
             if deployment_mode == DeploymentMode::LocalDesktop && !here {
