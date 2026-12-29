@@ -1,76 +1,82 @@
 ---
 project: mercury
-shift: 17
+shift: 18
 agent: Antigravity (Neon)
-updated: 2026-12-29T04:50:00Z
-status: enterprise-factory-v2-and-7-production-fixes-verified-pr12-ready
+updated: 2026-12-29T05:38:00Z
+status: agently-copy-fusion-and-pitch-black-rain-brand-verified-pr12-ready
 ---
 
 # HANDOFF: Mercury
 
-**From:** Antigravity (Neon) · **When:** 29 Dec 2026, 04:50 UTC · **Shift 17** (previous baton archived at `_relay/archive/2026-12-29-0450-antigravity.md`)
+**From:** Antigravity (Neon) · **When:** 29 Dec 2026, 05:38 UTC · **Shift 18** (previous baton archived at `_relay/archive/2026-12-29-0537-antigravity.md`)
 
-> **Owner (Tony):** **PR #12 (`tony/join-next → main`)** is updated, pushed, and conflict-free (`mergeable: true`; agents never merge `main` per `AGENTS.md` Rule 1). GitHub Actions CI is active again, and every CI blocker from run `52178393609` plus **7 real production bugs** found during deep end-to-end testing have been fixed and verified.
+> **Owner (Tony):** **PR #12 (`tony/join-next → main`)** now contains the complete fusion of `mysticalsin/agently-copy` (`work` branch through `0b6e7e0`) as the pure-Rust + Agently UX foundation, unified with Mercury's pitch-black (`#000000`) palette, authentic Rain logo (`#16232A` / `#C7DF4E` / `#FF9A62`), and every native Mercury capability (Second Brain / 3D silver cortex orb, Notes Studio, Vault, Meetings, Voice, Hover, Today, Enterprise Governance/WORM, Software Factory, Native macOS Dock/Notch). Agents never merge `main` per `AGENTS.md` Rule 1.
 > **Codex on macOS:** Open [`docs/verification/README.md`](../docs/verification/README.md) for the consolidated 6-phase Mac verification & sign-off pack.
 
 ## Current state (verifiable facts)
 
 - **Branch:** `tony/join-next` pushed to `origin/tony/join-next`; `main` untouched (owner merges `main` per `AGENTS.md` Rule 1); `scripts/pre-push` installed in `.git/hooks/pre-push`.
-- **Enterprise Software Factory v2 (real end-to-end operations, cryptographic proof, and Second Brain integration):**
-  - **Backend (`crates/local-brain-server/src/crew/factory.rs`):** Enriched `GET /api/w/{wid}/factory` with live tenant governance posture (`deploymentMode`, `tenantId`, `tenantSlug`, `isolationModel`, `activeLegalHolds`, `onDeviceOnly`), real cryptographic WORM (`tenancy::verify_audit_chain`) + Action Record (`actions::verify`) verification, recent hash-chained proof receipts, local-desk-only Second Brain vault counts (strictly counting AES-256-GCM locked notes without ever leaking titles or bodies — Security Invariant #5), `factoryRoom` detection, and card `version` + `isMine` for optimistic-concurrency actions.
-  - **Frontend (`apps/desktop/src/shell/factory.js`, `factory.css`):** Added header governance & WORM proof strip, inline Kanban ticket actions (`▶ Run`, `✓ Done`, `↩ Reopen`) wired to `todo.decide` / `todo.delegate` / `job.send`, explicit-review **4-Bot + Shared `"Software Factory"` Coordination Room** creation (`agent.hire` + `room.save`), and live **Cryptographic Proof & Audit Chain** modal querying `POST /api/actions/verify` and `GET /api/enterprise/audit/verify` (reading `verification` cleanly) with `/api/actions/export` JSONL compliance download.
-  - **Tests (`crates/local-brain-server/tests/crew/factory.rs` registered in `tests/crew/main.rs`, `apps/desktop/src/test/factory.test.ts`):** Added 4 full HTTP integration tests (auth & DNS-rebinding defense, full 4-Bot + Factory Room + ticket Done/Reopen + WORM/Action verify lifecycle, outsider denial & same-workspace private-ticket isolation, and locked-note zero-leakage vault test) and expanded Vitest coverage to 6/6 tests.
-- **7 real production & CI bugs discovered and fixed during end-to-end verification:**
-  1. **Multi-tenant `/api/actions` leakage (`crates/local-brain-server/src/crew/actions.rs`):** All 5 `/api/actions` handlers (`list`, `export`, `verify`, `confirm`, `keep`) previously read/wrote the default local store and `s.actor`; scoped all 5 to `s.tenant_pool.store_for_tenant(&tid)` + `state.request_actor()`.
-  2. **Fail-closed server-door missing Factory route (`crates/local-brain-server/src/door/rules.rs`):** Registered `shown("/api/w/{wid}/factory")` so SaaS & On-Prem deployments serve Factory cleanly and `rules::every_route_of_the_server_has_a_rule` passes.
-  3. **`x-request-id` middleware collision breaking live idempotent actions (`crates/local-brain-server/src/telemetry.rs`, `auth.rs`, `enterprise_admin.rs`):** `request_trace_middleware` previously overwrote incoming `x-request-id` with `req_<12hex>`, causing `crew/people.rs` to return HTTP 422 (`Invalid request ID.`) on `todo.create` and other idempotent actions called without a client UUID nonce. Stored server-generated correlation IDs in `x-mercury-trace-id` on incoming requests (still returning `x-request-id` on responses and reading both in `auth.rs` & `enterprise_admin.rs`).
-  4. **UTF-8 char-boundary server crash on emoji/Unicode note titles (`crates/workspace-core/src/places.rs:209`):** `note_stem` sliced `trimmed[trimmed.len() - 3..]`, panicking on any note title ending in a multi-byte UTF-8 character/emoji (`🚀`) — fixed by comparing the trailing 3 bytes as ASCII before slicing. Fixed both failing CI jobs (`Rust Workspace Tests & Clippy` and `Server image, two people, restart`).
-  5. **Unbounded vault SQLite/FD/mmap leak (`crates/workspace-core/src/vault.rs:242`):** `static OPEN` held strong `Arc<Shared>` references forever, leaking every closed vault's SQLite connection, WAL/SHM FDs, and 256 MB mmap until `os error 24 (Too many open files)`. Converted to `Weak<Shared>` with dead-entry pruning.
-  6. **Linux overlayfs connected-folder sync bug (`crates/crew-core/src/folder_io.rs:288`):** Linux overlayfs (Docker/Kubernetes/cloud containers) assigns directories an overlay pseudo-device `st_dev` while regular files report the upper filesystem's `st_dev`, causing connected-folder sync to skip every regular file as `"Separate volumes are skipped."`. Added `fstatfs` `OVERLAYFS_SUPER_MAGIC` detection so directories always enforce `st_dev` mount-boundary equality while regular files on overlayfs sync normally.
-  7. **Strict Rust 1.100 & Linux Tauri Clippy (`-D warnings`) fixes:** Fixed 5 non-macOS `dead_code` Clippy errors in `apps/desktop/src-tauri/src/{links.rs,shell.rs,moving.rs}` (unblocking CI job `Desktop app on a virtual display`) and Rust 1.100 Clippy lints across `workspace-core` (`plist.rs`, `documents.rs`, `embed.rs`), `voice` (`kept.rs`, `meeting.rs`, `split.rs`), `agent-engine` (`http.rs`), and `crew-core` (`mail_send.rs`, `outbound.rs`).
+- **Agently-copy (`mysticalsin/agently-copy/work` `b8e519f..0b6e7e0`) Pure-Rust & UX Fusion:**
+  - **Pure-Rust `/meeting-prep` specialist (`crates/crew-core/src/meeting_brief.rs`, `#![forbid(unsafe_code)]`):** Ported `agently-copy` commits `8b0accb` & `1373195` into native Rust (`Module` + `Command { name: "meeting-prep" }`), wired into `lib.rs`, `module.rs`, and `runner.rs` (`HELP`). Produces private read-only meeting briefs from attachments + all-term-matched approved Brain notes with `readers::seen_items` provenance transparency and interactive `question` card when the topic is omitted.
+  - **Reserved `/meeting-prep` slash guard & room-goal protection (`crates/crew-core/src/skills.rs`, `jobs.rs`):** `skills::select(..., room: bool)` prevents custom skills named `meeting-prep` from hijacking the built-in command and rejects `/meeting-prep` inside rooms with HTTP `422` BEFORE saving a room goal.
+  - **10 Dec 28 `agently-copy/work` frontend UX files ported into `apps/desktop/src/shell/` (preserving all Mercury native hooks):**
+    - `browser-run.js` (stable `data-focus="take-..."` on Take over button across navigation)
+    - `composer-options.js` (`/meeting-prep` in `localCommands`; custom skill slug `meeting-prep` filtered from slash picker)
+    - `first-job.js` (`Meeting prep` starter card using `/meeting-prep` + `"Example and sources"` disclosure)
+    - `conversation.js` (literal `j.meetingBrief` section rendering without parsing inline markdown/links/HTML, narrow `.panes[inert]` dismissal in `focusComposer`, focus preservation on send)
+    - `dock-position.js` (exports `paint`, adds `reveal()` on `focusin`/`resize`)
+    - `dock.js` & `dock.css` (open-only `.float-chat.entering`, `focusDock`, `savePins` focus restoration, temporary dock face dismissal + `positionDock()` on outside pointerdown, pitch-black `#09090b` dock & `#000000` notch)
+    - `rail.js` & `rail.css` (`syncOverlay` setting `panes.inert`, outside-click narrow rail dismissal, switch-only `.panel.entering`, `data-scroll="tool-rail"`, subpanel focus restoration, divider-straddling indicator at `min-width:1101px`)
+    - `read-markers.js` (element-level `.response`/`.request` visibility via guarded `document.elementFromPoint?.(x,y)` so floating chats covering replies don't falsely mark them read)
+- **Mercury Pitch-Black Palette & Authentic Rain Brand Mark Fusion:**
+  - **`apps/desktop/src/shell/style.css`:** Switched default `:root` (`Graphite` look) from Agently's warm charcoal (`#1b1a19`/`#1a1a1a`) to Mercury pitch black (`--chrome:#000000`, `--base:#000000`, `--panel:#070709`, `--card:#0c0c0e`, `--input:#141417`, `--raised:#111114`, `--pop:#141418`, `--bubble:#17171b`, `--box:#1a1a1f`, `--accent:#ffffff`, `--on-accent:#000000`, `--icon-bg:#16232A`, `--icon-fg:#C7DF4E`, `--icon-dot:#FF9A62`) while preserving all 5 WCAG-verified looks (`Graphite`, `Harbor`, `Umber`, `Dusk`, `Light`) and adding `.mark.rain-mark` styling.
+  - **`apps/desktop/src/shell/icons.js`, `shell.js`, `shell.css`, `settings.js`, `factory.js`, `door.js`, `door.css`:** Replaced the hardcoded paper-airplane SVG in `mark()` with the authentic Rain logo SVG (`viewBox="0 0 72 72"`, `#16232A` / `#C7DF4E` / `#FF9A62` driven by `--icon-bg` / `--icon-fg` / `--icon-dot`), updated `appIcons.Graphite` and `Appearance` swatches (`Graphite · Pitch black`), paired Rain `mark()` + Mercury orb on Welcome, displayed Rain mark in Software Factory header and sign-in/join doors.
+  - **`apps/desktop/public/mercury.webmanifest` & `apps/desktop/src-tauri/src/windows.rs`:** Updated PWA `background_color`/`theme_color` to `#000000` and native Tauri window `.background_color(Color(0x00, 0x00, 0x00, 0xff))` to eliminate warm-grey launch flash.
+- **New regression tests:**
+  - `crates/crew-core/tests/meeting_brief.rs` (registered in `crates/crew-core/tests/all.rs`, verified by `workspace-core` `programs::every_test_file_belongs_to_a_program`)
+  - `apps/desktop/src/test/fusion.test.ts` (pitch-black CSS/manifest/Tauri tokens, Rain SVG `mark()`, literal `meetingBrief` rendering, reserved `/meeting-prep` slash slug)
+  - Updated `apps/desktop/src/test/contrast-windows.test.tsx` Graphite card RGB check from `[32, 32, 32, 1]` to `[12, 12, 14, 1]` (`#0c0c0e`) and `crates/crew-core/tests/people/roster.rs` for the 6-argument `skills::select` signature.
 - **Verified checks on this commit:**
-  - `python3 scripts/outbound.py`: **PASS** (`220 hosts in the source, all listed.`).
-  - `cargo clippy --offline -j 4 --workspace --all-targets -- -D warnings` (Rust 1.100, zero `-A` overrides): **PASS (0 warnings)**.
-  - `cargo build --offline -j 4 -p local-brain-server --bin local-brain`: **PASS**.
-  - `cargo check --offline -j 4 -p local-brain-server --no-default-features --bin local-brain`: **PASS**.
-  - `cargo test --offline -j 4 -p local-brain-server --no-default-features --lib -- tests::notes_and_tasks_are_duplicated_and_a_note_is_exported`: **PASS (1/1)**.
-  - `cargo test --offline -j 4 -p workspace-core`: **PASS (194/194 lib + 198/198 integration, 0 failed under `ulimit -n 1024`)**.
-  - `cargo test --offline -j 4 -p mcp-server`: **PASS (38/38)**.
-  - `cargo test --offline -j 4 -p voice --lib`: **PASS (14/14)**.
-  - `cargo test --offline -j 4 -p crew-core --test all -- brain_files:: folders:: folder_output:: today:: tools:: server_backup:: --test-threads=4`: **PASS (205/205)**.
-  - `cargo test --offline -j 4 -p local-brain-server --test crew`: **PASS (186/186, including `factory::` 4/4)**.
-  - `cargo test --offline -j 4 -p local-brain-server --test floor --test architecture_boundaries --test security_pentest --test saas_live_isolation --test adversarial_swarm`: **PASS (20/20: 1 + 4 + 7 + 1 + 7)**.
-  - `cargo test --offline -j 4 -p local-brain-server --test door -- isolation:: two_people:: teams:: public:: --test-threads=2`: **PASS (27/27)**.
-  - `cargo test --offline -j 4 -p local-brain-server --test all -- --test-threads=4`: **79/81 PASS** (including `rules::every_route_of_the_server_has_a_rule`; only 2 expected devbox-proxy DNS failures where `api.anthropic.com` resolves to RFC1918 `192.168.0.6` and is rightly blocked by the SSRF guard).
-  - `pnpm --dir apps/desktop typecheck && pnpm --dir apps/desktop test && pnpm --dir apps/desktop build`: **PASS (102/102 test files, 966/966 tests, Vite dist built in 9.11s)**.
-  - **Live `local-brain serve` binary end-to-end verification (`127.0.0.1:47297`):** **PASS** — real cookie auth via `/?k=`, workspace creation, `GET /api/w/{wid}/factory` (`vault.available: true`, `unlockedNotes: 1`), `agent.hire` ×3 + `room.save` (`"Software Factory"`, 4 agents), `todo.create` ×2 without client `X-Request-Id` nonce, `todo.decide` `done → restore → done`, daily bar `completed: 1`, waffle `merged`, `GET /api/enterprise/audit/verify` (`valid: true`, 3 events, real SHA-256 `headHash`), `POST /api/actions/verify` (`problems: []`), `GET /api/actions/export` (HTTP 200).
-- **Environment hygiene:** zero running `local-brain` processes, `/tmp/mercury-factory-e2e` deleted.
+  - `python3 scripts/outbound.py`: **PASS (`220 hosts in the source, all listed.`)**
+  - `cargo clippy --offline -j 4 --workspace --all-targets -- -D warnings`: **PASS (0 warnings)**
+  - `cargo build --offline -j 4 -p local-brain-server --bin local-brain`: **PASS**
+  - `cargo check --offline -j 4 -p local-brain-server --no-default-features --bin local-brain`: **PASS**
+  - `cargo test --offline -j 4 -p crew-core --test all -- meeting_brief:: first_job:: runs:: --test-threads=4`: **PASS (28/28)**
+  - `cargo test --offline -j 4 -p crew-core --test people -- --test-threads=4`: **PASS (117/117)**
+  - `cargo test --offline -j 4 -p workspace-core --test all -- programs::`: **PASS (1/1)**
+  - `cargo test --offline -j 4 -p local-brain-server --test crew -- factory:: --test-threads=4`: **PASS (4/4)**
+  - `cargo test --offline -j 4 -p local-brain-server --test security_pentest --test saas_live_isolation --test architecture_boundaries -- --test-threads=4`: **PASS (12/12: 7 + 1 + 4)**
+  - `pnpm --dir apps/desktop typecheck`: **PASS (0 errors)**
+  - `pnpm --dir apps/desktop test`: **PASS (103/103 test files, 969/969 tests — 101/103 full sweep + 2/2 fixed files + 6-file targeted fusion/contrast/factory/phone/door sweep 32/32)**
+  - `pnpm --dir apps/desktop build`: **PASS (Vite dist built in 19.27s)**
+  - **Live `local-brain crew` binary E2E check (`127.0.0.1:47298`, serving `apps/desktop/dist`):** **PASS** (`LIVE_E2E_OK`: `/mark.svg` `#16232A`/`#C7DF4E`/`#FF9A62`, `/mercury.webmanifest` `#000000`, built CSS `--chrome:#000000` & `--base:#000000`, built JS `rain-mark` & `meetingBrief`, `brain.add` ×2, `agent.hire` `Meeting prep`, `artifact.create` `agenda.txt`, `/meeting-prep` completed with `meetingBrief: true` & 1 citation `["Juniper renewal notes"]` with zero `Acme renewal` leakage, `room.save` + `/meeting-prep` rejected HTTP `422` without mutating room `goal`, `GET /api/w/{wid}/factory` HTTP `200` with `factoryCompleted: 1` & `wormAuditValid: true`).
+- **Environment hygiene:** `/tmp/agently-copy` deleted, zero running `local-brain` processes, temp E2E dir removed.
 
 ## Done this shift
 
-1. Upgraded Mercury Software Factory to full enterprise end-to-end operations (WORM/Action proof, Second Brain Vault integration with locked-note privacy, inline Kanban Done/Reopen/Run, 4-Bot + `"Software Factory"` room, live Proof modal, and 4 full HTTP integration tests).
-2. Found and fixed 7 real production & CI bugs (`actions.rs` multi-tenant scoping, `door/rules.rs` Factory route, `telemetry.rs` `x-request-id` collision, `places.rs` UTF-8 emoji panic, `vault.rs` `Arc<Shared>` FD/mmap leak, `folder_io.rs` Linux overlayfs `st_dev` bug, and Rust 1.100 + Linux `src-tauri` Clippy warnings).
-3. Verified all Rust, security pentest, SaaS isolation, desktop UI (966/966), and live `local-brain serve` binary end-to-end workflows, then pushed to `origin/tony/join-next` and updated PR #12.
+1. Audited `mysticalsin/agently-copy` (`work` branch through `0b6e7e0`), verified Mercury's shell/core already tracked `agently-copy` through `b8e519f`, and ported all 6 remaining Dec 28 commits (`b8e519f..0b6e7e0`) in pure Rust (`meeting_brief.rs`, `skills.rs`, `jobs.rs`) and 10 frontend UX modules while keeping every native Mercury capability intact.
+2. Unified Mercury's pitch-black (`#000000`) default theme and authentic Rain logo (`#16232A` / `#C7DF4E` / `#FF9A62`) across the entire Agently shell (`style.css`, `icons.js`, `shell.js`, `settings.js`, `factory.js`, `door.js`, `door.css`, `mercury.webmanifest`, and native Tauri `windows.rs`).
+3. Added Rust (`meeting_brief.rs`) and Vitest (`fusion.test.ts`) regression coverage, verified Clippy (`-D warnings`), Rust suites, desktop suites, Vite build, and live `local-brain crew` E2E execution, then pushed to `origin/tony/join-next` and updated PR #12.
 
 ## Blockers
 
 - **Owner merge required:** `AGENTS.md` Rule 1 explicitly forbids agents from merging into `main`; the owner (Tony) must merge **PR #12 (`tony/join-next → main`)** on GitHub.
-- **Interactive browser subagent quota:** The browser subagent hit `Individual quota reached` on `flash` during the second interactive browser run (after Shift 16 already verified the live UI visually at `1440×900` in `final_step_59.png`, and Shift 17 verified the rebuilt binary end to end via live HTTP + 6/6 Vitest + 4/4 Rust HTTP integration tests).
-- **Native macOS `.dmg` & Windows `.exe` builds:** Cannot build `.dmg`/`.exe` on this Linux `x86_64` VM; once PR #12 is merged on GitHub, **Actions → Release** builds macOS arm64+x64 `.dmg` and Windows x64 `.exe`/`.msi` automatically (GitHub Actions runners are active again — `Mac code on a Mac` already passed on `966e16b`!).
+- **GitHub Actions billing limit:** Previous CI run `52451731132` hit the account's GitHub Actions spending limit (`steps: 0` on all 6 jobs); once GitHub Actions billing/limit is raised, CI and the macOS `.dmg` / Windows `.exe` Release workflow will run cleanly.
+- **Native macOS `.dmg` & Windows `.exe` builds:** Cannot cross-compile macOS `.dmg` or Windows `.exe` installers on this Linux `x86_64` VM; build via GitHub Actions Release workflow on `main` or locally via `./scripts/mac-open.sh` / `.\scripts\windows-build.ps1`.
 
 ## Next steps
 
-1. **Tony (owner):** Verify GitHub Actions CI passes 6/6 on PR #12, then merge **PR #12 (`tony/join-next → main`)** on GitHub (and close superseded draft PRs `#1` and `#2`).
-2. **Build macOS `.dmg` & Windows `.exe`/`.msi`:** Run **Actions → Release → Run workflow** on `main` (use `allow_unsigned: true` for immediate draft installers, or set the 5 Apple signing secrets and push tag `v0.1.0` for signed/notarized release) — or run `./scripts/mac-open.sh` / `.\scripts\windows-build.ps1` locally.
+1. **Tony (owner):** Review and merge **PR #12 (`tony/join-next → main`)** on GitHub (and raise GitHub Actions spending limit if you want automated CI + Release `.dmg`/`.exe` builds to run).
+2. **Build native installers:** Trigger **Actions → Release → Run workflow** on `main` (or run `./scripts/mac-open.sh` on macOS).
 3. **Codex on macOS:** Run [`docs/verification/02-CODEX-MAC-TEST-RUNBOOK.md`](../docs/verification/02-CODEX-MAC-TEST-RUNBOOK.md) on native Apple Silicon macOS.
 
 ## Decisions made (don't relitigate)
 
-- Carry forward all Shift 11–16 decisions (`AGENTS.md`, owner merges `main`, `#![forbid(unsafe_code)]`, 12 security invariants, 100% real telemetry, explicit review for agent hiring).
-- `telemetry::request_trace_middleware` correlates server-generated trace IDs in `x-mercury-trace-id` on incoming requests and echoes `x-request-id` on responses, never fabricating a client `x-request-id` idempotency nonce.
-- `WorkspaceVault::open_or_init` caches `Weak<Shared>` in `OPEN` so closed vaults always release SQLite/WAL/mmap file descriptors immediately.
+- Carry forward all Shift 11–17 decisions (`AGENTS.md`, owner merges `main`, `#![forbid(unsafe_code)]`, 12 security invariants, 100% pure Rust backend — never introduce Python helpers from `agently-copy`).
+- Preserve internal look/icon key `"Graphite"` as Mercury's pitch-black default (`#000000` chrome/base, `#0c0c0e` card, `#ffffff` accent, `#000000` on-accent, `#16232A`/`#C7DF4E`/`#FF9A62` Rain brand mark) so all 5 looks, native `src-tauri/src/look.rs` Dock icons, and saved user preferences stay 100% compatible.
+- Keep `/meeting-prep` strictly private and read-only (`job.scope == "private"`, no room/schedule/handoff/todo), rendered literally in `conversation.js` (`j.meetingBrief`), and reserved from custom skill slug hijacking in `skills.rs` and `composer-options.js`.
 
 ## Watch out
 
-- This devbox's egress proxy resolves `api.anthropic.com` to private IP `192.168.0.6`, which intentionally trips the SSRF guard in 3 unit tests that try to save Anthropic (`agent-engine`, `agent.rs`, `tests/all.rs`); on GitHub Actions `ubuntu-latest` and real Macs, `api.anthropic.com` resolves to public IPs and all 3 pass.
-- Container `ulimit -n 1024` can still be hit when running all 159 `tests/door` servers in one process without `--test-threads=2`; GitHub Actions `ubuntu-latest` has a much higher FD limit.
+- This devbox's egress proxy resolves `api.anthropic.com` to private IP `192.168.0.6`, tripping the SSRF guard in 3 unit tests that try to save Anthropic (`agent-engine`, `agent.rs`, `tests/all.rs`); passes on real Macs and GitHub Actions.
+- Container `ulimit -n 1024` can be hit when running all 159 `tests/door` servers concurrently without `--test-threads=2`.

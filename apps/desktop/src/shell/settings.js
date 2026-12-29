@@ -90,11 +90,11 @@ function sidebar(id) {
 }
 function appearance(){
   const p=s.ws.personal
-  const looks=[['Graphite','Neutral greys','#101010','#1a1a1a','#cecece'],['Harbor','Cool slate','#0e131a','#171b23','#c7cedb'],['Umber','Warm greys','#14110e','#1c1815','#d2c9bc'],['Dusk','Violet dark','#100f16','#1b1821','#cec8d8'],['Light','Soft whites','#ebeae9','#fafaf9','#353535']]
+  const looks=[['Graphite','Pitch black','#000000','#0c0c0e','#f5f5f5'],['Harbor','Cool slate','#0e131a','#171b23','#c7cedb'],['Umber','Warm greys','#14110e','#1c1815','#d2c9bc'],['Dusk','Violet dark','#100f16','#1b1821','#cec8d8'],['Light','Soft whites','#ebeae9','#fafaf9','#353535']]
   const themes=looks.map(([name,subtitle,bg,paper,ink])=>button(`<span class="preview-look" style="--paper:${paper};--frame:${bg};--ink:${ink};--sample:${appIcons[name]||'#333'}"><i></i><i></i><i></i><i></i></span><span>${name}</span><small>${subtitle}</small>`,
     'setting','personal|look|'+name,'look'+selected(p.look===name),`aria-label="${name}" aria-pressed="${name===p.look}"`)).join('')
   const colors=Object.entries(accents).map(([name,color])=>button(`<i style="background:${name==='Default'?defaultAccent[p.look]:color}"></i>`,'setting','personal|accent|'+name,'accent-swatch'+selected(p.accent===name),`aria-label="${name} accent" aria-pressed="${p.accent===name}"`)).join('')
-  const icons=Object.entries(appIcons).map(([name,color])=>button(mark(35),'setting','personal|icon|'+name,'icon-swatch'+selected(p.icon===name),`aria-label="${name} app icon" aria-pressed="${p.icon===name}" style="--icon-bg:${color};--icon-fg:${name==='Graphite'?'white':'#111'}"`)).join('')
+  const icons=Object.entries(appIcons).map(([name,color])=>button(mark(35),'setting','personal|icon|'+name,'icon-swatch'+selected(p.icon===name),`aria-label="${name} app icon" aria-pressed="${p.icon===name}" style="--icon-bg:${color};--icon-fg:${name==='Graphite'?'#C7DF4E':'#16232A'};--icon-dot:${name==='Graphite'?'#FF9A62':'#e86f33'}"`)).join('')
   return block('Look',`<div class="look-row">${themes}</div>`,'','','looks')+
     block('Color and text',
       setting('Accent','Switches that are on, focus, and what’s live.',`<div class="swatches">${colors}</div>`)+

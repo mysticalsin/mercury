@@ -1,7 +1,7 @@
 import {s,all,agents,runs,get,lead,mainThread,action,path,draw,afterDraw,navigate} from './state.js'
 import {api} from './api.js'
 import {frame} from './shell.js'
-import {icon,face} from './icons.js'
+import {icon,face,mark} from './icons.js'
 import {$,on,h,rev,button,ib,dialog,field,area,select,checkbox,footer,toast,relative,dismiss} from './ui.js'
 
 const userZone=()=>s.ws?.personal?.zone&&s.ws.personal.zone!=='Automatic'?s.ws.personal.zone:(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC')
@@ -544,7 +544,7 @@ export function factoryPage(){
   return frame('',`<div class="fac-shell ${st.slide?'is-slide':''}">
     <header class="fac-header">
       <div class="fac-brand">
-        ${face('orbit',30)}
+        ${mark(30)}
         <div class="fac-brand-text">
           <div class="fac-title-row">
             <h1>${h(heading)}</h1>

@@ -36,6 +36,7 @@ const HELP: &str = "Local tools\n/search topic\n/today\n/needs (Mercury)\n/summa
 /save Folder | name.txt | contents (requires an enabled destination)\n\
 /browse public-page-url another-url | phrase (requires Browser and an enabled site)\n\
 /collections over 30 days (Collections or Ledger)\n\
+/meeting-prep topic | participants | goal (Meeting prep, private chat)\n\
 /month-close YYYY-MM (Bookkeeper)\n/revenue YYYY-MM (Revenue report skill)\n/weekly-numbers YYYY-MM-DD (Weekly numbers)\n\
 /check-file new.txt | contents\n/room name (Mercury)\n/work card (room)\n\
 /room name | Mercury, Analyst | first request\n/open-room name\n\

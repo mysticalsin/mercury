@@ -187,7 +187,7 @@ it.each(["Light", "Graphite"])("has readable words in the new windows of the %s 
     const view = render(<div className="mind">{element}</div>);
     await open();
     // The look really is in force: the window's own background is the look's card colour.
-    expect(behind(screen.getByRole("dialog"))).toEqual(look === "Light" ? [255, 255, 255, 1] : [32, 32, 32, 1]);
+    expect(behind(screen.getByRole("dialog"))).toEqual(look === "Light" ? [255, 255, 255, 1] : [12, 12, 14, 1]);
     found.push(...faint().map((f) => `${name}: ${f}`));
     view.unmount();
   }

@@ -1,6 +1,7 @@
 /* The pages before anybody is signed in: joining and signing in. */
 #door{height:100%;overflow:auto;display:flex;padding:24px;background:var(--base)}
 #door>.door{width:100%;max-width:360px;margin:auto;display:flex;flex-direction:column;gap:16px}
+#door .door-mark{width:40px;height:40px;border-radius:10px}
 #door h1{font-size:1.6rem}
 #door p{color:var(--muted);overflow-wrap:anywhere}
 #door form{display:flex;flex-direction:column;gap:14px}

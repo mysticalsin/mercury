@@ -72,6 +72,7 @@ pub mod mac_tools;
 pub mod mail;
 mod mail_send;
 mod markup;
+pub mod meeting_brief;
 pub mod model_run;
 pub mod model_status;
 pub mod module;

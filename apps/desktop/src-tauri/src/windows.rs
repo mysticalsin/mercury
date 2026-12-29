@@ -287,7 +287,7 @@ pub fn open_main(app: &AppHandle) -> tauri::Result<()> {
                 main.state::<Listening>().stop();
             }
         })
-        .background_color(Color(0x1b, 0x1a, 0x19, 0xff));
+        .background_color(Color(0x00, 0x00, 0x00, 0xff));
     #[cfg(target_os = "macos")]
     let builder = builder
         // Lets the system material show where the page paints nothing. See `look::glass`.

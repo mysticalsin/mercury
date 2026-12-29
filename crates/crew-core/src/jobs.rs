@@ -370,7 +370,7 @@ pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
     let chosen = if thread.has("model") { thread.text("model") } else { agent.text("model") };
     let model = own.unwrap_or(chosen).to_string();
     let effort = if thread.has("effort") { thread.text("effort") } else { agent.text("effort") }.to_string();
-    let (skill, pinned) = skills::select(ctx, &agent, &send.prompt, &send.skill, &model)?;
+    let (skill, pinned) = skills::select(ctx, &agent, &send.prompt, &send.skill, &model, room.is_some())?;
     let mut unique = send.attachments.clone();
     unique.sort();
     unique.dedup();

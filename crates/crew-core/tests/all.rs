@@ -40,6 +40,7 @@ mod leaving;
 mod mac_tools;
 mod checker_trust;
 mod marks;
+mod meeting_brief;
 mod models;
 mod moving;
 mod notch;

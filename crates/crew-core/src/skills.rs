@@ -94,12 +94,20 @@ pub fn directed(text: &str, agent: &Entry) -> String {
 
 /// Route an explicit choice, a slash command or one documented read-only question to a skill.
 /// Returns the skill key and the pinned revision, both empty when none applies.
-pub fn select(ctx: &Ctx, agent: &Entry, prompt: &str, skill: &str, model: &str) -> Result<(String, Value)> {
+pub fn select(ctx: &Ctx, agent: &Entry, prompt: &str, skill: &str, model: &str, room: bool) -> Result<(String, Value)> {
     let prompt = directed(prompt, agent);
     let assigned = agent.strings("skills");
     let mut selected = skill.to_string();
     if let Some(command) = prompt.strip_prefix('/').filter(|_| selected.is_empty()) {
         let command = command.split_whitespace().next().unwrap_or("").to_lowercase();
+        // A same-named instruction skill must not send a local brief to a model.
+        // An explicit choice in Use a skill still selects that skill.
+        if command == "meeting-prep" {
+            // A worker rejection would be too late: the first prompt in a room
+            // can become its goal when the job is saved.
+            valid(!room, "Use a private chat with the Meeting prep specialist.")?;
+            return Ok((String::new(), json!({})));
+        }
         let mut matches = vec![];
         for key in &assigned {
             if slug(resolve(ctx, key)?["name"].as_str().unwrap_or("")) == command {

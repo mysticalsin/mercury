@@ -211,6 +211,14 @@ function responseText(j){
     return '<p>'+h(j.result).replace(h(name),()=>'<strong>'+h(j.filePlan.name)+'</strong>')+'</p>'
   }
   if(j.toolCall)return `<span class="prewrap">${h(j.result)}</span>`
+  if(j.meetingBrief){
+    // Quote notes literally. Only the first line in each section is a heading.
+    const sections=j.result.split('\n\n').map(section=>{
+      const [heading,...lines]=section.split('\n')
+      return `<p class="prewrap"><strong>${h(heading)}</strong>\n${h(lines.join('\n'))}</p>`
+    }).join('')
+    return `<div class="stack">${sections}</div>`
+  }
   if(c?.tool==='email'&&j.delivery)return mailDone(j)
   if(c?.tool==='email'&&['replaced','denied','deferred'].includes(j.decision)){
     return `<details class="closed-draft"><summary>${h(c.name)} · ${h(j.result)}</summary>
@@ -373,8 +381,16 @@ function syncComposer(el) {
   }
 }
 export function focusComposer(id,kind='main',text=null) {
-  const el=$('.composer[data-thread="'+id+'"][data-context="'+kind+'"] textarea')
+  const selector='.composer[data-thread="'+id+'"][data-context="'+kind+'"] textarea'
+  let el=$(selector)
   if(!el) return
+  // New schedule and Add reply to main chat both put text in the main
+  // composer. A narrow panel covers it, so dismiss that overlay first.
+  if(el.closest('.panes[inert]')){
+    fire('toggle-panel')
+    el=$(selector)
+    if(!el)return
+  }
   if(text!==null){el.value=text;syncComposer(el)}
   el.focus()
   el.setSelectionRange(el.value.length,el.value.length)
@@ -393,7 +409,7 @@ document.addEventListener('keydown',e=>{
 document.addEventListener('submit',guard(async e=>{
   const form=e.target
   if(!form.matches('.composer')) return
-  const {thread:id,context}=form.dataset
+  const {thread:id}=form.dataset
   // The last words belong to this message.
   if(ear?.thread===id)await stopVoice()
   const d=draft(id)
@@ -413,6 +429,9 @@ document.addEventListener('submit',guard(async e=>{
   d.sending=true
   const nonce=d.nonce ||= crypto.randomUUID()
   signalDraft(id)
+  // Return focus before disabling Send. The user may switch to another
+  // conversation or field while the request is in flight.
+  if(document.activeElement===$('.send',form))$('textarea',form).focus()
   $('.send',form).disabled=true
   try {
     const pageVersion=get(get(id)?.page)?.version
@@ -423,7 +442,6 @@ document.addEventListener('submit',guard(async e=>{
     signalDraft(id)
     document.dispatchEvent(new CustomEvent('sent'))
     draw()
-    focusComposer(id,context)
     for(const log of $$('.transcript[data-scroll$="'+id+'"]')) log.scrollTop=log.scrollHeight
   } finally {
     if(d.sending && wid===s.ws?.id) {

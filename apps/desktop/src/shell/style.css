@@ -1,14 +1,14 @@
 :root {
   color-scheme: dark;
-  --chrome:#1b1a19; --base:#1a1a1a; --panel:#1e1e1e; --card:#202020;
-  --input:#292929; --hover:#ffffff09; --raised:#272727; --pop:#292827;
-  --selected:rgba(255,255,255,.10); --bubble:#2f2f2f; --box:#2e2e2e;
-  --line:rgba(255,255,255,.06); --edge:rgba(255,255,255,.105); --border:rgba(255,255,255,.18);
-  --text:#f1f1f1; --soft:#c6c5c2; --muted:#a2a19d; --quiet:#989794;
-  --accent:#f5f5f5; --on-accent:#171717; --danger:#ffa99d; --good:#91c9a2;
-  --shadow:0 12px 32px #0002,0 2px 6px #0001;
+  --chrome:#000000; --base:#000000; --panel:#070709; --card:#0c0c0e;
+  --input:#141417; --hover:#ffffff0a; --raised:#111114; --pop:#141418;
+  --selected:rgba(255,255,255,.10); --bubble:#17171b; --box:#1a1a1f;
+  --line:rgba(255,255,255,.08); --edge:rgba(255,255,255,.12); --border:rgba(255,255,255,.20);
+  --text:#f5f5f5; --soft:#c9c9ce; --muted:#a1a1a8; --quiet:#94949c;
+  --accent:#ffffff; --on-accent:#000000; --danger:#ffa196; --good:#86d6a3;
+  --shadow:0 16px 40px #000a,0 2px 8px #0006;
   --font:-apple-system,BlinkMacSystemFont,"Inter","Open Sans",system-ui,Arial,sans-serif;
-  --scale:1; --list:248px; --icon-bg:#111; --icon-fg:white;
+  --scale:1; --list:248px; --icon-bg:#16232A; --icon-fg:#C7DF4E; --icon-dot:#FF9A62;
   font-family:var(--font);
   font-size:calc(14px * var(--scale));
   line-height:1.43;
@@ -62,6 +62,7 @@ pre {font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-
 .mark,.face {width:var(--size);height:var(--size);color:var(--tone)}
 .face svg,.mark svg {width:100%;height:100%}
 .mark {background:var(--icon-bg);color:var(--icon-fg);border-radius:calc(.22 * var(--size));border:1px solid var(--edge)}
+.mark.rain-mark {background:transparent;border:0;border-radius:calc(.25 * var(--size));overflow:hidden;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
 .orbit {width:var(--size);height:var(--size);border-radius:50%;position:relative;background:radial-gradient(ellipse at 50% 55%,#f6e6eb 3%,#b4a6c7 11%,#413749 25%,transparent 33%),radial-gradient(ellipse at 62% 28%,#263644,transparent 37%),radial-gradient(ellipse at 42% 90%,#342333,transparent 32%),#0c0c0e;border:1px solid #505055;box-shadow:inset 0 0 4px #000, inset 0 0 0 .5px #17171b}
 .orbit i {width:92%;height:30%;border-radius:50%;background:radial-gradient(ellipse,#dbd8ef80 25%,transparent 69%);position:relative}
 .orbit i:before,.orbit i:after {content:"";background:white;position:absolute;top:32%;width:16%;height:66%;border-radius:50%;left:25%;box-shadow:0 0 3px #afdbff,0 0 5px #efa9df}

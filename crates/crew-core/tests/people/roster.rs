@@ -170,7 +170,7 @@ fn skill_switches_limits_and_routing() {
     denied(403, case.try_act("skill.set", OTHER, on("inbox-triage", true)));
     let agent = case.hire("Analyst", json!({"skills": ["Revenue report"]}));
     let select = |prompt: &str, skill: &str, model: &str| {
-        case.open(OWNER, |ctx| skills::select(ctx, &agent, prompt, skill, model))
+        case.open(OWNER, |ctx| skills::select(ctx, &agent, prompt, skill, model, false))
     };
     let (key, pinned) = select("@analyst: /revenue-report for May", "", "Local tools").unwrap();
     assert_eq!((&*key, &pinned["version"]), ("Revenue report", &json!(1)));

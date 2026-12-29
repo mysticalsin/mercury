@@ -14,8 +14,8 @@ import {s,action,all,runs,waiting,afterDraw,agents,lead,get,mainThread,navigate,
 import {$,$$,dialog,dismiss,footer,h,button,ib,field,area,row,menu,guard,on,fire,searchField,selected,empty} from './ui.js'
 import {icon,mark,face} from './icons.js'
 
-export const accents={Default:'#f5f5f4',Iris:'#b4aaf9',Sky:'#98c1fa',Lagoon:'#88cae5',Orchid:'#d3a6ea',Rose:'#e7a9c1',Steel:'#b1bdd4'}
-export const appIcons={Graphite:'#1f1f1e',Paper:'#f5f5f4',Harbor:'#a4c2ec',Umber:'#c3a483',Dusk:'#c0b7f2',Sage:'#99bea2'}
+export const accents={Default:'#ffffff',Iris:'#b4aaf9',Sky:'#98c1fa',Lagoon:'#88cae5',Orchid:'#d3a6ea',Rose:'#e7a9c1',Steel:'#b1bdd4'}
+export const appIcons={Graphite:'#16232A',Paper:'#f5f5f4',Harbor:'#a4c2ec',Umber:'#c3a483',Dusk:'#c0b7f2',Sage:'#99bea2'}
 const nav=[['Bot','Agents'],['LayoutDashboard','Canvas'],['Brain','Brain'],['Shapes','Artifacts'],['Store','Marketplace']]
 export const destinations=nav.map(([,name])=>name)
 // The person's own notes, meetings and tasks. Drawn by the React section in ../mercury.
@@ -42,7 +42,7 @@ const pageShown={
 }
 export const shownSettings=()=>Object.fromEntries(Object.entries(settingsMap).map(([group,items])=>
   [group,Object.fromEntries(Object.entries(items).filter(([key])=>pageShown[key]?.()??true))]))
-export const defaultAccent={Graphite:'#f5f5f4',Dusk:'#c0b7f2',Light:'#242424',Harbor:'#a4c2ec',Umber:'#ece0d0'}
+export const defaultAccent={Graphite:'#ffffff',Dusk:'#c0b7f2',Light:'#242424',Harbor:'#a4c2ec',Umber:'#ece0d0'}
 export function applyTheme(prefs) {
   const html=document.documentElement
   html.dataset.look=prefs.look
@@ -50,12 +50,13 @@ export function applyTheme(prefs) {
   const css=html.style
   css.setProperty('--scale',prefs.scale/100)
   css.setProperty('--accent',prefs.accent==='Default'?defaultAccent[prefs.look]:accents[prefs.accent])
-  css.setProperty('--on-accent',prefs.look==='Light'&&prefs.accent==='Default'?'white':'#171717')
+  css.setProperty('--on-accent',prefs.look==='Light'&&prefs.accent==='Default'?'white':prefs.look==='Graphite'&&prefs.accent==='Default'?'#000000':'#171717')
   css.setProperty('--dock-space',prefs.dock && !prefs.hideDock?56*prefs.dockSize/100+'px':'0px')
   css.setProperty('--notch-space',prefs.notch&&offered('notch')?33*prefs.notchHeight/100+'px':'0px')
   css.setProperty('--list',s.ws.member.listWidth+'px')
-  css.setProperty('--icon-bg',appIcons[prefs.icon])
-  css.setProperty('--icon-fg',prefs.icon==='Graphite'?'white':'#161616')
+  css.setProperty('--icon-bg',appIcons[prefs.icon]||appIcons.Graphite)
+  css.setProperty('--icon-fg',prefs.icon==='Graphite'?'#C7DF4E':'#16232A')
+  css.setProperty('--icon-dot',prefs.icon==='Graphite'?'#FF9A62':'#e86f33')
 }
 function profile() {
   const {photo,name}=s.ws.personal
@@ -133,7 +134,7 @@ document.addEventListener('keydown',e=>{
 export function welcome() {
   if (s.error) return `<div class="load">${empty('WifiOff','Couldn’t open the workspace',s.error,button('Retry','retry','','btn'))}</div>`
   if (s.busy || !s.session) return '<div class="load" role="status">Opening your workspace…</div>'
-  return `<main class="welcome"><section>${face('orbit',56)}<h1>Welcome to Mercury</h1>
+  return `<main class="welcome"><section><div class="welcome-marks">${mark(48)}${face('orbit',48)}</div><h1>Welcome to Mercury</h1>
     <p>${onServer()?'Start with Mercury in a workspace of your own on '+h(onServer().name)+'.':'Start with Mercury in your own local workspace.'}</p>${button('Create a workspace','new-workspace','','primary')}
     ${s.session.invitations.length&&onServer()?button('View invitations','invites','','btn'):''}
     <small>${onServer()?'Your work is kept on the server.':'This copy stores data on this computer.'}</small>

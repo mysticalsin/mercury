@@ -34,13 +34,16 @@ function visibleReplies(){
     const a=get(thread.target)
     const reply=a&&unread(a)
     if(!reply || !log.clientHeight || getComputedStyle(log).visibility==='hidden')continue
-    const turn=$('[data-job="'+reply.id+'"]',log)
-    if(!turn)continue
-    const viewport=log.getBoundingClientRect(),item=turn.getBoundingClientRect()
-    // Seeing the newest status at the foot counts. Keep the marker if the
-    // operator is scrolled back or the chat is behind the narrow browser.
-    if(item.bottom>viewport.top && item.bottom<=viewport.bottom+8 &&
-       item.right>0 && item.left<innerWidth)seen.set(reply.id,rev(reply))
+    // Test the actual response or decision. The wider turn's Receipt row can
+    // remain exposed while a floating chat covers the entire reply.
+    const answer=$('[data-job="'+reply.id+'"] > :is(.response,.request)',log)
+    if(!answer)continue
+    const viewport=log.getBoundingClientRect(),item=answer.getBoundingClientRect()
+    // A tall answer may only fit a few lines at a time. Its end must be in view.
+    if(item.bottom<=viewport.top || item.bottom>viewport.bottom+8)continue
+    const x=item.left+item.width/2, y=Math.min(item.bottom,viewport.bottom)-1
+    const hit=typeof document.elementFromPoint==='function'?document.elementFromPoint(x,y):answer
+    if(!hit || answer.contains(hit))seen.set(reply.id,rev(reply))
   }
   return [...seen.values()].slice(0,12)
 }
@@ -69,7 +72,10 @@ on('dock-read',async key=>{
   const back=$('.dock-face[data-key="'+target+'"]')||$('.agent-dock [data-cmd=dock-add]')
   back?.focus({preventScroll:true})
 })
-document.addEventListener('scroll',e=>{if(e.target.matches?.('.transcript'))schedule()},true)
+document.addEventListener('scroll',e=>{if(e.target.matches?.('.transcript,.panes'))schedule()},true)
+window.addEventListener('resize',schedule)
+// Clicking outside the floating conversation removes it without a redraw.
+document.addEventListener('pointerdown',()=>{if(s.float)schedule()},true)
 document.addEventListener('visibilitychange',schedule)
 document.addEventListener('close',schedule,true)
 window.addEventListener('workspace-changing',()=>{

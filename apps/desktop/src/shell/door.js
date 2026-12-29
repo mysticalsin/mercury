@@ -50,7 +50,7 @@ export const field=(label,name,attributes,value='')=>
 
 export function show(html){
   const main=document.querySelector('#door')
-  main.innerHTML=`<div class="door">${html}</div>`
+  main.innerHTML=`<div class="door"><img src="/mark.svg" alt="" width="40" height="40" class="door-mark">${html}</div>`
   main.querySelector('[autofocus]')?.focus()
   return main
 }
