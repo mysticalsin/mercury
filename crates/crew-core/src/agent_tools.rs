@@ -232,8 +232,18 @@ async fn context_vault_and_repos(ctx: &ToolContext) -> Result<(Option<WorkspaceV
     ctx.edit(|ctx, job, scope| {
         let may = scope.room.is_none() && scope.agent.contains("tools", "Brain");
         let vault = retrieval::own_notes(ctx, job, &scope.agent).filter(|_| may);
-        let roots = if may && !guard::policy::on_server() && ctx.config.at_desk(&ctx.actor) {
-            ctx.config.folders.values().cloned().collect()
+        let roots = if may
+            && !job.has("folderEvent")
+            && !guard::policy::on_server()
+            && ctx.config.at_desk(&ctx.actor)
+        {
+            let policy = guard::policy::Policy::current(ctx.config.root().as_deref());
+            ctx.config
+                .folders
+                .values()
+                .filter(|root| policy.folder(root).is_ok())
+                .cloned()
+                .collect()
         } else {
             Vec::new()
         };
@@ -265,7 +275,10 @@ async fn recall_context(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     let (vault, repo_roots) = context_vault_and_repos(&ctx).await?;
     let vault_pack = match vault {
         Some(vault) => {
-            let req_for_vault = req.clone();
+            let mut req_for_vault = req.clone();
+            // Request un-popped vault evidence so merge_context_pack can record provenance for every
+            // vault note contributing to entities, models, or contradictions before trimming to budget.
+            req_for_vault.token_budget = retrieval::MAX_CONTEXT_BUDGET;
             tokio::task::spawn_blocking(move || {
                 let repos: Vec<RepoSnapshot> = repo_roots.iter().filter_map(|root| inspect_repo(root)).collect();
                 vault.for_assistants().context_pack_with_repos(req_for_vault, &repos)
@@ -308,7 +321,10 @@ async fn reflect_context(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     let (vault, repo_roots) = context_vault_and_repos(&ctx).await?;
     let vault_brief = match vault {
         Some(vault) => {
-            let req_for_vault = req.clone();
+            let mut req_for_vault = req.clone();
+            // Request un-popped vault citations so merge_reflect_brief captures full note provenance
+            // before renumbering and budget trimming.
+            req_for_vault.token_budget = retrieval::MAX_CONTEXT_BUDGET;
             tokio::task::spawn_blocking(move || {
                 let repos: Vec<RepoSnapshot> = repo_roots.iter().filter_map(|root| inspect_repo(root)).collect();
                 vault.for_assistants().reflect_context(req_for_vault, &repos)

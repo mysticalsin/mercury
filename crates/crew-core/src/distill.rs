@@ -65,7 +65,9 @@ pub fn distill_run(ctx: &Ctx, job_id: &str) -> Result<Value> {
         "Only completed or failed runs can be distilled.",
     )?;
     valid(
-        ctx.locks.hidden(&job.owner, &job.data).is_none() && !readers::run_kept_back(ctx, &job.id)?,
+        notes_verifiably_open(ctx, &job)
+            && ctx.locks.hidden(&job.owner, &job.data).is_none()
+            && !readers::run_kept_back(ctx, &job.id)?,
         "This run used a locked or closed note and cannot be distilled.",
     )?;
 
@@ -126,6 +128,22 @@ pub fn distill_run(ctx: &Ctx, job_id: &str) -> Result<Value> {
         "count": ids.len(),
         "candidates": views,
     }))
+}
+
+fn notes_verifiably_open(ctx: &Ctx, job: &Entry) -> bool {
+    let seen = job.strings("notes");
+    if seen.is_empty() {
+        return true;
+    }
+    if ctx.config.moved(job) {
+        return false;
+    }
+    let Some(vault) = ctx.config.vault_of(job) else {
+        return false;
+    };
+    let safe = vault.for_assistants();
+    let (notes, meetings) = (safe.load_notes(), safe.load_meetings());
+    seen.iter().all(|id| notes.iter().any(|n| n.id == *id) || meetings.iter().any(|m| m.id == *id))
 }
 
 fn authorize_job_distill(ctx: &Ctx, job: &Entry) -> Result<()> {
