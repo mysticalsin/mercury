@@ -27,7 +27,9 @@ impl WorkspaceVault {
 
     pub(super) fn save_folders(&self, folders: &BTreeSet<String>) -> Result<()> {
         let text = serde_json::to_vec_pretty(folders).map_err(|e| FormatError::Validation(e.to_string()))?;
-        atomic_write(&self.root.join(".rain/folders.json"), &text)
+        atomic_write(&self.root.join(".rain/folders.json"), &text)?;
+        self.bump_cache_epoch();
+        Ok(())
     }
 
     /// Adds the folders an archive says a person made, so that the empty ones are there too.
@@ -54,10 +56,12 @@ impl WorkspaceVault {
         let to = folder_name(to)?;
         let _lock = self.lock()?;
         let same = from.eq_ignore_ascii_case(&to);
-        if !same && self.list_folders().iter().any(|f| f.eq_ignore_ascii_case(&to)) {
+        let all_notes = self.load_notes();
+        if !same && self.folders_with(&all_notes).iter().any(|f| f.eq_ignore_ascii_case(&to)) {
             return Err(FormatError::Conflict(format!("There is already a folder called {to}.")));
         }
-        self.check_movable(from)?;
+        self.check_movable_in(from, &all_notes)?;
+        let mut dir_renamed = false;
         // A Mac takes `work` and `Work` for one directory, so only its spelling changes.
         if same
             && let Some(dir) = places::directory(&self.root, from.trim())
@@ -66,12 +70,19 @@ impl WorkspaceVault {
             let new = safe_filename(to.rsplit('/').next().unwrap_or(&to), "Folder");
             if new != old && self.root.join(&dir).is_dir() {
                 fs::rename(self.root.join(&dir), self.root.join(places::join(above, &new)))?;
+                dir_renamed = true;
             }
         }
-        let before = self.load_notes();
-        let left = self.move_folder(from, |rest| format!("{to}{rest}"), true)?;
-        self.relink_moved(&before);
-        crate::gateway::move_smart_folders(&self.root, from.trim(), &to).map_err(FormatError::Unavailable)?;
+        let before = if dir_renamed { self.load_notes() } else { all_notes };
+        let (left, moved_any) = self.move_folder_with(from, |rest| format!("{to}{rest}"), true, false, &before)?;
+        let relinked = self.relink_moved_batched(&before);
+        let smart = crate::gateway::move_smart_folders(&self.root, from.trim(), &to).map_err(FormatError::Unavailable);
+        self.bump_cache_epoch();
+        if moved_any || relinked || dir_renamed {
+            // Single vault refresh + single search index sync for the entire batch.
+            let _ = self.sync_index();
+        }
+        smart?;
         Ok(left)
     }
 
@@ -120,9 +131,13 @@ impl WorkspaceVault {
 
     /// Fails before anything moves when a note of the folder cannot move, and names them all.
     pub(super) fn check_movable(&self, from: &str) -> Result<()> {
+        self.check_movable_in(from, &self.load_notes())
+    }
+
+    fn check_movable_in(&self, from: &str, notes: &[NoteItem]) -> Result<()> {
         let from = from.trim();
         let inside = |folder: &str| folder.strip_prefix(from).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-        let stuck: Vec<String> = self.load_notes().iter().filter(|n| inside(&n.folder)).filter_map(|n| self.stuck(n).map(|why| format!("{} ({why})", n.path))).collect();
+        let stuck: Vec<String> = notes.iter().filter(|n| inside(&n.folder)).filter_map(|n| self.stuck(n).map(|why| format!("{} ({why})", n.path))).collect();
         if stuck.is_empty() {
             return Ok(());
         }
@@ -149,6 +164,12 @@ impl WorkspaceVault {
     }
 
     pub(super) fn move_folder(&self, from: &str, target: impl Fn(&str) -> String, keep: bool) -> Result<Vec<String>> {
+        let all_notes = self.load_notes();
+        let (folders, _) = self.move_folder_with(from, target, keep, true, &all_notes)?;
+        Ok(folders)
+    }
+
+    fn move_folder_with(&self, from: &str, target: impl Fn(&str) -> String, keep: bool, sync: bool, all_notes: &[NoteItem]) -> Result<(Vec<String>, bool)> {
         let from = from.trim();
         if from.eq_ignore_ascii_case("Notes") {
             return invalid("The Notes folder cannot be renamed or deleted.");
@@ -159,19 +180,24 @@ impl WorkspaceVault {
             (head.eq_ignore_ascii_case(from) && (rest.is_empty() || rest.starts_with('/'))).then(|| target(rest))
         };
         let folders = self.extra_folders()?;
-        if !self.list_folders().iter().any(|f| inside(f).is_some()) {
+        if !self.folders_with(all_notes).iter().any(|f| inside(f).is_some()) {
             return Err(missing("folder"));
         }
-        self.check_movable(from)?;
-        let moving: Vec<NoteItem> = self.load_notes().into_iter().filter(|n| inside(&n.folder).is_some()).collect();
+        self.check_movable_in(from, all_notes)?;
+        let moving: Vec<NoteItem> = all_notes.iter().filter(|n| inside(&n.folder).is_some()).cloned().collect();
         // One may still fail, when something changes while this runs. The others go on, and the
         // list of folders is saved either way.
         let mut failed = Vec::new();
+        let mut moved_any = false;
         let closed_before = self.closed_before_move(from, |rest| target(rest), keep, &moving)?;
         for note in moving {
             let path = note.path.clone();
             let done = self.note(&note.id).and_then(|note| match inside(&note.folder) {
-                Some(folder) => self.set_folder(note, folder).map(drop),
+                Some(folder) => {
+                    self.set_folder_batched(note, folder)?;
+                    moved_any = true;
+                    Ok(())
+                }
                 None => Ok(()),
             });
             if let Err(e) = done {
@@ -187,10 +213,15 @@ impl WorkspaceVault {
             left.extend(folders.iter().filter_map(|f| inside(f)));
         }
         self.save_folders(&left)?;
+        if moved_any && (sync || !failed.is_empty()) {
+            self.bump_cache_epoch();
+            let _ = self.sync_index();
+        }
         if !failed.is_empty() {
             return Err(FormatError::Conflict(format!("These notes could not be moved and are still in {from}: {}.", failed.join(", "))));
         }
-        Ok(self.list_folders())
+        let current_notes = self.notes_in(&self.shared.files.lock().expect("vault files"));
+        Ok((self.folders_with(&current_notes), moved_any))
     }
 }
 

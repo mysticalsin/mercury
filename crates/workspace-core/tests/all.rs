@@ -2,6 +2,7 @@
 //! link of its own. A file that is missing here fails tests/programs.rs in workspace-core.
 
 mod checker_trust;
+mod context_pack;
 mod folder;
 mod folders;
 mod identity;

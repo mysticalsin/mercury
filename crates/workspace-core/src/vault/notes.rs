@@ -17,19 +17,27 @@ pub struct Renamed {
 impl WorkspaceVault {
     /// Renames the file of a note. The caller holds the lock, and `to` is free.
     pub(crate) fn rename_file(&self, note: &mut NoteItem, to: String) -> Result<()> {
+        self.rename_file_inner(note, to, true)
+    }
+
+    fn rename_file_inner(&self, note: &mut NoteItem, to: String, index: bool) -> Result<()> {
         // Locking renames too, and writes nothing into any other file.
         if !note.locked {
-            self.keep_ids(note)?;
+            self.keep_ids_inner(note, index)?;
         }
         let (from, target) = (safe_join(&self.root, &note.path)?, safe_join(&self.root, &to)?);
         fs::create_dir_all(target.parent().expect("a file in a folder"))?;
         places::rename_new(&from, &target)?;
-        let _ = self.shared.index.move_attached(&note.path, &to);
-        self.forget(&note.path);
+        if !note.attachments.is_empty() {
+            let _ = self.shared.index.move_attached(&note.path, &to);
+        }
+        self.forget_inner(&note.path, index);
         self.closed_moved(&note.id, &note.path, &to)?;
         note.path = to;
         let item = self.reload(&note.path)?;
-        let _ = self.index_file(&note.path, Some(&item));
+        if index {
+            let _ = self.index_file(&note.path, Some(&item));
+        }
         Ok(())
     }
 
@@ -37,12 +45,16 @@ impl WorkspaceVault {
     /// does not say it, and those of copies that were told apart from it by their names. A file
     /// that is written for this also gets its dates, which until now were those of the file.
     pub(crate) fn keep_ids(&self, note: &mut NoteItem) -> Result<()> {
+        self.keep_ids_inner(note, true)
+    }
+
+    fn keep_ids_inner(&self, note: &mut NoteItem, index: bool) -> Result<()> {
         let copy_of = |n: &NoteItem| n.id == format!("{}-{}", note.id, &version_of(n.path.as_bytes())[..6]);
         let found: Vec<Arc<NoteItem>> =
             all!(self.shared.files.lock().expect("vault files"), Note).filter(|n| !n.locked && (n.path == note.path || copy_of(n))).cloned().collect();
         for stored in found {
             let Some(content) = with_id(&stored.raw_markdown, &stored.id, [("created", &stored.created), ("updated", &stored.updated)]) else { continue };
-            self.put(&stored.path, &content)?;
+            self.put_inner(&stored.path, &content, None, index)?;
             if stored.path == note.path && stored.version == note.version {
                 note.version = version_of(content.as_bytes());
             }
@@ -53,6 +65,10 @@ impl WorkspaceVault {
     /// Moves a note's file into the directory of its folder. When that cannot be, it goes into
     /// `Notes`, where the line in the file says which folder it is in.
     pub(super) fn relocate(&self, note: &mut NoteItem) -> Result<()> {
+        self.relocate_inner(note, true)
+    }
+
+    fn relocate_inner(&self, note: &mut NoteItem, index: bool) -> Result<()> {
         // One that could not be written afterwards is left as it is, also in its place.
         if places::in_place(&note.path, &note.folder) || (note.locked && note.encrypted_blob.is_none()) {
             return Ok(());
@@ -67,7 +83,7 @@ impl WorkspaceVault {
             return Ok(());
         }
         let stem = name.rsplit_once('.').map_or(name, |p| p.0);
-        self.rename_file(note, places::free(&self.root, &dir, stem, &HashSet::new()))?;
+        self.rename_file_inner(note, places::free(&self.root, &dir, stem, &HashSet::new()), index)?;
         places::prune(&self.root, old);
         Ok(())
     }
@@ -82,17 +98,27 @@ impl WorkspaceVault {
 
     /// Moves a note into a folder. Only its folder changes: the file is read again after the
     /// rename, so that a text written meanwhile is kept.
-    pub(super) fn set_folder(&self, mut note: NoteItem, folder: String) -> Result<NoteItem> {
+    pub(super) fn set_folder(&self, note: NoteItem, folder: String) -> Result<NoteItem> {
+        self.set_folder_inner(note, folder, true)
+    }
+
+    /// Moves a note into a folder without updating the search index per note.
+    /// The caller holds the vault write lock and performs a single `sync_index()` after the batch.
+    pub(super) fn set_folder_batched(&self, note: NoteItem, folder: String) -> Result<NoteItem> {
+        self.set_folder_inner(note, folder, false)
+    }
+
+    fn set_folder_inner(&self, mut note: NoteItem, folder: String, index: bool) -> Result<NoteItem> {
         note.folder = folder.clone();
-        self.relocate(&mut note)?;
+        self.relocate_inner(&mut note, index)?;
         let mut note = self.reread(&note.path)?;
         note.folder = folder;
         note.updated = now();
-        let saved = self.put_note(&note)?;
+        let saved = self.put_note_inner(&note, None, index)?;
         // A file that says its folder says the one it is in now.
         match header::in_folder(&self.read_text(&saved.path)?, &saved.folder) {
             Some(text) => {
-                self.put(&saved.path, &text)?;
+                self.put_inner(&saved.path, &text, None, index)?;
                 self.reread(&saved.path)
             }
             None => Ok(saved),
@@ -335,26 +361,28 @@ impl WorkspaceVault {
 
     /// Writes anew the links that name the place of a note that moved with its folder, given the
     /// notes as they were. A link by a title, another name or an id stays as it was written.
-    pub(super) fn relink_moved(&self, before: &[NoteItem]) {
-        let now: HashMap<String, String> = self.load_notes().into_iter().map(|n| (n.id, n.path)).collect();
-        let moved: HashMap<&str, (&str, &str)> = before
-            .iter()
-            .filter_map(|n| now.get(&n.id).filter(|path| **path != n.path).map(|path| (n.id.as_str(), (n.path.as_str(), path.as_str()))))
-            .collect();
-        if moved.is_empty() {
-            return;
-        }
-        let names = crate::NoteNames::of(before);
-        let paths: Vec<(String, String)> = {
+    /// Does not update the search index per file; the caller runs a single `sync_index()`.
+    pub(super) fn relink_moved_batched(&self, before: &[NoteItem]) -> bool {
+        let (now, paths): (HashMap<String, String>, Vec<(String, String)>) = {
             let files = self.shared.files.lock().expect("vault files");
+            let now = self.notes_in(&files).into_iter().map(|n| (n.id, n.path)).collect();
             let held = files.items.iter().filter_map(|(rel, (_, item))| match item {
                 Item::Note(n) if !n.locked => Some((rel.clone(), n.folder.clone())),
                 Item::Task(_) | Item::Meeting(_) | Item::Canvas(_) => Some((rel.clone(), String::new())),
                 _ => None,
             });
-            held.collect()
+            (now, held.collect())
         };
+        let moved: HashMap<&str, (&str, &str)> = before
+            .iter()
+            .filter_map(|n| now.get(&n.id).filter(|path| **path != n.path).map(|path| (n.id.as_str(), (n.path.as_str(), path.as_str()))))
+            .collect();
+        if moved.is_empty() {
+            return false;
+        }
+        let names = crate::NoteNames::of(before);
         let old: Vec<&str> = before.iter().map(|n| n.path.as_str()).collect();
+        let mut changed = false;
         for (rel, folder) in paths {
             let Ok(raw) = self.read_text(&rel) else { continue };
             let wiki = |name: &str| {
@@ -372,10 +400,11 @@ impl WorkspaceVault {
                 false => rename_links(&raw, wiki, address),
             };
             // One that cannot be written keeps its old words; the note is still in its folder.
-            if count > 0 {
-                let _ = self.put(&rel, &text);
+            if count > 0 && self.put_inner(&rel, &text, None, false).is_ok() {
+                changed = true;
             }
         }
+        changed
     }
 
     /// Creates or replaces a note's title, text and tags.

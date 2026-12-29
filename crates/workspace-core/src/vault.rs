@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
@@ -84,12 +84,102 @@ mod notes;
 mod parsing;
 mod pictures;
 
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0100_0000_01b3;
+const MAX_CACHE_ENTRIES: usize = 8;
+
+fn fnv1a_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    hash
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct SidecarFingerprint(u64);
+
+impl SidecarFingerprint {
+    fn compute(root: &Path, state_dir: &Path) -> Self {
+        let paths = [
+            root.join(".noura/workspace.yaml"),
+            root.join(".rain/folders.json"),
+            root.join(".rain/smart_folders.json"),
+            root.join(".rain/closed.json"),
+            root.join(".rain/ontology_labels.json"),
+            state_dir.join("reflected.txt"),
+            state_dir.join("locked.json"),
+        ];
+        let mut hash = FNV_OFFSET;
+        for (idx, path) in paths.iter().enumerate() {
+            hash = fnv1a_bytes(hash, &[idx as u8]);
+            match fs::metadata(path) {
+                Ok(meta) => {
+                    let mtime_nanos = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0u128, |d| d.as_nanos());
+                    hash = fnv1a_bytes(hash, &[1]);
+                    hash = fnv1a_bytes(hash, &mtime_nanos.to_le_bytes());
+                    hash = fnv1a_bytes(hash, &meta.len().to_le_bytes());
+                    #[cfg(unix)]
+                    {
+                        let ino = std::os::unix::fs::MetadataExt::ino(&meta);
+                        hash = fnv1a_bytes(hash, &ino.to_le_bytes());
+                    }
+                }
+                Err(_) => {
+                    hash = fnv1a_bytes(hash, &[0]);
+                }
+            }
+        }
+        Self(hash)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct CacheKey {
+    pub(crate) cache_epoch: u64,
+    pub(crate) today: chrono::NaiveDate,
+    pub(crate) for_assistants: bool,
+    pub(crate) agents: bool,
+    pub(crate) only_hash: Option<u64>,
+    pub(crate) sidecar: SidecarFingerprint,
+}
+
+fn only_hash(only: Option<&Arc<HashSet<String>>>) -> Option<u64> {
+    let set = only?;
+    let mut sorted: Vec<&str> = set.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
+    let mut hash = FNV_OFFSET;
+    for item in sorted {
+        hash = fnv1a_bytes(hash, item.as_bytes());
+        hash = fnv1a_bytes(hash, &[0xff]);
+    }
+    Some(hash)
+}
+
+struct WarmGuard<'a>(&'a AtomicBool);
+
+impl Drop for WarmGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 struct Shared {
     dir: PathBuf,
     index: Index,
     files: Mutex<Files>,
     /// The revision of the files the index was last made from.
     indexed: AtomicU64,
+    /// Monotonic counter bumped on every in-memory mutation and external disk diff,
+    /// leaving `Files::revision` semantics untouched.
+    cache_epoch: AtomicU64,
+    overview_cache: Mutex<HashMap<(CacheKey, bool), Arc<crate::VaultOverview>>>,
+    hindsight_cache: Mutex<HashMap<CacheKey, Arc<crate::HindsightGraphPayload>>>,
+    warming: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -251,7 +341,16 @@ impl WorkspaceVault {
             _ => {
                 open.retain(|_, weak| weak.strong_count() > 0);
                 let index = Index::open(&dir).map_err(|e| FormatError::Validation(format!("The search index could not be opened: {e}")))?;
-                let shared = Arc::new(Shared { dir: dir.clone(), index, files: Mutex::default(), indexed: AtomicU64::new(0) });
+                let shared = Arc::new(Shared {
+                    dir: dir.clone(),
+                    index,
+                    files: Mutex::default(),
+                    indexed: AtomicU64::new(0),
+                    cache_epoch: AtomicU64::new(0),
+                    overview_cache: Mutex::default(),
+                    hindsight_cache: Mutex::default(),
+                    warming: AtomicBool::new(false),
+                });
                 open.insert(dir, Arc::downgrade(&shared));
                 shared
             }
@@ -338,10 +437,45 @@ impl WorkspaceVault {
         Ok(file)
     }
 
+    /// Bumps the internal cache epoch without touching `Files::revision`.
+    pub(crate) fn bump_cache_epoch(&self) {
+        self.shared.cache_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Composite cache key covering in-memory mutations, view isolation flags, date, and sidecar stats.
+    pub(crate) fn cache_key(&self) -> CacheKey {
+        CacheKey {
+            cache_epoch: self.shared.cache_epoch.load(Ordering::Acquire),
+            today: self.today(),
+            for_assistants: self.for_assistants,
+            agents: self.agents,
+            only_hash: only_hash(self.only.as_ref()),
+            sidecar: SidecarFingerprint::compute(&self.root, &self.shared.dir),
+        }
+    }
+
+    /// Warms the search index and primary derived caches on a background thread.
+    pub fn warm_background(&self) {
+        if self.shared.warming.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let vault = self.clone();
+        let spawned = std::thread::Builder::new().name("mercury-vault-warm".into()).spawn(move || {
+            let _guard = WarmGuard(&vault.shared.warming);
+            let _ = vault.shared.index.alone(|| vault.sync_index());
+            let _ = vault.overview_arc(false);
+            let _ = vault.hindsight_graph_arc();
+        });
+        if spawned.is_err() {
+            self.shared.warming.store(false, Ordering::Release);
+        }
+    }
+
     /// Forgets what was read, as when Mercury starts again.
     #[cfg(test)]
     pub(crate) fn restart(&self) {
         *self.shared.files.lock().expect("vault files") = Files::default();
+        self.bump_cache_epoch();
     }
 
     // ---- Reading ----
@@ -382,11 +516,15 @@ impl WorkspaceVault {
                 Err(ReadError::Skipped(reason)) => listing.problems.push(Problem { path: rel.clone(), reason }),
             }
         }
+        let problems_changed = files.problems != listing.problems;
         files.problems = listing.problems;
         files.loaded = true;
         if changed {
             files.settle_ids();
             files.revision += 1;
+        }
+        if changed || problems_changed {
+            self.bump_cache_epoch();
         }
         files
     }
@@ -432,6 +570,7 @@ impl WorkspaceVault {
         let mut files = self.shared.files.lock().expect("vault files");
         files.items.insert(rel.to_string(), (stamp, item));
         files.settle_ids();
+        self.bump_cache_epoch();
         Ok(files.items[rel].1.clone())
     }
 
@@ -683,6 +822,7 @@ impl WorkspaceVault {
                         unread.insert(hit.path.clone());
                         if !skipped {
                             self.shared.files.lock().expect("vault files").problems.push(Problem { path: hit.path.clone(), reason });
+                            self.bump_cache_epoch();
                         }
                     }
                     item => {
@@ -739,14 +879,12 @@ impl WorkspaceVault {
     /// Brings the index up to date with the files and, when the model is installed, embeds
     /// what is new.
     pub fn sync_index(&self) -> Result<IndexStats> {
-        let (docs, skipped) = {
+        // Also the notes closed to agents: the index is the person's, whoever brings it up to date.
+        let (mut docs, skipped, notes) = {
             let files = self.files();
-            (files.docs(), files.problems.clone())
+            (files.docs(), files.problems.clone(), files.notes())
         };
         let listing = crate::files::Listing { files: Vec::new(), problems: skipped };
-        let mut docs = docs;
-        // Also the notes closed to agents: the index is the person's, whoever brings it up to date.
-        let notes = self.files().notes();
         let attached: HashMap<&str, &NoteItem> = notes.iter().filter(|n| !n.locked && !n.attachments.is_empty()).map(|n| (n.path.as_str(), n)).collect();
         for doc in &mut docs {
             if let Some(note) = attached.get(doc.path.as_str()) {
@@ -880,21 +1018,67 @@ impl WorkspaceVault {
 
     // ---- Views ----
 
+    fn cached_overview(&self, key: &(CacheKey, bool)) -> Option<Arc<crate::VaultOverview>> {
+        let mut cache = self.shared.overview_cache.lock().expect("overview cache");
+        cache.retain(|(k, _), _| k.cache_epoch == key.0.cache_epoch);
+        cache.get(key).cloned()
+    }
+
+    fn store_overview(&self, key: (CacheKey, bool), value: Arc<crate::VaultOverview>) {
+        if self.shared.cache_epoch.load(Ordering::Acquire) != key.0.cache_epoch {
+            return;
+        }
+        let mut cache = self.shared.overview_cache.lock().expect("overview cache");
+        cache.retain(|(k, _), _| k.cache_epoch == key.0.cache_epoch);
+        if cache.len() >= MAX_CACHE_ENTRIES && !cache.contains_key(&key) {
+            cache.clear();
+        }
+        cache.insert(key, value);
+    }
+
+    fn cached_hindsight(&self, key: &CacheKey) -> Option<Arc<crate::HindsightGraphPayload>> {
+        let mut cache = self.shared.hindsight_cache.lock().expect("hindsight cache");
+        cache.retain(|k, _| k.cache_epoch == key.cache_epoch);
+        cache.get(key).cloned()
+    }
+
+    fn store_hindsight(&self, key: CacheKey, value: Arc<crate::HindsightGraphPayload>) {
+        if self.shared.cache_epoch.load(Ordering::Acquire) != key.cache_epoch {
+            return;
+        }
+        let mut cache = self.shared.hindsight_cache.lock().expect("hindsight cache");
+        cache.retain(|k, _| k.cache_epoch == key.cache_epoch);
+        if cache.len() >= MAX_CACHE_ENTRIES && !cache.contains_key(&key) {
+            cache.clear();
+        }
+        cache.insert(key, value);
+    }
+
     /// Everything the main window needs, computed from what is in the vault now.
     pub fn overview(&self, connected: bool) -> crate::VaultOverview {
-        let manifest = self.load_manifest();
-        let (notes, tasks, meetings, skills, (orbs, runs), problems) = {
+        (*self.overview_arc(connected)).clone()
+    }
+
+    /// Cached `Arc`-backed version of [`Self::overview`].
+    pub fn overview_arc(&self, connected: bool) -> Arc<crate::VaultOverview> {
+        let key = self.cache_key();
+        if let Some(hit) = self.cached_overview(&(key, connected)) {
+            return hit;
+        }
+        let (notes, tasks, meetings, skills, (orbs, runs), problems, store_key) = {
             let files = self.files();
-            (self.notes_in(&files), self.tasks_in(&files), files.meetings(), files.skills(), self.orbs_in(&files), files.problems.clone())
+            let store_key = self.cache_key();
+            (self.notes_in(&files), self.tasks_in(&files), files.meetings(), files.skills(), self.orbs_in(&files), files.problems.clone(), store_key)
         };
+        let manifest = self.load_manifest();
         let unlinked = crate::scan_all_unlinked_mentions(&notes, MOST_MENTIONS);
-        crate::VaultOverview {
+        let overview = Arc::new(crate::VaultOverview {
             workspace_path: self.root.display().to_string(),
             device_name: crate::detect_device_name(),
             manifest,
             folders: self.folders_with(&notes),
             smart_folders: crate::load_smart_folders(&self.root),
-            insights: crate::insights::brief_on(self.today(), &notes, &tasks, &meetings, &unlinked, connected),
+            insights: crate::insights::brief_on(store_key.today, &notes, &tasks, &meetings, &unlinked, connected),
             graph: crate::build_knowledge_graph(&notes, &tasks, &orbs, &skills, &unlinked),
             health: crate::compute_brain_health(&notes, &tasks, &orbs, &unlinked),
             unlinked_mentions: unlinked,
@@ -906,17 +1090,36 @@ impl WorkspaceVault {
             runs,
             skills,
             problems,
-        }
+        });
+        self.store_overview((store_key, connected), Arc::clone(&overview));
+        overview
     }
 
     pub fn hindsight_graph(&self) -> crate::HindsightGraphPayload {
-        let (notes, tasks, meetings, skills, orbs) = self.everything();
-        crate::build_hindsight_graph(&self.root, self.state_dir(), &notes, &meetings, &tasks, &orbs, &skills, self.today())
+        (*self.hindsight_graph_arc()).clone()
+    }
+
+    /// Cached `Arc`-backed version of [`Self::hindsight_graph`].
+    pub fn hindsight_graph_arc(&self) -> Arc<crate::HindsightGraphPayload> {
+        let key = self.cache_key();
+        if let Some(hit) = self.cached_hindsight(&key) {
+            return hit;
+        }
+        let (notes, tasks, meetings, skills, orbs, store_key) = {
+            let files = self.files();
+            let store_key = self.cache_key();
+            (self.notes_in(&files), self.tasks_in(&files), files.meetings(), files.skills(), self.orbs_in(&files).0, store_key)
+        };
+        let payload = Arc::new(crate::build_hindsight_graph(&self.root, self.state_dir(), &notes, &meetings, &tasks, &orbs, &skills, store_key.today));
+        self.store_hindsight(store_key, Arc::clone(&payload));
+        payload
     }
 
     pub fn reflect_hindsight(&self) -> Result<crate::HindsightGraphPayload> {
         let (notes, tasks, meetings, skills, orbs) = self.everything();
-        crate::run_hindsight_reflect(&self.root, self.state_dir(), &notes, &meetings, &tasks, &orbs, &skills, self.today())
+        let payload = crate::run_hindsight_reflect(&self.root, self.state_dir(), &notes, &meetings, &tasks, &orbs, &skills, self.today())?;
+        self.bump_cache_epoch();
+        Ok(payload)
     }
 
     #[allow(clippy::type_complexity)]
@@ -953,6 +1156,10 @@ impl WorkspaceVault {
     }
 
     fn put_through(&self, rel: &str, content: &str, temp: Option<&Path>) -> Result<()> {
+        self.put_inner(rel, content, temp, true)
+    }
+
+    pub(crate) fn put_inner(&self, rel: &str, content: &str, temp: Option<&Path>, index: bool) -> Result<()> {
         self.unchanged(rel)?;
         let path = safe_join(&self.root, rel)?;
         // A new file never takes the place of one that arrived a moment ago.
@@ -962,12 +1169,16 @@ impl WorkspaceVault {
             None if new => atomic_create(&path, content.as_bytes())?,
             None => atomic_write(&path, content.as_bytes())?,
         }
-        self.written(rel)
+        self.written_inner(rel, index)
     }
 
-    /// Reads and indexes a file that was just written.
-    fn written(&self, rel: &str) -> Result<()> {
+    /// Reads and optionally indexes a file that was just written.
+    fn written_inner(&self, rel: &str, index: bool) -> Result<()> {
         let item = self.reload(rel).ok();
+        self.bump_cache_epoch();
+        if !index {
+            return Ok(());
+        }
         // A stale index entry repairs itself. A locked note's old words must be gone now.
         if let Err(e) = self.index_file(rel, item.as_ref())
             && matches!(&item, Some(Item::Note(n)) if n.locked)
@@ -988,8 +1199,15 @@ impl WorkspaceVault {
 
     /// Forgets a file that has been moved away.
     pub(crate) fn forget(&self, rel: &str) {
+        self.forget_inner(rel, true);
+    }
+
+    pub(crate) fn forget_inner(&self, rel: &str, index: bool) {
         self.shared.files.lock().expect("vault files").items.remove(rel);
-        let _ = self.index_file(rel, None);
+        self.bump_cache_epoch();
+        if index {
+            let _ = self.index_file(rel, None);
+        }
     }
 
     /// A path that no file has yet.
@@ -1005,6 +1223,10 @@ impl WorkspaceVault {
 
     /// `put_note` through a temporary file that was written down beforehand.
     pub(crate) fn put_note_through(&self, note: &NoteItem, temp: Option<&Path>) -> Result<NoteItem> {
+        self.put_note_inner(note, temp, true)
+    }
+
+    pub(crate) fn put_note_inner(&self, note: &NoteItem, temp: Option<&Path>, index: bool) -> Result<NoteItem> {
         if note.locked && note.encrypted_blob.is_none() {
             return invalid("The encrypted text of this note is missing from its file. Mercury leaves the file as it is.");
         }
@@ -1023,11 +1245,11 @@ impl WorkspaceVault {
                     self.keep_version(&found, &stored)?;
                     content = header::keep(&found, content, &stored);
                 }
-                self.put_through(&note.path, &content, temp)?
+                self.put_inner(&note.path, &content, temp, index)?
             }
             Err(FormatError::NotFound(_)) if note.version.is_empty() => {
                 atomic_create(&safe_join(&self.root, &note.path)?, content.as_bytes())?;
-                self.written(&note.path)?;
+                self.written_inner(&note.path, index)?;
             }
             Ok(_) | Err(FormatError::NotFound(_)) => return Err(changed("note")),
             Err(e) => return Err(e),
@@ -1384,6 +1606,7 @@ impl WorkspaceVault {
             created: now(),
         };
         atomic_write(&self.root.join(format!("Views/{slug}.yaml")), serde_yaml_ng::to_string(&view)?.as_bytes())?;
+        self.bump_cache_epoch();
         Ok(view)
     }
 

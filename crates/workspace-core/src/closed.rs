@@ -171,7 +171,9 @@ impl WorkspaceVault {
         }
         chosen.dirs = dirs;
         let text = serde_json::to_vec_pretty(chosen).map_err(|e| FormatError::Validation(e.to_string()))?;
-        atomic_write(&self.root().join(FILE), &text)
+        atomic_write(&self.root().join(FILE), &text)?;
+        self.bump_cache_epoch();
+        Ok(())
     }
 
     pub fn closed(&self) -> Closed {
