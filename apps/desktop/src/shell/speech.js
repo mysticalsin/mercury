@@ -12,16 +12,24 @@ function row(model){
     ${model.error?`<small class="danger">${h(model.error)}</small>`:''}</div>${control}</div>`
 }
 let timer
+// Whether the person opened or closed the TinyASR packs. Kept while the dialog refreshes a download.
+let packsOpen
 async function show(box){
   clearTimeout(timer)
   const models=await speech.models()
   if(!box.isConnected)return
-  box.innerHTML=models.map(row).join('')
+  // Whisper first, as before. The TinyASR language packs fold away, unless one is installed, downloading or failed.
+  const packs=models.filter(model=>model.id.startsWith('tinyasr-'))
+  const open=packsOpen??packs.some(model=>model.status!=='available')
+  box.innerHTML=models.filter(model=>!model.id.startsWith('tinyasr-')).map(row).join('')+(packs.length?`<details class="speech-packs"${open?' open':''}>
+    <summary>TinyASR language packs (${packs.length})</summary>${packs.map(row).join('')}</details>`:'')
   if(models.some(busy))timer=setTimeout(()=>show(box).catch(fail),800)
 }
 export function speechSetup(){
   const form=dialog('Speech model',`<p class="dialog-hint">Dictation turns speech into text on this computer. Download one model once, then start dictating.</p>
     <div class="speech-models stack" aria-live="polite">Checking…</div>`,{form:false,width:460})
+  packsOpen=undefined
+  form.addEventListener('toggle',event=>{if(event.target.matches?.('.speech-packs'))packsOpen=event.target.open},true)
   show($('.speech-models',form)).catch(fail)
 }
 for(const [command,act] of [['speech-download',speech.download],['speech-stop',speech.stopDownload]])

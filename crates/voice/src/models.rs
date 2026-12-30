@@ -251,7 +251,7 @@ impl Models {
         } else {
             size(&self.part(model))
         };
-        Listing { model, url: format!("{}{}", self.source(model), model.file), status, downloaded, error }
+        Listing { model, url: format!("{}{}", self.source(model), remote_name(model)), status, downloaded, error }
     }
 
     pub fn english_only(&self, id: &str) -> bool {
@@ -348,12 +348,24 @@ impl Models {
         self.cancel(id).await?;
         self.jobs.lock().expect("jobs").remove(model.id);
         if crate::tinyasr::is_pack(model.id) {
-            let others = self.catalogue.iter().any(|m| {
-                m.id != model.id && crate::tinyasr::is_pack(m.id) && size(&self.file(m)) == m.bytes
-            });
+            // Held while shared files are written, so a pack being downloaded keeps them.
+            let _shared = self.lock_shared().await?;
+            let busy = |m: &Model| {
+                self.jobs
+                    .lock()
+                    .expect("jobs")
+                    .get(m.id)
+                    .is_some_and(|j| matches!(*j.status.lock().expect("status"), (Status::Downloading | Status::Verifying, _)))
+            };
+            let others = self
+                .catalogue
+                .iter()
+                .any(|m| m.id != model.id && crate::tinyasr::is_pack(m.id) && (size(&self.file(m)) == m.bytes || busy(m)));
             if !others {
                 for shared in crate::tinyasr::SHARED {
-                    let _ = fs::remove_file(crate::tinyasr::folder(self).join(shared.file));
+                    let folder = crate::tinyasr::folder(self);
+                    let _ = fs::remove_file(folder.join(format!("{}.part", shared.file)));
+                    let _ = fs::remove_file(folder.join(shared.file));
                 }
             }
         }
@@ -420,9 +432,31 @@ impl Models {
             ));
         }
         if crate::tinyasr::is_pack(model.id) {
+            // Held until the pack is in place, so deleting another pack cannot take the shared files away meanwhile.
+            let _shared = self.lock_shared().await?;
             self.fetch_shared(job).await?;
+            return fs::rename(&part, self.file(model)).map_err(write);
         }
         fs::rename(&part, self.file(model)).map_err(write)
+    }
+
+    /// One writer at a time for the TinyASR files every pack shares, across downloads, deletions and processes.
+    async fn lock_shared(&self) -> Result<fs::File> {
+        let folder = crate::tinyasr::folder(self);
+        fs::create_dir_all(&folder).map_err(|e| Error::io("The model folder could not be created", e))?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(folder.join(".shared.lock"))
+            .map_err(|e| Error::io("The model folder could not be locked", e))?;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(fs::TryLockError::WouldBlock) => tokio::time::sleep(Duration::from_millis(50)).await,
+                Err(fs::TryLockError::Error(e)) => return Err(Error::io("The model folder could not be locked", e)),
+            }
+        }
     }
 
     /// Downloads the TinyASR files every pack shares, skipping those already here and checked.
@@ -442,6 +476,7 @@ impl Models {
             if ok {
                 continue;
             }
+            // Written under its own name, then moved into place, so a reader never sees half a file.
             let part = folder.join(format!("{}.part", shared.file));
             let _ = fs::remove_file(&part);
             let write = |e| Error::io("The model could not be saved", e);

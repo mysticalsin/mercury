@@ -607,9 +607,12 @@ fn unpack(data: &[u8]) -> Result<Vec<u8>> {
     const MOST: u64 = 256 << 20;
     let mut out = vec![];
     flate2::read::GzDecoder::new(data)
-        .take(MOST)
+        .take(MOST + 1)
         .read_to_end(&mut out)
         .map_err(|_| Error::Failed("The TinyASR model is damaged. Delete it and download it again.".into()))?;
+    if out.len() as u64 > MOST {
+        return Err(Error::Failed("The TinyASR model is damaged. Delete it and download it again.".into()));
+    }
     Ok(out)
 }
 
@@ -687,10 +690,17 @@ fn wrong_language(pack: &Pack) -> Error {
 impl Engine for Speech {
     fn choose(&self, model: Option<&str>, language: &str) -> Result<String> {
         let chosen = self.models.choose(model, language)?;
-        if let Some(pack) = pack(&chosen)
-            && !knows(pack, language)
+        if let Some(first) = pack(&chosen)
+            && !knows(first, language)
         {
-            return Err(wrong_language(pack));
+            // The best installed model is a pack for other languages. When the person did not pick one,
+            // use an installed pack that knows this language, if there is one.
+            if model.is_none()
+                && let Some(other) = PACKS.iter().find(|p| knows(p, language) && self.models.path(p.model.id).is_ok())
+            {
+                return Ok(other.model.id.into());
+            }
+            return Err(wrong_language(first));
         }
         Ok(chosen)
     }
@@ -787,5 +797,63 @@ impl Recognizer for Listener {
             spans.push(Span { start, end: ms(last.end).clamp(start, most), text });
         }
         Ok(spans)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gz(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn unpacking_stops_at_the_limit_and_refuses_more() {
+        assert_eq!(unpack(&gz(b"tinyasr")).unwrap(), b"tinyasr");
+        assert!(unpack(b"not gzip").is_err());
+        // A small file that expands past the limit is refused, not cut short.
+        let bomb = gz(&vec![0; (256 << 20) + 1]);
+        assert!(bomb.len() < 2 << 20);
+        assert!(unpack(&bomb).is_err());
+    }
+
+    #[test]
+    fn a_pack_knows_its_languages_and_auto() {
+        let french = pack("tinyasr-fr-de").unwrap();
+        assert!(knows(french, "fr") && knows(french, "de") && knows(french, "auto"));
+        assert!(!knows(french, "en"));
+        assert_eq!(code_for(french, "de"), Some("de"));
+        assert!(is_pack("tinyasr-am") && !is_pack("tiny"));
+    }
+
+    #[test]
+    fn the_best_installed_pack_gives_way_to_one_that_knows_the_language() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = Models::new(dir.path());
+        let install = |id: &str| {
+            let model = PACKS.iter().find(|p| p.model.id == id).unwrap();
+            let path = dir.path().join(model.model.file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::File::create(path).unwrap().set_len(model.model.bytes).unwrap();
+            for shared in SHARED {
+                std::fs::File::create(dir.path().join("tinyasr").join(shared.file)).unwrap().set_len(shared.bytes).unwrap();
+            }
+        };
+        let speech = Speech::new(models);
+        install("tinyasr-am");
+        install("tinyasr-fr-de");
+        assert_eq!(speech.choose(None, "fr").unwrap(), "tinyasr-fr-de");
+        assert_eq!(speech.choose(None, "de").unwrap(), "tinyasr-fr-de");
+        assert_eq!(speech.choose(None, "am").unwrap(), "tinyasr-am");
+        // Automatic keeps the best installed pack; tinylid then picks among its languages.
+        assert_eq!(speech.choose(None, "auto").unwrap(), "tinyasr-am");
+        // A pack the person picked is kept, and refused when it does not know the language.
+        assert!(speech.choose(Some("tinyasr-am"), "fr").is_err());
+        assert_eq!(speech.choose(Some("tinyasr-fr-de"), "fr").unwrap(), "tinyasr-fr-de");
+        assert!(speech.choose(None, "ja").is_err());
     }
 }
