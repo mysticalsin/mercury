@@ -151,6 +151,7 @@ export function EnterpriseGatewayView({
     try {
       const res = await client.enterpriseVerifyAudit(posture?.tenant.id);
       setAuditChain(res.verification);
+      notifyPostureChanged();
       say(
         res.verification.valid
           ? `WORM Audit Chain cryptographically verified (${res.verification.totalEvents} event${res.verification.totalEvents === 1 ? "" : "s"}, head #${res.verification.headSeq}).`
@@ -441,7 +442,11 @@ export function EnterpriseGatewayView({
             {posture.tenant.config.enforceFinancialDlp ? "DLP Enforced" : "DLP Off"}
           </strong>
           <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>
-            {posture.tenant.config.airGapped ? "Air-Gapped Egress Lock" : "SSRF + Review Guarded"}
+            {posture.cutOff
+              ? "Air-Gapped Egress Lock"
+              : posture.tenant.config.airGapped
+              ? "Air-Gapped, except agents’ runs"
+              : "SSRF + Review Guarded"}
           </span>
         </div>
         <div className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}>

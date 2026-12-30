@@ -22,7 +22,6 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use chrono::{DateTime, Datelike, NaiveDateTime};
-use guard::policy::Policy;
 use guard::secrets;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -157,12 +156,13 @@ fn usable(store: &Store, folder: &Path, yes: bool) -> Result<PathBuf> {
         "Choose a folder outside Mercury’s own folder.",
     )?;
     if in_cloud(&real) && guard::policy::on_device_only(root.as_deref()) {
-        require(
-            !Policy::current(root.as_deref()).on_device_only,
-            403,
-            "Set by your organization: on-device only. This folder is synced to a cloud, so nothing was written. \
-             Choose a disk of your own.",
-        )?;
+        if let Some(held) = guard::policy::held(root.as_deref()) {
+            let why = format!(
+                "{} This folder is synced to a cloud, so nothing was written. Choose a disk of your own.",
+                held.why
+            );
+            return Err(Error::new(403, why));
+        }
         if !yes {
             let question = format!(
                 "On-device only is on. {} is synced to a cloud, so what is saved there leaves this Mac. \

@@ -6,7 +6,7 @@ import {modelOffer} from './model-offer.js'
 import {$,h,button,on,dialog,footer,toast,guard,confirmAction} from './ui.js'
 import {icon} from './icons.js'
 import {block,setting,open,muted} from './settings-ui.js'
-import {here,offered,onServer,runsTheCompany} from '../place.ts'
+import {heldBy,here,offered,onServer,runsTheCompany} from '../place.ts'
 import {companyLimits} from './server-limits.js'
 
 // What the server last said. Asked once per visit to the workspace, and again after a change or
@@ -64,12 +64,13 @@ let worked=''
 function onDevice(){
   if(!setup)return ''
   const on=setup.onDeviceOnly
-  const may=privacy&&!privacy.managed&&runsTheCompany()
-  return block('',setting('On-device only',on?
+  const held=heldBy(privacy)
+  const may=privacy&&!held&&runsTheCompany()
+  return block('',setting('On-device only',held?'Nothing is sent to another computer. '+held:on?
       'Nothing is sent to another computer by itself. Programs and keys that send there are not used. Reading a web page or downloading a model asks you first.':
       'Off. Models, agents and online apps may send to other computers.',
     may?button('<i></i>','on-device','','switch',`role="switch" data-focus="switch-on-device" aria-label="On-device only" aria-checked="${on}"`):
-      muted(privacy?.managed?'Set by your organization':on?'On':'Off')))
+      muted(on?'On':'Off')))
 }
 on('on-device',async()=>{
   await api('privacy',{modelMode:setup.onDeviceOnly?'cloud_enabled':'on_device_only'})

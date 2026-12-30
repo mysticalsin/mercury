@@ -61,13 +61,16 @@ pub fn switched_off<R: Runtime>(app: &AppHandle<R>) -> bool {
 
 /// Why there is no window, and what to do about it.
 pub fn refusal<R: Runtime>(app: &AppHandle<R>) -> String {
-    let folder = open_folder(app);
-    let way = if guard::policy::Policy::current(folder.as_deref()).on_device_only {
-        "Your organization set this. Open the page in your own browser.".to_string()
-    } else {
-        format!("Open the page in your own browser, or {}.", guard::policy::switch())
-    };
-    format!("On-device only is on, so agent browser windows are off. {way}")
+    match guard::policy::held(open_folder(app).as_deref()) {
+        Some(held) => format!(
+            "{} Agent browser windows are off. Open the page in your own browser. {}",
+            held.why, held.who_can_change_it
+        ),
+        None => format!(
+            "On-device only is on, so agent browser windows are off. Open the page in your own browser, or {}.",
+            guard::policy::switch()
+        ),
+    }
 }
 
 /// The windows an agent drives now, with the websites its workspace allows. Empty means any.

@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ConnectStatus,
@@ -1909,6 +1909,22 @@ describe("Mercury section", () => {
       // It does not say where models may run: that would answer the question about cloud models.
       const { modelMode: _, ...rest } = now;
       await waitFor(() => expect(posted()).toStrictEqual([{ ...rest, mcpSafeAppendOnly: false }]));
+    });
+
+    it("says who holds everything back and who can change it, and offers no switch", async () => {
+      const held = { why: "Air-Gapped is on.", who: "An owner can switch it off under Mercury mind, Enterprise." };
+      now = Object.assign({ managed: true, held }, SERVER, { modelMode: "on_device_only" });
+      open("connections/models");
+      const lock = await screen.findByRole("switch", { name: /^On-device only/ });
+      expect(lock).toBeDisabled();
+      expect(lock.closest("label")).toHaveTextContent(`${held.why} ${held.who}`);
+      // Nothing is asked while it is held: it is refused.
+      expect(lock.closest("label")).not.toHaveTextContent("asks you first");
+      cleanup();
+      open("graph/ask");
+      const button = await screen.findByRole("button", { name: "On-device only" });
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute("title", `${held.why} ${held.who}`);
     });
 
     it("changes only the model switch, on top of what the server has now", async () => {

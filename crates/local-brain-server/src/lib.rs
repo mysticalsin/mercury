@@ -273,7 +273,7 @@ impl AppState {
             return Ok(existing);
         }
         let base_root = self.vault.read().expect("vault lock").root().to_path_buf();
-        let tenant_dir = base_root.join("tenants").join(tid.as_str());
+        let tenant_dir = tid.notes_in(&base_root);
         let label = format!("Mercury ({})", tid.as_str());
         let opened = WorkspaceVault::open_or_init(&tenant_dir, &label).map_err(|err| {
             tracing::error!(tenant_id = %tid.as_str(), error = %err, "Failed to open per-tenant vault");

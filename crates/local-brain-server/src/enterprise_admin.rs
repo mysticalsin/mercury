@@ -157,8 +157,14 @@ async fn posture(State(state): State<CrewState>, id: RequestIdentity, headers: H
             let active_holds = tenancy::list_legal_holds(&s.store, &ctx)
                 .map(|list| list.into_iter().filter(|h| h.released_at == 0).count())
                 .unwrap_or(0);
+            // A tenant's lock covers its own notes. Agents' runs follow the main folder, so nobody is
+            // told "Air-Gapped" while only one of the two is shut.
+            let main = s.store.config.root();
+            let own = main.as_deref().map(|main| ctx.tenant_id().notes_in(main));
+            let cut_off = [&main, &own].into_iter().all(|notes| guard::policy::cut_off(notes.as_deref()));
             Ok(Json(json!({
                 "ok": true,
+                "cutOff": cut_off,
                 "deploymentMode": s.deployment_mode.as_str(),
                 "isolationModel": tenant.isolation_mode.as_str(),
                 "tenant": tenant,

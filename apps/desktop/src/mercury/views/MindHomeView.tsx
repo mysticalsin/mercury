@@ -29,7 +29,7 @@ import { SourceChip } from "../components/SourceChip";
 import { Briefs } from "./Briefs";
 import { markNext } from "../../mark";
 import { useKept } from "../kept";
-import { here } from "../../place";
+import { heldBy, here } from "../../place";
 import type { Place } from "../places";
 import { canConnectCompany, connectCompany, hasDepartmentServer } from "../department";
 import { count, plain } from "../words";
@@ -746,7 +746,7 @@ export function MindHomeView({
                 type="button"
                 onClick={onTogglePrivacy}
                 disabled={privacy.managed}
-                title={privacy.managed ? "Set by your organization" : undefined}
+                title={heldBy(privacy) || undefined}
                 style={{
                   background: "transparent",
                   border: 0,

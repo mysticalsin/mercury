@@ -214,8 +214,8 @@ fn allowed(root: &Path, entry: &Entry) -> Result<()> {
     if on_this_computer(&entry.address) && !synced {
         return Ok(());
     }
-    if Policy::current(Some(root)).on_device_only {
-        return Err(no("Set by your organization: on-device only. Nothing was fetched."));
+    if let Some(held) = policy::held(Some(root)) {
+        return Err(no(format!("{} Nothing was fetched.", held.why)));
     }
     if synced && !entry.cloud_yes {
         return Err(no(format!(

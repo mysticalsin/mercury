@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { EnterpriseStatus, VaultOverview } from "../mercury/api/client";
@@ -89,4 +89,62 @@ it("keeps the sign-in card after Sign out, so that the person can sign in again"
   fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
   expect(await screen.findByRole("textbox", { name: "Enterprise Brain address" })).toHaveValue("https://old.example/bridge");
   expect(screen.getByRole("button", { name: "Sign in with browser" })).toBeInTheDocument();
+});
+
+/** The Enterprise page of a server that says this about itself. */
+const gateway = (more: object = {}, config: object = {}) => {
+  const posture = {
+    ok: true, deploymentMode: "local", isolationModel: "pooled", actor: "you@example.com", role: "owner", tenantsCount: 1,
+    activeLegalHoldsCount: 0, uptimeSeconds: 1, auditChain: { valid: true, totalEvents: 0 }, cutOff: false, ...more,
+    tenant: { id: "tnt_local", slug: "local", name: "Local", status: "active",
+      config: { dataResidency: "local", airGapped: false, retentionDays: 2555, allowedOidcIssuers: [], allowedAudiences: [], ...config } },
+  };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const at = String(input);
+    const answer = at.includes("enterprise/posture") ? posture
+      : at.includes("audit/verify") ? { ok: true, verification: posture.auditChain }
+      : at.includes("enterprise/audit") ? { ok: true, events: [], chain: posture.auditChain }
+      : at.includes("legal-holds") ? { ok: true, holds: [] } : at.endsWith("enterprise/tenants") ? { ok: true, tenants: [posture.tenant] } : {};
+    return new Response(JSON.stringify(answer), { status: 200 });
+  });
+  render(
+    <EnterpriseGatewayView
+      overview={{ notes: [], folders: [], smart_folders: [], skills: [] } as unknown as VaultOverview}
+      enterprise={{ connected: false, targets: [], recentPushes: [] }}
+      onEnterpriseChange={vi.fn()} onRefresh={vi.fn()} say={vi.fn()}
+    />,
+  );
+};
+const tab = (name: RegExp) => fireEvent.click(screen.getByRole("tab", { name }));
+
+it.each([
+  ["everything is held back", { cutOff: true }, { airGapped: true }, "Air-Gapped Egress Lock"],
+  ["agents follow the rule of the whole server", { cutOff: false }, { airGapped: true }, "Air-Gapped, except agents’ runs"],
+  ["nothing is locked", { cutOff: false }, { airGapped: false }, "SSRF + Review Guarded"],
+])("names the lock by what it does: %s", async (_, posture, config, words) => {
+  gateway(posture, config);
+  expect(await screen.findByText(words)).toBeInTheDocument();
+});
+
+it("says beside the switch that agents of a tenant follow the rule of the whole server", async () => {
+  gateway({ deploymentMode: "saas" });
+  await screen.findByTestId("lb-legal-hold-input");
+  tab(/Policy/);
+  expect((await screen.findByTestId("lb-tenant-airgap-toggle")).closest("label")).toHaveTextContent(
+    "Agents’ runs follow the rule of the whole server",
+  );
+  cleanup();
+  gateway();
+  await screen.findByTestId("lb-legal-hold-input");
+  tab(/Policy/);
+  expect((await screen.findByTestId("lb-tenant-airgap-toggle")).closest("label")).not.toHaveTextContent("Agents’ runs");
+});
+
+it("tells the status bar what a check of the audit chain found", async () => {
+  const changed = vi.fn();
+  window.addEventListener("mercury-posture-changed", changed);
+  gateway();
+  fireEvent.click(await screen.findByRole("button", { name: /Verify/ }));
+  await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+  window.removeEventListener("mercury-posture-changed", changed);
 });

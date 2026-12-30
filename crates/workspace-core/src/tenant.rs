@@ -5,7 +5,7 @@
 //! compatibility with `LocalDesktop` vaults.
 
 use std::fmt;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -49,7 +49,21 @@ impl TenantId {
     pub fn is_local(&self) -> bool {
         self.0 == LOCAL_TENANT_ID
     }
+
+    /// Where this tenant's own notes are, inside the main notes folder.
+    pub fn notes_in(&self, main: &Path) -> PathBuf {
+        main.join(TENANTS).join(&self.0)
+    }
+
+    /// The tenant whose own notes are in `folder`, when [`TenantId::notes_in`] placed it.
+    pub fn of_notes(folder: &Path) -> Option<Self> {
+        let above = folder.parent()?.file_name()?;
+        Self::parse(folder.file_name()?.to_str()?).ok().filter(|_| above == TENANTS)
+    }
 }
+
+/// The folder of the tenants' own notes, inside the main one.
+const TENANTS: &str = "tenants";
 
 impl Default for TenantId {
     fn default() -> Self {
@@ -637,6 +651,15 @@ pub fn is_blocked_host_path(path: &Path) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tenants_own_notes_are_told_by_the_folder_they_are_in() {
+        let tenant = TenantId::parse("tnt_ubs").unwrap();
+        assert_eq!(TenantId::of_notes(&tenant.notes_in(Path::new("/srv/brain"))), Some(tenant));
+        for other in ["/srv/brain", "/srv/brain/tnt_ubs", "/srv/tenants/Old notes", "tenants", "/"] {
+            assert_eq!(TenantId::of_notes(Path::new(other)), None, "{other}");
+        }
+    }
 
     #[test]
     fn refinement_ids_reject_invalid_and_deleted_values() {

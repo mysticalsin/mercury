@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use workspace_core::privacy::load_privacy_settings;
+use workspace_core::tenant::{EgressPolicy, TenantId};
 
 /// Where the person's own setting is, for a refusal to say how to change it.
 pub fn switch() -> &'static str {
@@ -213,8 +214,38 @@ pub fn confirmed(address: &str, question: &str) -> Result<(), Refused> {
     }
 }
 
-/// Whether nothing may leave this computer: the organization says so, or the person's own setting
-/// for this vault does.
+/// Whether an owner cut these notes off from every other computer: Air-Gapped, under Mercury mind,
+/// Enterprise. A tenant's own notes follow their tenant. All others follow the main folder.
+pub fn cut_off(vault: Option<&Path>) -> bool {
+    let policy = match vault.and_then(TenantId::of_notes) {
+        Some(tenant) => crate::net::active_egress_policy_for_tenant(tenant.as_str()),
+        None => crate::net::active_default_egress_policy(),
+    };
+    policy == EgressPolicy::AirGapped
+}
+
+/// What holds on-device only on, so that no yes of a person opens it. In words for a refusal.
+pub struct Held {
+    pub why: &'static str,
+    pub who_can_change_it: &'static str,
+}
+
+/// `None` while on-device only is the person's own setting.
+pub fn held(vault: Option<&Path>) -> Option<Held> {
+    if Policy::set_for(vault).on_device_only {
+        return Some(Held {
+            why: "Set by your organization: on-device only.",
+            who_can_change_it: "Only your administrator can change this.",
+        });
+    }
+    cut_off(vault).then_some(Held {
+        why: "Air-Gapped is on.",
+        who_can_change_it: "An owner can switch it off under Mercury mind, Enterprise.",
+    })
+}
+
+/// Whether nothing may leave this computer: the organization or an owner says so, or the person's
+/// own setting for this vault does.
 pub fn on_device_only(vault: Option<&Path>) -> bool {
     Policy::current(vault).on_device_only
         || vault.is_some_and(|root| load_privacy_settings(root).model_mode != "cloud_enabled")
@@ -222,7 +253,7 @@ pub fn on_device_only(vault: Option<&Path>) -> bool {
 
 /// The one rule for a request to `address`. Every path out of this computer asks here or reads
 /// [`on_device_only`]. `by_hand` is for what a person starts by hand: with their own setting on,
-/// they are asked once for exactly this address. The organization's setting has no exception.
+/// they are asked once for exactly this address. What is [`held`] has no exception.
 pub fn outbound(vault: Option<&Path>, address: &str, by_hand: bool) -> Result<(), Refused> {
     let question = format!("On-device only is on. This would contact {address}. Allow it this once?");
     rule(vault, address, by_hand.then_some(question.as_str()))
@@ -256,16 +287,11 @@ fn rule(vault: Option<&Path>, address: &str, question: Option<&str>) -> Result<(
     }
     let url = url::Url::parse(address).ok();
     let host = url.as_ref().and_then(url::Url::host_str).unwrap_or("another computer");
-    let policy = Policy::current(vault);
-    if policy.damaged {
+    if Policy::current(vault).damaged {
         return Err(refused(DAMAGED, None));
     }
-    if policy.on_device_only {
-        let why = format!(
-            "Set by your organization: on-device only. Nothing was sent to {host}. Only your administrator \
-             can change this."
-        );
-        return Err(refused(why, None));
+    if let Some(held) = held(vault) {
+        return Err(refused(format!("{} Nothing was sent to {host}. {}", held.why, held.who_can_change_it), None));
     }
     if let Some(question) = question.filter(|_| HAND.try_with(|_| ()).is_ok()) {
         return confirmed(address, question);
@@ -295,9 +321,10 @@ pub fn set_for_test(vault: &Path, policy: Policy) {
 }
 
 impl Policy {
-    /// The policy in force now, never below the floor of a server.
+    /// The policy in force now, never below the floor of a server or an owner's air gap.
     pub fn current(vault: Option<&Path>) -> Self {
         let mut policy = Self::set_for(vault);
+        policy.on_device_only |= cut_off(vault);
         if on_server() {
             policy.no_programs = true;
             policy.no_commands = true;
@@ -711,5 +738,41 @@ mod tests {
         );
         let (forced, _) = by_hand(Some(page.into()), async { outbound(root, page, true) }).await;
         assert!(forced.unwrap_err().message.contains("organization"));
+    }
+
+    /// The notes of `tenant` in `base`, with cloud models allowed there and on this computer.
+    fn notes_with_cloud_models(base: &Path, tenant: &str) -> PathBuf {
+        use workspace_core::privacy::{PrivacySettings, remember_cloud_yes, save_privacy_settings};
+        let root = base.join("tenants").join(tenant);
+        std::fs::create_dir_all(&root).unwrap();
+        let allowed = PrivacySettings {
+            model_mode: "cloud_enabled".into(),
+            ..Default::default()
+        };
+        save_privacy_settings(&root, allowed).unwrap();
+        remember_cloud_yes(&root, true).unwrap();
+        root
+    }
+
+    #[tokio::test]
+    async fn an_air_gap_lets_nothing_out_for_its_own_tenant_and_asks_nobody() {
+        use workspace_core::tenant::EgressPolicy;
+        let base = tempfile::tempdir().unwrap();
+        let [gap, open] = ["tnt_gap", "tnt_open"].map(|tenant| notes_with_cloud_models(base.path(), tenant));
+        let page = "https://example.com/a";
+        assert!(outbound(Some(&gap), page, false).is_ok(), "nothing is cut off yet");
+
+        crate::net::set_tenant_egress_policy("tnt_gap", EgressPolicy::AirGapped);
+        assert!(on_device_only(Some(&gap)));
+        let (by_a_person, _) = by_hand(Some(page.into()), async { outbound(Some(&gap), page, true) }).await;
+        for refused in [outbound(Some(&gap), page, false).unwrap_err(), by_a_person.unwrap_err()] {
+            assert_eq!(refused.ask, None, "nobody can say yes to this");
+            assert!(refused.message.contains("Air-Gapped"), "{refused}");
+        }
+        assert!(outbound(Some(&gap), "http://127.0.0.1:11434", false).is_ok(), "a model on this computer stays");
+        assert!(!on_device_only(Some(&open)) && outbound(Some(&open), page, false).is_ok());
+
+        crate::net::set_tenant_egress_policy("tnt_gap", EgressPolicy::LocalLoopback);
+        assert!(outbound(Some(&gap), page, false).is_ok(), "the owner lifted it");
     }
 }

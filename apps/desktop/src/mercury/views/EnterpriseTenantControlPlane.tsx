@@ -409,6 +409,7 @@ export function EnterpriseTenantControlPlane({
               />
               <span>
                 <strong>Air-Gapped Egress Lock</strong> (fail-closed zero outbound network traffic)
+                {posture.deploymentMode === "saas" ? ". Agents’ runs follow the rule of the whole server." : ""}
               </span>
             </label>
             <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, cursor: "pointer" }}>
