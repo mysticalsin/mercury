@@ -30,6 +30,8 @@ same list, downloaded only when a person asks, with the same download consent as
     Otherwise the piece goes to Whisper when a Whisper model is installed, and to the first installed pack if not.
     Each piece is routed on its own audio, so nothing is held back, drafts included, and a conversation that
     switches between English and French is routed piece by piece. A piece too short to identify falls back to Whisper.
+    When tinylid tells dialects apart, as it does for Kurdish (Sorani and Kurmanji), the dialect it names is passed
+    on, so the Kurdish pack writes with that dialect rather than its first one.
   - A model named explicitly always wins.
 - A meeting stores the choice it started with. A stored `tinyasr-route` is routed again when the recording is
   recovered, or becomes the Whisper choice if every pack was deleted.
@@ -39,6 +41,8 @@ same list, downloaded only when a person asks, with the same download consent as
   pack's own languages.
 - The desktop speech model dialog lists the Whisper models first and folds the packs under "TinyASR language packs".
   The meeting language list adds the languages of installed packs to its six languages.
+  Languages only TinyASR knows, such as Kurdish (`ku`), Odia (`or`) and Cantonese (`yue`), pass the language check
+  of dictation, meetings and file transcription. The chosen model still refuses a language it does not know.
 
 ## Small local sample
 

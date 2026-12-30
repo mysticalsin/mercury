@@ -587,6 +587,11 @@ pub fn knows(pack: &Pack, language: &str) -> bool {
         })
 }
 
+/// Whether some TinyASR pack knows this language code, such as `ku` or `or`, which Whisper does not list.
+pub fn is_language(code: &str) -> bool {
+    PACKS.iter().any(|p| p.langs.iter().any(|c| c.to_ascii_lowercase().split('-').next() == Some(code)))
+}
+
 /// Picks the pack language code for a requested language.
 fn code_for(pack: &Pack, language: &str) -> Option<&'static str> {
     pack.langs
@@ -809,8 +814,18 @@ impl Engine for Speech {
         let models = self.load(pack)?;
         let lang = if language == "auto" {
             None
+        } else if let Some(code) = code_for(pack, language) {
+            Some(code.to_string())
         } else {
-            Some(code_for(pack, language).ok_or_else(|| wrong_language(pack))?)
+            // A dialect of a language the pack knows, such as ku-Sorani, when the pack itself lists it.
+            let base = language.split('-').next().unwrap_or(language);
+            Some(models
+                .langs()
+                .iter()
+                .find(|c| knows(pack, base) && c.eq_ignore_ascii_case(language))
+                .map(|c| c.to_string())
+                .map_or_else(|| code_for(pack, base).map(str::to_string), |c| Some(c.to_string()))
+                .ok_or_else(|| wrong_language(pack))?)
         };
         let speech = self.me.upgrade().ok_or_else(|| Error::Failed("The speech engine stopped.".into()))?;
         Ok(Box::new(Listener { speech, models, pack, lang, expect: String::new(), stop, quit: self.quit.clone() }))
@@ -829,7 +844,7 @@ struct Listener {
     models: Arc<tinyasr::Models>,
     pack: &'static Pack,
     /// The pack's language code, or `None` to let tinylid choose for each piece.
-    lang: Option<&'static str>,
+    lang: Option<String>,
     expect: String,
     stop: CancellationToken,
     quit: CancellationToken,
@@ -851,7 +866,7 @@ impl Recognizer for Listener {
             return Err(Error::Cancelled);
         }
         let detected;
-        let lang = match self.lang {
+        let lang = match self.lang.as_deref() {
             Some(lang) => lang,
             None => {
                 let lid = self.speech.lid()?;
@@ -1030,10 +1045,17 @@ impl Router {
         if sure < SURE {
             return fallback(&installed);
         }
-        let base = code.split('-').next().unwrap_or(&code).to_ascii_lowercase();
+        let full = code.to_ascii_lowercase();
+        let base = full.split('-').next().unwrap_or(&full).to_string();
         match installed.iter().find(|p| knows(p, &base)) {
             Some(pack) => {
-                let lang = code_for(pack, &base).map_or_else(|| base.clone(), str::to_string);
+                // Keep a dialect tinylid told apart (ku-Sorani, ku-Kurmanji). `open` uses it when the pack lists it,
+                // and otherwise the pack's own code for the language.
+                let lang = if full != base {
+                    full.clone()
+                } else {
+                    code_for(pack, &base).map_or_else(|| base.clone(), str::to_string)
+                };
                 Ok((pack.model.id.to_string(), lang))
             }
             None => fallback(&installed),
@@ -1163,5 +1185,19 @@ mod fallback_tests {
         assert_eq!(speech.whisper_choice("fr"), None);
         assert_eq!(speech.choose(None, "fr").unwrap(), "tinyasr-fr-de");
         assert_eq!(speech.choose(None, "auto").unwrap(), ROUTE);
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+
+    #[test]
+    fn languages_only_tinyasr_knows_pass_request_validation() {
+        for code in ["ku", "or", "yue", "auto", "fr"] {
+            assert!(crate::engine::check_language(code).is_ok(), "{code}");
+        }
+        for code in ["xx", "KU", "klingon", ""] {
+            assert!(crate::engine::check_language(code).is_err(), "{code}");
+        }
     }
 }

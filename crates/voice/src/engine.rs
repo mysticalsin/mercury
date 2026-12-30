@@ -28,7 +28,9 @@ pub fn join(spans: &[Span]) -> String {
 /// `auto`, or a language code such as `fr`.
 pub fn check_language(code: &str) -> Result<()> {
     let known = code == "auto"
-        || (code.bytes().all(|b| b.is_ascii_lowercase()) && code.len() < 4 && whisper_rs::get_lang_id(code).is_some());
+        || (code.bytes().all(|b| b.is_ascii_lowercase())
+            && code.len() < 4
+            && (whisper_rs::get_lang_id(code).is_some() || crate::tinyasr::is_language(code)));
     if known { Ok(()) } else { Err(Error::Invalid("Choose a language the speech model knows, or auto.".into())) }
 }
 

@@ -103,3 +103,29 @@ async fn dictation_with_no_model_named_uses_a_downloaded_pack() {
     assert!(text.contains("fellow americans."), "{:?} {:?}", heard.status, heard.text);
     assert!(text.contains("ask not what your country can do for you"), "{}", heard.text);
 }
+
+#[test]
+fn a_detected_kurdish_dialect_reaches_the_pack_as_that_dialect() {
+    let Some(from) = fixtures() else {
+        eprintln!("skipped: set MERCURY_TEST_MODELS");
+        return;
+    };
+    let ku = from.join("tinyasr/ku.tzf.gz");
+    if !ku.is_file() {
+        eprintln!("skipped: ku.tzf.gz not in MERCURY_TEST_MODELS/tinyasr");
+        return;
+    }
+    let dir = installed(&from, &["tiny", "tinyasr-ku"]);
+    std::fs::copy(&ku, dir.path().join("tinyasr/ku.tzf.gz")).unwrap();
+    let engine = Speech::new(Models::new(dir.path()));
+    assert!(voice::engine::check_language("ku").is_ok());
+    assert_eq!(engine.choose(None, "ku").unwrap(), "tinyasr-ku");
+    let french = french();
+    // Routing passes the dialect tinylid names; the pack must accept it and write with that dialect.
+    let sorani = words(&engine, "tinyasr-ku", "ku-sorani", &french);
+    let kurmanji = words(&engine, "tinyasr-ku", "ku-kurmanji", &french);
+    let generic = words(&engine, "tinyasr-ku", "ku", &french);
+    eprintln!("sorani={sorani:?} kurmanji={kurmanji:?} ku={generic:?}");
+    assert_ne!(sorani, kurmanji, "the two dialects should not write the same text");
+    assert!(engine.open("tinyasr-ku", "fr", voice::CancellationToken::new()).is_err());
+}
