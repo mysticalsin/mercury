@@ -10,6 +10,7 @@ name = "all"
 
 [[test]]
 name = "bundled_search_model"
+path = "tests/bundled_search_model.rs"
 
 [dependencies]
 aho-corasick.workspace = true
