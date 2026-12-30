@@ -30,6 +30,7 @@ pub mod briefing;
 pub mod browser_tools;
 pub mod browsing;
 pub mod catalog;
+pub mod command_safety;
 pub mod company;
 pub mod company_limits;
 pub mod computer;

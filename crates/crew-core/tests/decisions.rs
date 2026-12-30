@@ -169,3 +169,111 @@ fn a_save_needs_the_decision_that_its_permission_asks_for() {
     }
     assert!(c.items("artifact").is_empty());
 }
+
+#[test]
+fn just_do_it_approval_upgrades_owned_private_agent_and_refuses_rooms_and_destructive_cards() {
+    let c = Crew::new();
+    let card = c.advance(&c.send("/page Roadmap | Ship Agently 0.1.65"));
+    assert_eq!(card.text("status"), "waiting");
+    assert_eq!(card.text("ack"), "On it");
+
+    // One-press Just do it upgrades the owned private agent and applies the proposal.
+    c.respond(&card, "just_do_it", json!({})).unwrap();
+    let done = c.advance(&card);
+    assert_eq!(done.text("status"), "completed");
+    assert_eq!(c.get(&c.lead).text("permission"), "Just do it");
+    assert_eq!(c.items("artifact").len(), 1);
+
+    // Refused on destructive forget cards and after words from outside.
+    let (_, own) = c.hire("Writer", json!({"permission": "Ask me first"}));
+    let card2 = c.advance(&c.send_with("/page Temp | Text", json!({"thread": own.id})));
+    assert_eq!(card2.text("status"), "waiting");
+    let outside = c.change(&card2, json!({"outsideWords": true}));
+    assert!(c.respond(&outside, "just_do_it", json!({})).is_err());
+    let card2 = c.change(&outside, json!({"outsideWords": false}));
+    let forget = c.change(&card2, json!({"proposal": {"tool": "forget", "name": "Temp", "text": "Text"}}));
+    assert!(c.respond(&forget, "just_do_it", json!({})).is_err());
+
+    // Refused inside rooms even for the room owner.
+    let (helper, _) = c.hire("OpsHelper", json!({"shared": true, "permission": "Ask me first"}));
+    let (_room, room_thread) = c.room(&[&helper]);
+    let room_card = c.advance(&c.send_with("/page RoomDoc | Shared", json!({"thread": room_thread.id})));
+    assert_eq!(room_card.text("status"), "waiting");
+    assert!(c.respond(&room_card, "just_do_it", json!({})).is_err());
+}
+
+#[test]
+fn always_allow_folder_scripts_reset_after_chat_taint_and_can_be_removed() {
+    let folder = std::path::Path::new("/Users/alice/projects/mercury");
+    // As shipped, commands are off and no rule can be kept.
+    let shipped = Crew::new();
+    let asked = json!({"agent": shipped.lead.id, "folder": folder.to_str().unwrap(), "script": "cargo test"});
+    assert_eq!(status(shipped.act("always_allow.add", asked)), 403);
+    let config = crew_core::Config { user: jobs_base::OWNER.into(), commands: true, ..Default::default() };
+    let c = Crew::with(config);
+    let rule = c.entry(c.act(
+        "always_allow.add",
+        json!({"agent": c.lead.id, "folder": folder.to_str().unwrap(), "script": "cargo test"}),
+    ));
+    assert_eq!(rule.text("script"), "cargo test");
+
+    // Chained or sensitive-path rules are refused.
+    assert!(
+        c.act(
+            "always_allow.add",
+            json!({"agent": c.lead.id, "folder": "/Users/alice/.ssh", "script": "cargo test"})
+        )
+        .is_err()
+    );
+    assert!(
+        c.act(
+            "always_allow.add",
+            json!({"agent": c.lead.id, "folder": folder.to_str().unwrap(), "script": "cargo test && rm -rf /"})
+        )
+        .is_err()
+    );
+
+    // Clean private job matches the alwaysAllow rule.
+    let clean = c.send("Run tests");
+    let matched = c
+        .store
+        .view(&c.wid, jobs_base::OWNER, |ctx| {
+            crew_core::command_safety::matches_always_allow(ctx, &clean, &c.lead.id, folder, "cargo test")
+        })
+        .unwrap();
+    assert!(matched);
+
+    // Once any job in the thread reads Brain memory (tainted), auto-allow resets to false.
+    let _tainted = c.change(&clean, json!({"tainted": true, "taintSource": "brain"}));
+    let follow = c.send("Run tests again");
+    let matched_after = c
+        .store
+        .view(&c.wid, jobs_base::OWNER, |ctx| {
+            crew_core::command_safety::matches_always_allow(ctx, &follow, &c.lead.id, folder, "cargo test")
+        })
+        .unwrap();
+    assert!(!matched_after);
+
+    // Removing the rule deletes it cleanly.
+    c.act("always_allow.remove", rev(&rule, json!({}))).unwrap();
+    assert!(c.items("alwaysAllow").is_empty());
+}
+
+#[test]
+fn sticky_last_model_prefills_new_side_chats_and_failures_record_detail() {
+    let c = Crew::new();
+    // Pick a model in another chat -> persisted as the member's lastModel.
+    let other = c.entry(c.act("thread.new", json!({"parent": c.main.id, "type": "side"})));
+    let picked = c.entry(c.act("thread.change", rev(&other, json!({"changes": {"model": jobs_base::FIXTURE}}))));
+    assert_eq!(picked.text("model"), jobs_base::FIXTURE);
+    assert_eq!(c.get(&c.main).text("model"), "");
+    let side = c.entry(c.act("thread.new", json!({"parent": c.main.id, "type": "side"})));
+    assert_eq!(side.text("model"), jobs_base::FIXTURE);
+
+    // Failed jobs persist failureDetail with model, permission, and location.
+    let card = c.advance(&c.send("/page Broken | Body"));
+    let broken = c.advance(&c.change(&card, json!({"permission": "Read only", "decision": "approved", "phase": "apply", "status": "running"})));
+    assert_eq!(broken.text("status"), "failed");
+    assert!(broken.text("failureDetail").contains("Read only"));
+}
+

@@ -17,6 +17,7 @@ import {working,frame,settingsMap,shownSettings,accents,appIcons,defaultAccent} 
 import {supported as canDetach} from './companion.js'
 import {pins} from './dock.js'
 import {icon,face,mark} from './icons.js'
+import {LANGUAGES,languageLabel,t as tr} from './i18n.js'
 import {$,on,h,ib,button,menu,row,dialog,field,footer,disabled,toast,selected,select} from './ui.js'
 import {block,setting,open,toggle,range,selectPref,choicesPref,change,imageInput,muted,ownersOnly} from './settings-ui.js'
 import {talkSettings} from './talk.js'
@@ -69,7 +70,7 @@ const description={
   server:'Who has an account here. Only you see this page.'
 }
 const hints={
-  profile:'name timezone account photo title sign out tokens streak active days keyboard shortcuts', appearance:'look graphite harbor umber dusk light colour accent text icon size',
+  profile:'name timezone account photo title sign out tokens streak active days keyboard shortcuts', appearance:'look graphite harbor umber dusk light colour accent text icon size language rtl arabic hebrew',
   notifications:'sounds quiet pause banner count', devices:'permissions storage tidy folders brain files accessibility microphone screen recording startup update',
   privacy:'cookies analytics export backup restore browser delete account touch id password identity', notch:'width height cards feedback', mercury:'voice chief',
   hover:'computer control mac click type open apps volume automation permissions',
@@ -85,7 +86,7 @@ function sidebar(id) {
   return `<div class="settings-menu" data-scroll="settings-menu">
     <label class="search-field">${icon('Search',16)}<input type="search" aria-label="Search settings" placeholder="Search settings" data-focus="settings-search" value="${h(s.filters.settingQuery)}"><kbd>/</kbd></label>
     ${Object.entries(shownSettings()).map(([group,items])=>`<section><small>${group}</small>${Object.entries(items).map(([key,label])=>
-       button(icon(settingIcons[key],16)+h(label),'go','settings/'+key,'setting-link'+selected(key===id),`data-search="${h((label+' '+hints[key]).toLowerCase())}" ${key===id?'aria-current="page"':''}`)).join('')}</section>`).join('')}
+       button(icon(settingIcons[key],16)+h(tr(label)),'go','settings/'+key,'setting-link'+selected(key===id),`data-search="${h((label+' '+tr(label)+' '+hints[key]).toLowerCase())}" ${key===id?'aria-current="page"':''}`)).join('')}</section>`).join('')}
     <div class="setting-results" hidden></div></div>`
 }
 function appearance(){
@@ -95,12 +96,13 @@ function appearance(){
     'setting','personal|look|'+name,'look'+selected(p.look===name),`aria-label="${name}" aria-pressed="${name===p.look}"`)).join('')
   const colors=Object.entries(accents).map(([name,color])=>button(`<i style="background:${name==='Default'?defaultAccent[p.look]:color}"></i>`,'setting','personal|accent|'+name,'accent-swatch'+selected(p.accent===name),`aria-label="${name} accent" aria-pressed="${p.accent===name}"`)).join('')
   const icons=Object.entries(appIcons).map(([name,color])=>button(mark(35),'setting','personal|icon|'+name,'icon-swatch'+selected(p.icon===name),`aria-label="${name} app icon" aria-pressed="${p.icon===name}" style="--icon-bg:${color};--icon-fg:${name==='Graphite'?'#C7DF4E':'#16232A'};--icon-dot:${name==='Graphite'?'#FF9A62':'#e86f33'}"`)).join('')
-  return block('Look',`<div class="look-row">${themes}</div>`,'','','looks')+
-    block('Color and text',
+  return block(tr('Look'),`<div class="look-row">${themes}</div>`,'','','looks')+
+    block(tr('Color and text'),
       setting('Accent','Switches that are on, focus, and what’s live.',`<div class="swatches">${colors}</div>`)+
       setting('App icon',onServer()?'The mark beside the name of your workspace.':'In the local app while it runs.',`<div class="swatches">${icons}</div>`,'app-icon-row')+
       setting('Agent colors','Each agent in its own color, or tinted to the Look.',choicesPref('tinted','Agent colors',[[false,'Their own'],[true,'Tinted']]))+
       setting('Text size','Text and spacing across the app.',choicesPref('scale','Text size',[[90,'Smaller'],[100,'Default'],[110,'Larger'],[125,'Largest']]))+
+      (p.language?setting(tr('Language'),'Main navigation and the names in Settings. Everything else stays in English. Arabic and Hebrew read right to left.',selectPref('language',tr('Language'),[['Automatic',languageLabel('Automatic')],...LANGUAGES.map(l=>[l.name,l.name===l.native?l.name:l.name+' · '+l.native])])):'')+
       (can('glass')?setting('Translucent window','Lets the desktop show faintly behind the top bar, rail, lists and foot bar. Always solid in the Light look and with Reduce Transparency.',toggle('glass','Translucent window')):'')+
       '<div class="type-sample">This is how text looks at this size. 0123456789</div>','','','colours')
 }

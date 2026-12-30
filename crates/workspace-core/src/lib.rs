@@ -37,6 +37,7 @@ pub mod search;
 pub mod seed;
 pub mod sensitive;
 pub mod state;
+pub mod style;
 pub mod sync;
 mod templates;
 pub mod tenant;
@@ -105,6 +106,7 @@ pub use repo_context::{CodeSymbol, RepoCommit, RepoDoc, RepoSnapshot, inspect_re
 pub use search::{ChannelResults, IndexStats, SearchHit, SearchResults};
 pub use tidy::{TidyMove, TidyPlan, TidyResult};
 pub use lock::LockedEdit;
+pub use style::{AdaptedDraft, MAX_STYLE_SAMPLES, WritingStyleProfile, adapt_draft_locally, analyze_writing_style};
 pub use trash::TrashItem;
 pub use versions::NoteVersion;
 pub use vault::{BacklinkEntry, LooseAction, NoteBox, NoteEdit, NoteMentionsView, Renamed, TaskEdit, WorkspaceVault, without_day};

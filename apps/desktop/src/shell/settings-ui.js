@@ -2,6 +2,7 @@ import {ApiError} from './api.js'
 import {s,preference,action} from './state.js'
 import {on,guard,h,button,segment,choices,toast} from './ui.js'
 import {icon} from './icons.js'
+import {t as tr} from './i18n.js'
 
 export const block=(heading,body,detail='',extra='',cls='',intro='')=>
   `<section class="setting-block ${cls}">${heading?`<div class="block-title"><h3>${h(heading)}</h3>${detail?`<small>${h(detail)}</small>`:''}<div class="fill"></div>${extra}</div>`:''}
@@ -52,7 +53,7 @@ export async function change(group,values,expected,name){
     last={group,previous,saved,wid}
     const item=document.createElement('div')
     item.className='toast flex'
-    item.innerHTML=`${h(label[0].toUpperCase()+label.slice(1))} saved ${button('Undo','undo-setting','','link')}`
+    item.innerHTML=`${h(label[0].toUpperCase()+label.slice(1))} saved ${button(h(tr('Undo')),'undo-setting','','link')}`
     document.querySelector('#saved-toast')?.remove()
     item.id='saved-toast'
     document.querySelector('#alerts').append(item)

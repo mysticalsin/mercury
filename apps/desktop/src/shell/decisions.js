@@ -25,6 +25,14 @@ function verdict(j) {
   if(tool==='guest')return 'Send'
   return tool==='brief'?'Save brief':'Save '+tool
 }
+// The server checks all of this again. This only keeps a button away that it would refuse.
+const notPlain=['room','schedule','delegatedBy','handoff','parentJob','planJob','pageTarget','folderEvent','beside','handedBy','outsideWords','readOutside','toolCall','modelCall','run','roomRequest','noteRequest','noteTarget','folderTarget','revises','ruled','written','boardRun','outsideMessage','browser','batchFrom','decider','leadCard','guest','planTasks','weekReview']
+function mayJustDoIt(j){
+  const agent=get(j.agent)
+  return j.wait==='approval' && j.scope==='private' && mine(j) && !notPlain.some(k=>j[k]) &&
+    ['page','draft','file','remember','brief'].includes(j.proposal?.tool) && j.permission==='Ask me first' &&
+    !!agent && mine(agent) && agent.scope==='private' && agent.permission==='Ask me first' && !agent.archived && !agent.seat
+}
 const identity=j=>j.id+'|'+j.version
 // A rule gave the yes to somebody else. The person who asked can still say no.
 const givenAway=j=>mine(j)&&!!j.decider&&j.decider.person!==s.ws.actor
@@ -57,6 +65,7 @@ export function requestCard(j,full=false,queue=false) {
   const buttons=given?decline:change?.stale||c?.secret?decline+other:decline+other+
     (c&&!j.toolCall&&(!j.modelCall||c.editable)&&!change?.locked?button('Edit','edit-request',key,'btn'):'')+
     (text?button('Show all','show-request',key,'primary','hidden')+
+          (!change&&mayJustDoIt(j)?button(h(`Save, and set ${j.agentName} to Just do it`),'just-do-it',key,'btn','data-also disabled'):'')+
           (c?.chat?button('Allow in this chat','approve-chat',key,'btn','data-also disabled'):'')+
           (c?.always?button('Always for this script','approve-always',key,'btn','data-also disabled'):'')+
           (c?.stop?button('Don’t ask again for this','approve-always',key,'btn','data-also disabled'):'')+
@@ -174,6 +183,7 @@ async function decide(choice,key,el){
   }
 }
 on('approve',(key,el)=>decide('approve',key,el))
+on('just-do-it',(key,el)=>decide('just_do_it',key,el))
 on('approve-chat',(key,el)=>decide('chat',key,el))
 on('approve-always',(key,el)=>decide('always',key,el))
 on('deny',(key,el)=>decide('deny',key,el))

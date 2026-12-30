@@ -38,6 +38,7 @@ pub mod shared_tools;
 #[cfg(test)]
 mod secret_tests;
 pub mod security;
+pub mod share;
 pub mod telemetry;
 pub mod tenant_guard;
 mod note_routes;
@@ -115,6 +116,7 @@ pub struct AppState {
     pub deployment_mode: DeploymentMode,
     pub metrics: Arc<telemetry::Metrics>,
     pub unlock_lockout: tenant_guard::UnlockLockout,
+    shares: share::ShareRegistry,
     pub closing: CancellationToken,
 }
 
@@ -160,6 +162,7 @@ impl AppState {
             deployment_mode,
             metrics,
             unlock_lockout: tenant_guard::UnlockLockout::new(),
+            shares: share::ShareRegistry::default(),
             closing: CancellationToken::new(),
         }
     }
@@ -448,6 +451,7 @@ pub(crate) fn api_router(state: AppState) -> Router {
         .route("/api/connect/llm", get(api_llm_choice).post(api_set_llm_config))
         .merge(vault_routes::router()) .merge(closed_routes::router()) .merge(note_routes::router()) .merge(folder_routes::router()) .merge(crew::meetings::router())
         .merge(connect_routes::router())
+        .merge(share::router())
         .merge(company_link::router())
         .merge(routes_gateway::gateway_router())
         .merge(import_routes::router())

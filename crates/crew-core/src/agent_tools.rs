@@ -297,6 +297,9 @@ async fn recall_context(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
         readers::seen_items(ctx, job, &packed.brain_citations)?;
         record_brain_citations(job, &packed.brain_citations);
         readers::seen(ctx, job, "note", &packed.note_ids)?;
+        if !packed.brain_citations.is_empty() {
+            crate::command_safety::mark_tainted(job, "brain");
+        }
         note_read(job, packed.note_ids);
         ctx.save(job)?;
         Ok(said(packed.pack.formatted_prompt))
@@ -343,6 +346,9 @@ async fn reflect_context(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
         readers::seen_items(ctx, job, &reflected.brain_citations)?;
         record_brain_citations(job, &reflected.brain_citations);
         readers::seen(ctx, job, "note", &reflected.note_ids)?;
+        if !reflected.brain_citations.is_empty() {
+            crate::command_safety::mark_tainted(job, "brain");
+        }
         note_read(job, reflected.note_ids);
         ctx.save(job)?;
         Ok(said(reflected.brief.formatted_prompt))
@@ -357,6 +363,9 @@ async fn search_brain(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
         let folders = !job.has("folderEvent");
         let found = brain::search(ctx, &query, &scope.agent.id, scope.room.as_ref(), 8, folders)?;
         readers::seen_items(ctx, job, &found)?;
+        if !found.is_empty() {
+            crate::command_safety::mark_tainted(job, "brain");
+        }
         let mut lines = cited(job, found);
         lines.extend(own_lines(&notes));
         if !lines.is_empty()
@@ -684,6 +693,9 @@ pub fn note_locks_changed(store: &Store) -> Result<()> {
 
 /// Remembers which of the person's notes a run has seen.
 pub(crate) fn note_read(job: &mut Entry, ids: Vec<String>) {
+    if !ids.is_empty() {
+        crate::command_safety::mark_tainted(job, "note");
+    }
     for id in ids {
         if !job.contains("notes", &id) {
             job.push("notes", id);

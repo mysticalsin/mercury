@@ -188,11 +188,18 @@ pub async fn call(
         parts.iter().map(text).collect::<Option<Vec<_>>>()
     });
     let text = texts.ok_or_else(|| Error::new(422, "This host accepts only text results."))?.join("\n");
-    valid(
-        !text.trim().is_empty() && text.chars().count() <= 50_000,
-        "The reply is empty or larger than 50,000 characters.",
-    )?;
+    sized(&text)?;
     Ok(Some(text))
+}
+
+/// The most characters one tool reply may hold.
+const REPLY_LIMIT: usize = 65_536;
+
+fn sized(text: &str) -> Result<()> {
+    valid(
+        !text.trim().is_empty() && text.chars().count() <= REPLY_LIMIT,
+        "The reply is empty or larger than 65,536 characters.",
+    )
 }
 
 fn primitive(value: &Value, kind: &str) -> bool {
@@ -370,5 +377,15 @@ mod tests {
         assert_eq!(offered(json!({"a": {"type": "integer", "minimum": 1}})), "");
         let destructive = json!({"name": "x", "annotations": {"readOnlyHint": true, "destructiveHint": true}});
         assert_eq!(describe(&destructive).unwrap()["readOnly"], false);
+    }
+}
+
+#[cfg(test)]
+mod reply_limit_tests {
+    #[test]
+    fn a_tool_reply_holds_up_to_65536_characters() {
+        assert!(super::sized(&"a".repeat(65_536)).is_ok());
+        assert!(super::sized(&"a".repeat(65_537)).is_err());
+        assert!(super::sized("  ").is_err());
     }
 }

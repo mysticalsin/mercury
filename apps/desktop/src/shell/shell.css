@@ -40,6 +40,11 @@
 /* Asking stays in view under the matches. */
 .palette .matches [data-cmd=ask-search] {position:sticky;bottom:0;background:var(--card)}
 .palette .matches [data-cmd=ask-search]:is(:hover,:focus-visible) {background:linear-gradient(var(--selected),var(--selected)),var(--card)}
+[dir="rtl"] .work-area {padding-right:0;padding-left:8px}
+[dir="rtl"] .omni .ico {left:auto;right:9px}
+[dir="rtl"] .omni kbd {right:auto;left:5px}
+[dir="rtl"] .omni span {padding-right:0;padding-left:11px}
+[dir="rtl"] .side-sheet {margin:12px auto 12px 12px}
 @media(max-width:870px){.workspace{max-width:25vw}.side-list{width:min(32vw,var(--list))}.omni{width:42vw}}
 .top .narrow-list {display:none}
 @media(max-width:620px){.omni kbd,.workspace>.ico,.omni .ico{display:none}.omni{font-size:.8rem}.workspace{font-size:.82rem}.work-area{padding-right:3px}.nav-rail{width:40px}.side-list{width:175px}.statusbar{padding-left:4px}}

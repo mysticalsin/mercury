@@ -840,3 +840,51 @@ it("changes a fast status line at a readable pace", async () => {
   expect(paced("p", "Writing", redraw, 1100)).toBe("Reading");
   expect(paced("p", "Writing", redraw, 2600)).toBe("Writing");
 });
+
+it("acknowledges a run, details a failure and offers Just do it only on a plain private save", async () => {
+  const { refresh } = await import("../shell/state.js");
+  const lead = entries.find((entry) => entry.id === "mercury")!;
+  const before = { ...lead };
+  const card = {
+    id: "plain1",
+    scope: "private",
+    wait: "approval",
+    permission: "Ask me first",
+    proposal: { tool: "page", name: "Plan", text: "Ship it" },
+    question: "Save Plan?",
+  };
+  change(() => {
+    Object.assign(lead, { scope: "private", permission: "Ask me first" });
+    entries.push(
+      job("running", { id: "ack1", ack: "On it" }),
+      job("failed", { id: "fail1", result: "It broke.", failureDetail: "Local tools · Ask me first · Local" }),
+      job("waiting", card),
+    );
+  });
+  await refresh();
+  const offer = { name: "Save, and set Mercury to Just do it", hidden: true };
+  expect(document.querySelector('[data-job="ack1"]')).toHaveTextContent("On it · Thinking…");
+  expect(document.querySelector('[data-job="fail1"]')).toHaveTextContent("Local tools · Ask me first · Local");
+  expect(within(screen.getByRole("region", { name: "Approval required" })).getByRole("button", offer)).toBeInTheDocument();
+  change(() => entries.splice(-1, 1, job("waiting", { ...card, version: 2, outsideWords: true })));
+  await refresh();
+  expect(screen.queryByRole("button", offer)).not.toBeInTheDocument();
+  change(() => {
+    entries.splice(-3, 3);
+    for (const key of Object.keys(lead)) delete lead[key];
+    Object.assign(lead, before);
+  });
+  await refresh();
+});
+
+it("applies the chosen language to navigation and direction", async () => {
+  const { refresh } = await import("../shell/state.js");
+  const personal = workspace.personal as Record<string, unknown>;
+  change(() => (personal.language = "Arabic"));
+  await refresh();
+  expect(document.documentElement.dir).toBe("rtl");
+  expect(screen.getByRole("button", { name: "الإعدادات" })).toBeInTheDocument();
+  change(() => delete personal.language);
+  await refresh();
+  expect(document.documentElement.dir).toBe("ltr");
+});

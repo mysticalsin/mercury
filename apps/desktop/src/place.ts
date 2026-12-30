@@ -32,6 +32,7 @@ export const DESK = {
   calendar: "The private address that calendar apps on the computer read",
   openAtLogin: "Opening at login, staying awake, permissions, logs and updates of the computer",
   appLock: "Asking for Touch ID when Mercury opens and after a pause",
+  fieldGuide: "Writing style from your notes and temporary shares of notes with a program on the computer",
 } as const;
 
 let server: Server | null = null;

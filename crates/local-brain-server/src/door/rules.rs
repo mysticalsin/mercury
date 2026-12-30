@@ -259,6 +259,12 @@ pub const RULES: &[Rule] = &[
     // The person's notes, tasks and meetings. Their own folder, once each person has one.
     shown("/api/overview"),
     shown("/api/search"),
+    // Writing style and temporary shares belong to the person's own computer.
+    never("/api/style/profile"),
+    never("/api/style/adapt"),
+    never("/api/share/grants"),
+    never("/api/share/grants/{id}"),
+    never("/api/share/read"),
     // What another window changed in them, and which of them hold some words.
     shown("/api/changes"),
     shown("/api/matching-notes"),

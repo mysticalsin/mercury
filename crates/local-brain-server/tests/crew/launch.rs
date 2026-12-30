@@ -233,6 +233,29 @@ async fn the_vault_answers_only_the_signed_in_app() {
     let ask = || client().post(format!("{base}/mcp")).json(&list);
     assert_eq!(status(ask()).await, 401, "an assistant needs the token it was given");
     assert_eq!(status(ask().header("origin", "http://localhost:9999")).await, 403);
+
+    // G-Share external read: created with launch token, read with ONLY temporary merc_share_ token.
+    let overview: Value = read("/api/overview").bearer_auth(program.token()).send().await.unwrap().json().await.unwrap();
+    let note_id = overview["notes"].as_array().unwrap().iter()
+        .find(|n| n["title"] == "Harbour plan").unwrap()["id"].as_str().unwrap().to_string();
+    let grant_resp = client()
+        .post(format!("{base}/api/share/grants"))
+        .bearer_auth(program.token())
+        .header("x-mercury", "local")
+        .json(&json!({"clientName": "External Reader", "noteIds": [note_id], "ttlMinutes": 5}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(grant_resp.status(), 200);
+    let grant_body: Value = grant_resp.json().await.unwrap();
+    let share_token = grant_body["token"].as_str().unwrap().to_string();
+    let shared_read = client().get(format!("{base}/api/share/read")).bearer_auth(&share_token).send().await.unwrap();
+    assert_eq!(shared_read.status(), 200, "external client with valid merc_share_ token must reach /api/share/read");
+    let shared_json: Value = shared_read.json().await.unwrap();
+    assert_eq!(shared_json["notes"][0]["title"], "Harbour plan");
+    assert_eq!(status(read("/api/share/read")).await, 401);
+    assert_eq!(status(read("/api/share/read").bearer_auth(&share_token).header("origin", "http://localhost:9999")).await, 403);
+
     let back = read("/api/oauth/github/callback?code=a&state=b").header("sec-fetch-site", "cross-site");
     assert!(![401, 403].contains(&status(back).await), "a provider can send the browser back");
     program.terminate();

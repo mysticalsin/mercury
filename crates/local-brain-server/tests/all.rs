@@ -11,6 +11,7 @@ mod brain_mcp;
 mod command_line;
 #[cfg(feature = "desk")]
 mod call_help;
+mod field_guide;
 mod hosting;
 mod hostile_files;
 mod meeting_ask;

@@ -2,12 +2,15 @@
 export const places = {
   notes: "notes",
   vault: "notes/vault",
+  style: "notes/style",
   meetings: "meetings",
   tasks: "tasks",
+  today: "tasks/today",
   graph: "graph",
   brain: "graph/brain",
   mind: "graph/ask",
   genui: "graph/canvas",
+  recall: "graph/recall",
   orbs: "automations",
   alerts: "automations/alerts",
   connections: "connections",
@@ -15,6 +18,7 @@ export const places = {
   mcp: "connections/mcp",
   models: "connections/models",
   signIn: "connections/sign-in",
+  shares: "connections/shares",
   gateway: "enterprise",
 } as const;
 

@@ -1,3 +1,4 @@
+import { SpokenAnswer } from "./SpokenAnswer";
 import {
   ArrowRight,
   Bot,
@@ -673,6 +674,8 @@ export function MindHomeView({
                       )}
                     </div>
                   ) : null}
+
+                  {m.role !== "user" ? <SpokenAnswer text={m.text} say={say} /> : null}
 
                   {m.citations && m.citations.length > 0 ? (
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>

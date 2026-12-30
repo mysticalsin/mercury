@@ -59,6 +59,9 @@ pub(crate) fn used_private(ctx: &Ctx, job: &Entry) -> Result<bool> {
 /// The marks for words from outside belong to everything a later run can read, so they go along. Words
 /// a stranger may have written also keep it from changing anything without a yes.
 pub(crate) fn marks(job: &mut Entry, from: &Entry) {
+    if from.has("tainted") {
+        crate::command_safety::mark_tainted(job, from.text("taintSource"));
+    }
     if from.has("readOutside") {
         job.set("readOutside", true);
     }

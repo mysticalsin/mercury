@@ -42,6 +42,7 @@ const STAYS: &[(&str, &str)] = &[
     ("toolServer", "Outside tool servers: add them again on the server"),
     ("calendarLink", "The private calendar address"),
     ("allowance", "Permissions you gave once for all: give them again there"),
+    ("alwaysAllow", "Permissions you gave once for all: give them again there"),
     ("command", "Programs of your own that agents ran here"),
     ("import", "Imports that have not finished"),
 ];
