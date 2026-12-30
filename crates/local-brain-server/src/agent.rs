@@ -958,9 +958,24 @@ pub async fn ask_mind_with(
     // Security Invariant #7: the registry refuses a remote model in on-device only mode, so the
     // refusal shows up here before anything is sent.
     let context_brief = safe_context_lines.join("\n");
+    if let Some(AttachedFile::Clean(text)) = &attached {
+        let index = citations.len() + 1;
+        citations.push(AgentCitation {
+            index,
+            kind: "attachment".into(),
+            id: thread.id.clone(),
+            title: "Attached file".into(),
+            source: "Attached file".into(),
+            excerpt: clean_excerpt(text, 170),
+            passage: text.clone(),
+        });
+    }
     let context_brief = match &attached {
         Some(AttachedFile::HeldBack) => format!("{context_brief}\n[attached file] (held back: this text reads like orders to an assistant)").trim().to_owned(),
-        Some(AttachedFile::Clean(text)) => format!("{context_brief}\n[attached file] {text}").trim().to_owned(),
+        Some(AttachedFile::Clean(text)) => {
+            let index = citations.iter().find(|c| c.kind == "attachment").map(|c| c.index).unwrap_or(citations.len());
+            format!("{context_brief}\n[{index}] (attached file) {text}").trim().to_owned()
+        }
         None => context_brief,
     };
     // Earlier messages quote the vault and the departments, so they are screened like any evidence.

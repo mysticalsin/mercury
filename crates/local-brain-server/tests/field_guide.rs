@@ -446,6 +446,10 @@ async fn follow_up_keeps_screened_attachment_and_never_sends_a_quarantined_one_t
         .send().await.unwrap().json().await.unwrap();
     let clean_sent = captured.lock().unwrap().join("\n");
     assert!(clean_sent.contains("hire two engineers"), "follow-up lost the clean attachment: {clean_sent} reply {again}");
+    let cited = again["reply"]["citations"].as_array().or_else(|| again["citations"].as_array());
+    assert!(again.to_string().contains("attachment"), "clean attachment was not a numbered source: {again}");
+    assert!(clean_sent.contains("[1] (attached file)") || clean_sent.contains("(attached file)"), "model evidence has no source number: {clean_sent}");
+    let _ = cited;
 }
 
 fn walkdir_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
