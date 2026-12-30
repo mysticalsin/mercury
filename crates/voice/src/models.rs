@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use reqwest::{Response, StatusCode, header};
@@ -156,6 +156,8 @@ pub struct Listing {
     pub downloaded: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The app carries this model, so using it needs no download. It is used only after the person asks.
+    pub bundled: bool,
 }
 
 struct Job {
@@ -172,12 +174,37 @@ pub struct Models {
     catalogue: &'static [Model],
     http: reqwest::Client,
     jobs: Mutex<HashMap<&'static str, Arc<Job>>>,
+    /// The folder of models carried in the app, when this copy of Models looks there.
+    bundled: Mutex<Option<PathBuf>>,
+    /// Bundled files already checked against their checksum, by path, size and change time.
+    checked: Mutex<Checked>,
 }
 
 /// The name of a model's file on its download server. TinyASR packs are kept in a folder of their own.
 fn remote_name(model: &Model) -> &str {
     model.file.strip_prefix("tinyasr/").unwrap_or(model.file)
 }
+
+/// Bundled files already checked against their checksum, by path, with the size and change time they had.
+type Checked = HashMap<PathBuf, (u64, Option<std::time::SystemTime>, bool)>;
+
+/// The folder of models that the app carries, told by the desktop app before the server starts.
+fn carried() -> &'static RwLock<Option<PathBuf>> {
+    static CARRIED: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+    CARRIED.get_or_init(Default::default)
+}
+
+/// Tells speech where the app keeps the models it carries. Nothing is read until a model is listed.
+pub fn use_bundled_models(dir: PathBuf) {
+    *carried().write().expect("bundled models") = Some(dir);
+}
+
+/// The speech model the app carries: the smallest one that hears every language, because the language
+/// is "auto" unless a person chooses one, and an English model is refused then.
+pub const BUNDLED: &str = "tiny";
+
+/// The name of the file that says which bundled models the person chose to use.
+const CONSENT: &str = "bundled-use";
 
 /// Attempts in a row that bring no new bytes before a download gives up.
 const ATTEMPTS: u32 = 5;
@@ -197,7 +224,16 @@ impl Models {
             .read_timeout(Duration::from_secs(45))
             .build()
             .expect("http client");
-        Arc::new(Self { dir: dir.into(), source: source.into(), catalogue, http, jobs: Mutex::default() })
+        let bundled = carried().read().expect("bundled models").clone();
+        Arc::new(Self {
+            dir: dir.into(),
+            source: source.into(),
+            catalogue,
+            http,
+            jobs: Mutex::default(),
+            bundled: Mutex::new(bundled),
+            checked: Mutex::default(),
+        })
     }
 
     fn model(&self, id: &str) -> Result<&'static Model> {
@@ -226,7 +262,14 @@ impl Models {
         self.dir.join(format!("{}.part", model.file))
     }
 
-    fn installed(&self, model: &Model) -> bool {
+    /// Looks in another folder for the models the app carries. For tests.
+    pub fn look_for_bundled_in(&self, dir: Option<PathBuf>) {
+        *self.bundled.lock().expect("bundled") = dir;
+        self.checked.lock().expect("checked").clear();
+    }
+
+    /// A model downloaded by the person, whole.
+    fn downloaded(&self, model: &Model) -> bool {
         size(&self.file(model)) == model.bytes && self.shared_present(model)
     }
 
@@ -236,6 +279,52 @@ impl Models {
             || crate::tinyasr::SHARED.iter().all(|s| size(&crate::tinyasr::folder(self).join(s.file)) == s.bytes)
     }
 
+    /// The bundled file of a model, when the app carries it and it matches its published size and checksum.
+    fn bundled_file(&self, model: &Model) -> Option<PathBuf> {
+        let path = self.bundled.lock().expect("bundled").as_ref()?.join(model.file);
+        let meta = fs::metadata(&path).ok()?;
+        if meta.len() != model.bytes {
+            return None;
+        }
+        let stamp = (meta.len(), meta.modified().ok());
+        if let Some((len, changed, ok)) = self.checked.lock().expect("checked").get(&path)
+            && (*len, *changed) == stamp
+        {
+            return ok.then_some(path);
+        }
+        let ok = checksum(&path, &CancellationToken::new()).is_ok_and(|sum| sum == model.sha256);
+        self.checked.lock().expect("checked").insert(path.clone(), (stamp.0, stamp.1, ok));
+        ok.then_some(path)
+    }
+
+    fn consent_file(&self) -> PathBuf {
+        self.dir.join(CONSENT)
+    }
+
+    /// Whether the person chose to use the bundled model. Being carried in the app is not a choice.
+    fn agreed(&self, model: &Model) -> bool {
+        fs::read_to_string(self.consent_file()).is_ok_and(|text| text.lines().any(|line| line.trim() == model.id))
+    }
+
+    fn record(&self, model: &Model, agreed: bool) -> Result<()> {
+        let mut ids: Vec<String> = fs::read_to_string(self.consent_file())
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty() && line != model.id)
+            .collect();
+        if agreed {
+            ids.push(model.id.into());
+        }
+        fs::create_dir_all(&self.dir).map_err(|e| Error::io("The choice could not be saved", e))?;
+        let text = ids.iter().map(|id| format!("{id}\n")).collect::<String>();
+        fs::write(self.consent_file(), text).map_err(|e| Error::io("The choice could not be saved", e))
+    }
+
+    fn installed(&self, model: &Model) -> bool {
+        self.downloaded(model) || (self.agreed(model) && self.bundled_file(model).is_some())
+    }
+
     pub fn list(&self) -> Vec<Listing> {
         self.catalogue.iter().map(|model| self.listing(model)).collect()
     }
@@ -243,6 +332,7 @@ impl Models {
     fn listing(&self, model: &'static Model) -> Listing {
         let job = self.jobs.lock().expect("jobs").get(model.id).cloned();
         let (mut status, mut error) = job.as_ref().map_or((Status::Available, None), |j| j.status.lock().expect("status").clone());
+        let bundled = !self.downloaded(model) && self.bundled_file(model).is_some();
         let downloaded = if self.installed(model) {
             (status, error) = (Status::Installed, None);
             model.bytes
@@ -251,7 +341,7 @@ impl Models {
         } else {
             size(&self.part(model))
         };
-        Listing { model, url: format!("{}{}", self.source(model), remote_name(model)), status, downloaded, error }
+        Listing { model, url: format!("{}{}", self.source(model), remote_name(model)), status, downloaded, error, bundled }
     }
 
     pub fn english_only(&self, id: &str) -> bool {
@@ -261,10 +351,15 @@ impl Models {
     /// The file of an installed model.
     pub fn path(&self, id: &str) -> Result<PathBuf> {
         let model = self.model(id)?;
-        if !self.installed(model) {
-            return Err(Error::Conflict(format!("Download {} first.", model.name)));
+        if self.downloaded(model) {
+            return Ok(self.file(model));
         }
-        Ok(self.file(model))
+        if self.agreed(model)
+            && let Some(path) = self.bundled_file(model)
+        {
+            return Ok(path);
+        }
+        Err(Error::Conflict(format!("Download {} first.", model.name)))
     }
 
     /// The model asked for, or the best one installed. An English model never hears another language, because it would
@@ -292,9 +387,14 @@ impl Models {
     }
 
     /// Starts or continues a download in the background. Only ever called because the person asked.
+    /// A model the app carries is not downloaded: asking for it records that the person wants to use it.
     pub fn download(self: &Arc<Self>, id: &str) -> Result<Listing> {
         let model = self.model(id)?;
         if self.installed(model) {
+            return Ok(self.listing(model));
+        }
+        if !self.downloaded(model) && self.bundled_file(model).is_some() {
+            self.record(model, true)?;
             return Ok(self.listing(model));
         }
         let mut jobs = self.jobs.lock().expect("jobs");
@@ -368,6 +468,10 @@ impl Models {
                     let _ = fs::remove_file(folder.join(shared.file));
                 }
             }
+        }
+        // Deleting a bundled model withdraws the choice to use it. The file in the app stays, unused.
+        if self.agreed(model) {
+            self.record(model, false)?;
         }
         for path in [self.file(model), self.part(model)] {
             match fs::remove_file(path) {

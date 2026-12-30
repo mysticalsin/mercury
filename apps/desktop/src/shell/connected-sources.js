@@ -122,6 +122,15 @@ on('search-model',async()=>{
     const done=Math.floor(100*model.receivedBytes/model.totalBytes)
     return toast('The search model is downloading: '+done+'% so far.')
   }
+  if(model.bundled){
+    return confirmAction('Use the included search model?',
+      `${model.name} is included in the app, under the ${model.license} license, so nothing is downloaded. It runs on this Mac, and nothing you save is sent anywhere.`+
+        (model.problem?' Last time: '+model.problem:''),
+      'Use',async()=>{
+        await api('search/model',{agreed:true})
+        toast('Setting up meaning search.')
+      })
+  }
   confirmAction('Download the search model?',
     `${model.name} is ${(model.totalBytes/1000000).toFixed(0)} MB from ${model.source}, under the ${model.license} license. It runs on this Mac, and nothing you save is sent anywhere.`+
       (model.problem?' Last time: '+model.problem:''),

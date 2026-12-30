@@ -194,6 +194,25 @@ def npm():
     return found
 
 
+MIT_TERMS = """Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE."""
+
+
 def copied(rust):
     """Code that lies inside this repository or inside a crate under another licence than the crate's."""
     found = [part("copied", "hover", "0.9.0", "MIT", ROOT / "crates/hover")]
@@ -207,6 +226,13 @@ def copied(rust):
         folder = next(home.glob(f"registry/src/*/whisper-rs-sys-{sys_crate['version']}/whisper.cpp"), None)
         found.append(part("copied", "whisper.cpp and ggml", f"in whisper-rs-sys {sys_crate['version']}",
                           "MIT" if folder else None, folder))
+    # Models carried in the release app (scripts/bundle_models.py). Both are MIT.
+    whisper = part("copied", "Whisper Tiny speech model", "ggerganov/whisper.cpp@5359861c", "MIT")
+    whisper["texts"] = ["MIT License\n\nCopyright (c) 2022 OpenAI\n\n" + MIT_TERMS]
+    found.append(whisper)
+    potion = part("copied", "potion-base-8M search model", "minishlab/potion-base-8M@bf8b0566", "MIT")
+    potion["texts"] = ["MIT License\n\nCopyright (c) 2024 Minish Lab\n\n" + MIT_TERMS]
+    found.append(potion)
     sqlite = next((c for c in rust if c["name"] == "libsqlite3-sys"), None)
     if sqlite:
         # SQLite is in the public domain and ships no licence file.

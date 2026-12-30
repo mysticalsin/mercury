@@ -28,6 +28,10 @@ const QUIT: &str = "Quit Mercury";
 
 /// The server with the right notes folder behind it. Blocks, so never on the main thread.
 pub fn open(app: &AppHandle) -> Result<(Home, Running), String> {
+    // The models the app carries, beside the interface. A build without them has only the note there.
+    if let Ok(models) = app.path().resolve("models", BaseDirectory::Resource) {
+        local_brain_server::use_bundled_models(models);
+    }
     state::writable().map_err(|error| {
         format!(
             "Mercury can’t write to its settings folder {}: {error}\n\nCheck its permissions and that the disk is not \
