@@ -2,6 +2,7 @@
 import { expect, it } from "vitest";
 import css from "../shell/style.css?raw";
 import rain from "../mercury/styles/rain.css?raw";
+import factory from "../shell/factory.css?raw";
 const shell = import.meta.glob<string>("../shell/*.js", { query: "?raw", import: "default", eager: true });
 
 const surfaces = ["chrome", "base", "panel", "card", "input", "box", "raised", "bubble", "pop"];
@@ -45,6 +46,23 @@ it("keeps the words on a red button readable in every look", () => {
     return ratio(t[forced], t.danger) < 4.5 ? [look] : [];
   });
   expect(unreadable).toEqual([]);
+});
+
+it("keeps the small amber words of the factory page readable on their own tint", () => {
+  const [dark, pale] = [...factory.matchAll(/--fac-amber:(#[0-9a-f]{6})/g)].map((m) => m[1]);
+  expect(factory).toContain(".fac-stage.needs-you,.fac-stage.verifying {color:var(--fac-amber);background:color-mix(in srgb,var(--fac-amber) 16%,transparent)}");
+  const tint = (amber: string, surface: string) => {
+    const [a, b] = [amber, surface].map((hex) => (hex.length === 4 ? [...hex.slice(1)].map((c) => c + c).join("") : hex.slice(1)));
+    return "#" + [0, 2, 4].map((i) => Math.round(parseInt(a.slice(i, i + 2), 16) * 0.16 + parseInt(b.slice(i, i + 2), 16) * 0.84).toString(16).padStart(2, "0")).join("");
+  };
+  const base = tokens(css.slice(0, css.indexOf("[data-look")));
+  const looks = [["Graphite", ""], ...[...css.matchAll(/\[data-look="(\w+)"\] \{([^}]*)\}/g)].map((m) => [m[1], m[2]])];
+  const faint = looks.flatMap(([look, block]) => {
+    const t = { ...base, ...tokens(block) };
+    const amber = look === "Light" ? pale : dark;
+    return ["card", "base", "panel"].filter((surface) => ratio(amber, tint(amber, t[surface])) < 4.5).map((surface) => `${look} ${surface}`);
+  });
+  expect(faint).toEqual([]);
 });
 
 it("keeps the words on the shell's red buttons readable", () => {

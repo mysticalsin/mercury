@@ -63,6 +63,31 @@ it("keeps a switch in its own shape, with a finger's target around it", () => {
   expect(bare).toContain('& :is(#app,dialog,#popover) .switch::before {content:"";position:absolute;inset:-12px -4px}');
 });
 
+it("leaves the stages of the factory as wide as their words, in a strip that scrolls", () => {
+  const rule = /& (:is\([^{]*)\{min-height:44px;min-width:44px\}/.exec(bare)![1].trim();
+  document.body.innerHTML = '<div id="app"><button class="fac-stage-node"></button></div>';
+  // 44 points is less than a stage needs: its name would run into the next one.
+  expect(document.querySelector(".fac-stage-node")!.matches(rule)).toBe(false);
+  // A row of its own, but not on a phone lying on its side: there it would push the board out of sight.
+  expect(bare).toContain("@media (orientation:portrait) {& #app .fac-pipeline-track {flex-basis:100%}}");
+});
+
+it("keeps the squares of the factory apart, so they can be counted", () => {
+  const rule = /& (:is\([^{]*)\{min-height:44px;min-width:44px\}/.exec(bare)![1].trim();
+  document.body.innerHTML = '<div id="app"><button class="fac-cell"></button></div>';
+  // A square has 24 points of room. At 44 each would lie on the next one.
+  expect(document.querySelector(".fac-cell")!.matches(rule)).toBe(false);
+});
+
+it("gives the slide view the whole height, as it has no header", () => {
+  const rule = /& (#app[^{]*\.work-area) \{height:calc\(100% - 52px\)/.exec(bare)![1];
+  document.body.innerHTML = '<div id="app"><div class="work-area"></div></div>';
+  const area = document.querySelector(".work-area")!;
+  expect(area.matches(rule)).toBe(true);
+  document.getElementById("app")!.className = "factory-slide";
+  expect(area.matches(rule)).toBe(false);
+});
+
 it("shows without a mouse whatever the other styles only show under one", () => {
   const hidden = Object.entries(styles).flatMap(([file, css]) => {
     if (file.endsWith("phone.css")) return [];
