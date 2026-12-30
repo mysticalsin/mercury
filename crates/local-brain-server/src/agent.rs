@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use axum::http::StatusCode;
@@ -254,6 +254,9 @@ pub fn delete_thread(vault_root: &Path, id: &str) -> Result<bool, String> {
     let _chats = chats();
     if p.exists() {
         fs::remove_file(p).map_err(|e| e.to_string())?;
+        if let Some(side) = attachment_path(vault_root, id) {
+            let _ = fs::remove_file(side);
+        }
         Ok(true)
     } else {
         Ok(false)
@@ -363,6 +366,48 @@ enum AttachedFile {
     HeldBack,
 }
 
+
+fn attachment_path(vault_root: &Path, thread_id: &str) -> Option<PathBuf> {
+    if thread_id.contains('/') || thread_id.contains('\\') || thread_id.contains("..") {
+        return None;
+    }
+    Some(vault_root.join(CHATS_DIR).join(format!("{thread_id}.attachment")))
+}
+
+/// Keeps only the screened attachment for later turns of this conversation.
+fn save_attachment(vault_root: &Path, thread_id: &str, file: &AttachedFile) -> Result<(), String> {
+    let Some(path) = attachment_path(vault_root, thread_id) else {
+        return Err("This is not a conversation of this vault.".into());
+    };
+    let body = match file {
+        AttachedFile::HeldBack => serde_json::json!({ "held": true }),
+        AttachedFile::Clean(text) => serde_json::json!({ "held": false, "text": text }),
+    };
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    atomic_write(&path, body.to_string().as_bytes()).map_err(|e| e.to_string())
+}
+
+fn load_attachment(vault_root: &Path, thread_id: &str) -> Option<AttachedFile> {
+    let path = attachment_path(vault_root, thread_id)?;
+    let bytes = fs::read(path).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    if value["held"].as_bool() == Some(true) {
+        return Some(AttachedFile::HeldBack);
+    }
+    let text = value["text"].as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    // Screen again, so a stored file cannot bypass a later rule.
+    if threatening(&[text]) {
+        Some(AttachedFile::HeldBack)
+    } else {
+        Some(AttachedFile::Clean(text.to_owned()))
+    }
+}
+
 fn separate_attachment(req: &AskMindRequest) -> (&str, Option<AttachedFile>) {
     let trimmed = req.prompt.trim();
     let (question, inline) = match trimmed.split_once(ATTACHED_FILE) {
@@ -453,6 +498,15 @@ fn gather(vault: &WorkspaceVault, chosen_in: &Path, req: &AskMindRequest, record
             messages: Vec::new(),
             meeting: req.meeting.clone(),
         });
+    // A follow-up has no attachment of its own. Reuse the screened copy saved with this conversation.
+    let attached = match attached {
+        Some(file) => {
+            save_attachment(vault.root(), &thread.id, &file)?;
+            Some(file)
+        }
+        None if existed => load_attachment(vault.root(), &thread.id),
+        None => None,
+    };
 
     // What a model is told, now or as history, and what the answer is made from: as agents see the
     // vault. An earlier answer that used a note closed to them since is not told again.
