@@ -172,6 +172,7 @@ function tell(item,message) {
 function offline(state) {
   if (s.offline===state) return
   s.offline=state
+  if(state)forgetPosture()
   draw()
   announce(state?'Offline. Your unsent text stays in this window.':'Reconnected')
 }
@@ -403,17 +404,24 @@ async function checkWelcome(generation) {
   }
   offline(false)
 }
-let nextHiddenCheck=0, pollBackoffMs=1500
+let nextHiddenCheck=0, pollBackoffMs=1500, postureDue=0, postureAsked=0
+// Asked again every minute: a hold, a lock or a broken audit record can come from another window.
 async function refreshPosture(){
-  try{
-    const res=await api('enterprise/posture')
-    if(res&&res.ok){
-      s.posture=res
-      draw()
-    }
-  }catch{
-    // Standalone/mock tests without enterprise posture endpoint stay clean.
-  }
+  const mine=++postureAsked
+  postureDue=performance.now()+60000
+  const res=await api('enterprise/posture').catch(()=>null)
+  // An answer that a later question has overtaken can be about another tenant.
+  if(mine!==postureAsked)return
+  const known=res?.ok?res:null
+  if(!known&&!s.posture)return
+  s.posture=known
+  draw()
+}
+// What was known about the last tenant, or before the server went away, is not said again.
+function forgetPosture(){
+  postureAsked++
+  postureDue=0
+  s.posture=null
 }
 async function check() {
   if(settingUp||checking||s.closed||s.ending)return
@@ -439,6 +447,7 @@ async function check() {
       await refresh(true)
     }else if(res.workspace!==s.ws.revision||res.user>lastUser||s.offline)await refresh(true,true)
     if(generation===epoch)offline(false)
+    if(!document.hidden&&performance.now()>postureDue)void refreshPosture()
   } catch (err) {
     if (generation!==epoch) return
     pollBackoffMs=Math.min(30000, pollBackoffMs*2)
@@ -506,6 +515,11 @@ async function reloadTenantSession() {
 window.addEventListener('online',()=>{pollBackoffMs=1500;return s.ws?check():start(renderer)})
 window.addEventListener('offline',()=>offline(true))
 window.addEventListener('mercury-posture-changed',()=>{void refreshPosture()})
-window.addEventListener('mercury-tenant-switched',()=>{void reloadTenantSession();void refreshPosture()})
+window.addEventListener('mercury-tenant-switched',()=>{
+  forgetPosture()
+  draw()
+  void reloadTenantSession()
+  void refreshPosture()
+})
 document.addEventListener('visibilitychange',check)
 setInterval(poll,500)

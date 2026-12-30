@@ -8,6 +8,7 @@ use std::sync::{Arc, RwLock};
 
 use crew_core::Config;
 use serde_json::json;
+use workspace_core::privacy::{PrivacySettings, load_privacy_settings, remember_cloud_yes, save_privacy_settings};
 
 use crate::case::{Case, OTHER, OWNER, TOKEN};
 
@@ -163,6 +164,65 @@ async fn factory_full_end_to_end_lifecycle_hires_4_bots_creates_room_and_complet
     assert_eq!(after_reopen["summary"]["todo"], 1);
     assert_eq!(after_reopen["summary"]["completed"], 0);
     assert_eq!(after_reopen["board"]["todo"][0]["id"], todo_id);
+}
+
+/// Every word about work and protection is known. Nothing here is checked, so nothing is called verified.
+#[tokio::test]
+async fn factory_says_only_what_is_known_about_work_and_protection() {
+    let case = Case::new();
+    let (me, wid) = case.studio().await;
+    for (prompt, status, wait) in [
+        ("Write the summary", "completed", ""),
+        ("Send the reply", "waiting", "draft"),
+        ("Look again tomorrow", "waiting", "sleep"),
+    ] {
+        case.seed(&wid, OWNER, "job", json!({"prompt": prompt, "status": status, "wait": wait}), "private");
+    }
+    let page = me.get(&format!("/api/w/{wid}/factory")).await;
+    let label = |prompt: &str| {
+        let cards = ["inProgress", "merged"].map(|column| page["board"][column].as_array().unwrap().clone()).concat();
+        cards.iter().find(|card| card["title"] == prompt).unwrap()["statusLabel"].clone()
+    };
+    assert_eq!(label("Write the summary"), "Done");
+    assert_eq!(label("Send the reply"), "Needs you");
+    assert_eq!(label("Look again tomorrow"), "Sleeping");
+    assert_eq!(page["summary"]["waitingApprovals"], 1, "a sleeping task asks nobody for anything");
+    assert_eq!(page["pipeline"]["stages"][3]["label"], "Waiting");
+    // No folder is open, so nobody knows yet whether words may go to a cloud model.
+    assert_eq!(page["governance"]["onDeviceOnly"], serde_json::Value::Null);
+
+    // With a folder it is the rule that is really in force, not a hopeful default.
+    let vault = workspace_core::WorkspaceVault::open_or_init(case.folder().join("vault"), "Notes").unwrap();
+    for (mode, only) in [("on_device_only", true), ("cloud_enabled", false)] {
+        let settings = PrivacySettings { model_mode: mode.into(), ..load_privacy_settings(vault.root()) };
+        save_privacy_settings(vault.root(), settings).unwrap();
+        remember_cloud_yes(vault.root(), !only).unwrap();
+        let open = Config {
+            vault: Some(vault.root().into()),
+            notebook: Some(Arc::new(RwLock::new(vault.clone()))),
+            ..crate::case::config(OWNER)
+        };
+        let me = case.serve_with(open, 0, None).await;
+        let page = me.get(&format!("/api/w/{wid}/factory")).await;
+        assert_eq!(page["governance"]["onDeviceOnly"], only, "{mode}");
+        me.state.close();
+    }
+}
+
+/// The status bar counts a run only for the one who decides, and so does this page.
+#[tokio::test]
+async fn factory_says_needs_you_only_to_the_person_who_decides() {
+    let case = Case::new();
+    let (owner, wid) = case.studio().await;
+    let member = case.serve(OTHER).await;
+    owner.join(&wid, &member, "member").await;
+    let run = json!({"prompt": "Publish the page", "status": "waiting", "wait": "approval"});
+    case.seed(&wid, OTHER, "job", run, "workspace");
+    for (who, label, asked) in [(&member, "Needs you", 1), (&owner, "Waiting", 0)] {
+        let page = who.get(&format!("/api/w/{wid}/factory")).await;
+        assert_eq!(page["board"]["inProgress"][0]["statusLabel"], label);
+        assert_eq!(page["summary"]["waitingApprovals"], asked, "{label}");
+    }
 }
 
 #[tokio::test]

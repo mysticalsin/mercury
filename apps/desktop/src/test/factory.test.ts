@@ -55,7 +55,7 @@ const factoryPayload = {
     todo: [{ id: "t1", version: 3, isMine: true, shortId: "TSK-2001", kind: "todo", title: "Audit keyboard focus rings", category: "Proof", stage: "queued", statusLabel: "Open", agentId: "", agentName: "Mercury", agentFace: "orbit", steps: 0, at: 1766793600000, cmd: "task-chat", cmdKey: "t1" }],
     inProgress: [{ id: "j2", version: 2, isMine: true, shortId: "RUN-1002", kind: "job", title: "Verify enterprise isolation", category: "Proof", stage: "needs-you", statusLabel: "Needs you", agentId: "a1", agentName: "Verifier", agentFace: "shield", steps: 4, at: 1766707200000, cmd: "job", cmdKey: "j2" }],
     merged: [
-      { id: "j3", version: 2, isMine: true, shortId: "RUN-1003", kind: "job", title: "Cut cold launch by 100 ms", category: "Perf", stage: "verified", statusLabel: "Verified", agentId: "a2", agentName: "Builder", agentFace: "badge", steps: 6, at: 1766793600000, cmd: "job", cmdKey: "j3" },
+      { id: "j3", version: 2, isMine: true, shortId: "RUN-1003", kind: "job", title: "Cut cold launch by 100 ms", category: "Perf", stage: "verified", statusLabel: "Done", agentId: "a2", agentName: "Builder", agentFace: "badge", steps: 6, at: 1766793600000, cmd: "job", cmdKey: "j3" },
       { id: "t2", version: 5, isMine: true, shortId: "TSK-2002", kind: "todo", title: "Ship WORM chain export", category: "Proof", stage: "verified", statusLabel: "Done", agentId: "", agentName: "Mercury", agentFace: "orbit", steps: 0, at: 1766793500000, cmd: "task-chat", cmdKey: "t2" },
     ],
   },
@@ -78,7 +78,7 @@ const factoryPayload = {
       { id: "intent", label: "Intent & Brain", count: 18, conversionPct: 100.0 },
       { id: "queued", label: "Queued", count: 2, conversionPct: 95.8 },
       { id: "building", label: "Building", count: 1, conversionPct: 97.8 },
-      { id: "verifying", label: "Verifying & Proof", count: 2, conversionPct: 93.3 },
+      { id: "verifying", label: "Waiting", count: 2, conversionPct: 93.3 },
       { id: "shipped", label: "Shipped", count: 42, conversionPct: 97.7 },
     ],
     medianCycleMins: 14.5,
@@ -270,6 +270,9 @@ it("renders server-hydrated telemetry, governance proof strip, vault stats, waff
   expect(q(".fac-kanban").textContent).toContain("Verify enterprise isolation");
   expect(q(".fac-kanban").textContent).toContain("Cut cold launch by 100 ms");
   expect(qa("tr.fac-row")).toHaveLength(5);
+  // Nothing checks finished work, so nothing on the page says that it was.
+  const said = qa("#page [title], #page [aria-label]").map((el) => `${el.title} ${el.getAttribute("aria-label")}`).join("\n");
+  expect(q("#page").textContent + said).not.toMatch(/verif(ied|ying)/i);
 });
 
 it("filters the stack table by layer pill and search query", async () => {
@@ -348,7 +351,7 @@ it("renders 5-stage delivery pipeline with conversion rates, replay sync, knowle
   const stages = qa(".fac-stage-node");
   expect(stages).toHaveLength(5);
   expect(q(".fac-pipeline").textContent).toContain("Intent & Brain");
-  expect(q(".fac-pipeline").textContent).toContain("Verifying & Proof");
+  expect(q('[data-cmd="factory-stage"][data-key="verifying"] .fac-stage-name').textContent).toBe("Waiting");
   expect(q(".fac-pipeline").textContent).toContain("1/3");
   expect(q(".fac-pipeline").textContent).toContain("14.5m");
   expect(q('[data-cmd="factory-stage"][data-key="verifying"]').classList.contains("bottleneck")).toBe(true);
