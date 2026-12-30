@@ -117,3 +117,10 @@ SOFTWARE.
 - **Source:** https://huggingface.co/TelegramMessenger/TinyASR at `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239`
 - **License:** Apache License 2.0, including the quantized packs and `tinylid`. Silero VAD (`silero_vad.onnx`) is MIT, from https://github.com/snakers4/silero-vad.
 - **Use:** Not included. Mercury downloads a pack, and the shared files, only when a person asks for it.
+
+## Test recordings
+
+- **`crates/voice/tests/data/fleurs-fr.wav`**: FLEURS, `fr_fr` dev split, clip `9932118623900859329.wav`, from Google
+  (https://huggingface.co/datasets/google/fleurs). Licence: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/).
+  Changed: converted from 32-bit float WAV to 16-bit WAV. Used only by tests, not built into the app.
+- **`crates/voice/tests/data/jfk.wav`**: President Kennedy, 1961, a recording by the US government, in the public domain.

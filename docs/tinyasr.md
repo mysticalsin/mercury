@@ -76,12 +76,15 @@ with `auto`. Revisit if the app learns the person's language before the first di
 
 ## Tests
 
+`tests/tinyasr_choice.rs` runs everywhere, hosted CI included. With `MERCURY_TEST_MODELS` set, it reads the pinned
+files from that folder: `ggml-tiny.en.bin` at its root and, in `tinyasr/`, `en-es-it-pt.tzf.gz`, `fr-de.tzf.gz`,
+`silero_vad.onnx.gz` and `tinylid.bin.gz`. If one of them is missing, the tests fail. Without that variable, it
+fetches the same files with Mercury's own downloader into `CARGO_TARGET_TMPDIR`, and a failed download fails the
+tests. The French clip is `crates/voice/tests/data/fleurs-fr.wav`, from FLEURS `fr_fr` dev (CC-BY-4.0).
+
 ```bash
-# Put the pinned files, fetched with curl and checked by SHA-256, in one folder:
-# ggml-tiny.en.bin and ggml-tiny.bin, fleurs3.wav (French), and in tinyasr/: en-es-it-pt.tzf.gz, fr-de.tzf.gz,
-# silero_vad.onnx.gz, tinylid.bin.gz. The download tests read the packs at the root of the folder.
 MERCURY_TEST_MODELS=<folder> timeout 1500 cargo test -p voice -- --test-threads=2
 ```
 
-`tests/tinyasr_downloads.rs` downloads packs from a local server, because this box cannot reach the publisher through
-Mercury's downloader.
+`tests/tinyasr_downloads.rs` downloads packs from a local server. It reads the packs at the root of
+`MERCURY_TEST_MODELS` and skips when that variable is not set.

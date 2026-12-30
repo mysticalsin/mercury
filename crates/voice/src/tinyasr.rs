@@ -592,6 +592,33 @@ pub fn is_language(code: &str) -> bool {
     PACKS.iter().any(|p| p.langs.iter().any(|c| c.to_ascii_lowercase().split('-').next() == Some(code)))
 }
 
+/// The language a pack is given for `language`, which is not `auto`. A dialect such as `ku-Sorani` is kept when
+/// the pack lists it among `model_langs`; otherwise the pack's own code for the language is used.
+fn pack_language(pack: &Pack, language: &str, model_langs: &[&str]) -> Result<String> {
+    if let Some(code) = code_for(pack, language) {
+        return Ok(code.to_string());
+    }
+    let base = language.split('-').next().unwrap_or(language);
+    model_langs
+        .iter()
+        .find(|c| knows(pack, base) && c.eq_ignore_ascii_case(language))
+        .map(|c| c.to_string())
+        .or_else(|| code_for(pack, base).map(str::to_string))
+        .ok_or_else(|| wrong_language(pack))
+}
+
+/// The language routing gives a pack for the code tinylid detected. A dialect tinylid told apart
+/// (ku-Sorani, ku-Kurmanji) is kept, and `open` uses it when the pack lists it.
+fn routed_language(pack: &Pack, detected: &str) -> String {
+    let full = detected.to_ascii_lowercase();
+    let base = full.split('-').next().unwrap_or(&full).to_string();
+    if full != base {
+        full
+    } else {
+        code_for(pack, &base).map_or_else(|| base.clone(), str::to_string)
+    }
+}
+
 /// Picks the pack language code for a requested language.
 fn code_for(pack: &Pack, language: &str) -> Option<&'static str> {
     pack.langs
@@ -756,8 +783,8 @@ fn wrong_language(pack: &Pack) -> Error {
     Error::Conflict(format!("{} does not know this language. Choose another speech model.", pack.model.name))
 }
 
-impl Engine for Speech {
-    fn choose(&self, model: Option<&str>, language: &str) -> Result<String> {
+impl Speech {
+    fn pick(&self, model: Option<&str>, language: &str) -> Result<String> {
         if let Some(id) = model {
             // An explicitly named model always wins.
             if id == ROUTE {
@@ -795,6 +822,25 @@ impl Engine for Speech {
         }
     }
 
+}
+
+impl Engine for Speech {
+    fn choose(&self, model: Option<&str>, language: &str) -> Result<String> {
+        let chosen = self.pick(model, language)?;
+        // Whisper cannot read a language only TinyASR knows, such as ku, and would quietly treat it as auto.
+        if language != "auto"
+            && chosen != ROUTE
+            && !is_pack(&chosen)
+            && whisper_rs::get_lang_id(language).is_none()
+        {
+            return Err(Error::Conflict(format!(
+                "{} does not know this language. Choose a TinyASR pack that knows it.",
+                CATALOGUE.iter().find(|m| m.id == chosen).map_or("Whisper", |m| m.name)
+            )));
+        }
+        Ok(chosen)
+    }
+
     fn english_only(&self, model: &str) -> bool {
         // Routing uses Whisper only when it hears a language no installed pack covers, so it is not English only.
         model != ROUTE && self.models.english_only(model)
@@ -806,27 +852,13 @@ impl Engine for Speech {
         }
         if model == ROUTE {
             let speech = self.me.upgrade().ok_or_else(|| Error::Failed("The speech engine stopped.".into()))?;
-            return Ok(Box::new(Router { speech, language: language.into(), expect: String::new(), stop, quit: self.quit.clone(), inner: None, key: None }));
+            return Ok(Box::new(Router { speech, language: language.into(), expect: String::new(), stop, quit: self.quit.clone(), current: None }));
         }
         let Some(pack) = pack(model) else {
             return self.whisper.open(model, language, stop);
         };
         let models = self.load(pack)?;
-        let lang = if language == "auto" {
-            None
-        } else if let Some(code) = code_for(pack, language) {
-            Some(code.to_string())
-        } else {
-            // A dialect of a language the pack knows, such as ku-Sorani, when the pack itself lists it.
-            let base = language.split('-').next().unwrap_or(language);
-            Some(models
-                .langs()
-                .iter()
-                .find(|c| knows(pack, base) && c.eq_ignore_ascii_case(language))
-                .map(|c| c.to_string())
-                .map_or_else(|| code_for(pack, base).map(str::to_string), |c| Some(c.to_string()))
-                .ok_or_else(|| wrong_language(pack))?)
-        };
+        let lang = if language == "auto" { None } else { Some(pack_language(pack, language, &models.langs())?) };
         let speech = self.me.upgrade().ok_or_else(|| Error::Failed("The speech engine stopped.".into()))?;
         Ok(Box::new(Listener { speech, models, pack, lang, expect: String::new(), stop, quit: self.quit.clone() }))
     }
@@ -1006,9 +1038,13 @@ struct Router {
     expect: String,
     stop: CancellationToken,
     quit: CancellationToken,
-    inner: Option<Box<dyn Recognizer>>,
-    /// The model and language the inner listener was opened for.
-    key: Option<(String, String)>,
+    /// The listener in use and the model and language it was opened for. Both exist together or not at all.
+    current: Option<Opened>,
+}
+
+struct Opened {
+    key: (String, String),
+    listener: Box<dyn Recognizer>,
 }
 
 impl Router {
@@ -1049,13 +1085,7 @@ impl Router {
         let base = full.split('-').next().unwrap_or(&full).to_string();
         match installed.iter().find(|p| knows(p, &base)) {
             Some(pack) => {
-                // Keep a dialect tinylid told apart (ku-Sorani, ku-Kurmanji). `open` uses it when the pack lists it,
-                // and otherwise the pack's own code for the language.
-                let lang = if full != base {
-                    full.clone()
-                } else {
-                    code_for(pack, &base).map_or_else(|| base.clone(), str::to_string)
-                };
+                let lang = routed_language(pack, &code);
                 Ok((pack.model.id.to_string(), lang))
             }
             None => fallback(&installed),
@@ -1063,11 +1093,58 @@ impl Router {
     }
 }
 
+impl Router {
+    /// Opens the listener for `key`, giving it the words expected so far.
+    fn open(&self, key: &(String, String)) -> Result<Opened> {
+        let mut listener = self.speech.open(&key.0, &key.1, self.stop.clone())?;
+        if !self.expect.is_empty() {
+            listener.expect(&self.expect);
+        }
+        Ok(Opened { key: key.clone(), listener })
+    }
+
+    /// Moves to the listener for `key`. If it cannot be opened, the one in use keeps working; with none in use,
+    /// Whisper is tried; otherwise the error is returned. Never leaves the router without a usable listener
+    /// unless it returns an error.
+    fn switch(&mut self, key: (String, String)) -> Result<()> {
+        if self.current.as_ref().is_some_and(|c| c.key == key) {
+            return Ok(());
+        }
+        // Free the previous pack before loading the next, so two packs are never loaded at once.
+        let previous = self.current.take();
+        match self.open(&key) {
+            Ok(opened) => self.current = Some(opened),
+            Err(error) => {
+                if self.cancelled() {
+                    return Err(error);
+                }
+                if let Some(previous) = previous {
+                    // It was freed before the attempt, so open it again.
+                    let key = previous.key.clone();
+                    drop(previous);
+                    if let Ok(opened) = self.open(&key) {
+                        self.current = Some(opened);
+                        return Ok(());
+                    }
+                }
+                let whisper = self.speech.whisper_choice(&self.language);
+                match whisper {
+                    Some(whisper) if whisper != key.0 => {
+                        self.current = Some(self.open(&(whisper, self.language.clone())).map_err(|_| error)?);
+                    }
+                    _ => return Err(error),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Recognizer for Router {
     fn expect(&mut self, words: &str) {
         self.expect = words.into();
-        if let Some(inner) = self.inner.as_mut() {
-            inner.expect(words);
+        if let Some(current) = self.current.as_mut() {
+            current.listener.expect(words);
         }
     }
 
@@ -1076,17 +1153,11 @@ impl Recognizer for Router {
             return Err(Error::Cancelled);
         }
         let key = self.target(audio)?;
-        if self.key.as_ref() != Some(&key) {
-            // Free the previous pack before loading the next.
-            self.inner = None;
-            let mut inner = self.speech.open(&key.0, &key.1, self.stop.clone())?;
-            if !self.expect.is_empty() {
-                inner.expect(&self.expect);
-            }
-            self.inner = Some(inner);
-            self.key = Some(key);
+        self.switch(key)?;
+        match self.current.as_mut() {
+            Some(current) => current.listener.hear(audio, draft),
+            None => Err(Error::Failed("The speech model could not be opened.".into())),
         }
-        self.inner.as_mut().expect("listener").hear(audio, draft)
     }
 }
 
@@ -1199,5 +1270,98 @@ mod language_tests {
         for code in ["xx", "KU", "klingon", ""] {
             assert!(crate::engine::check_language(code).is_err(), "{code}");
         }
+    }
+}
+
+#[cfg(test)]
+mod whisper_language_tests {
+    use super::*;
+
+    fn with(ids: &[&str]) -> (tempfile::TempDir, Arc<Speech>) {
+        let dir = tempfile::tempdir().unwrap();
+        for id in ids {
+            let model = CATALOGUE.iter().find(|m| m.id == *id).unwrap();
+            let path = dir.path().join(model.file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::File::create(path).unwrap().set_len(model.bytes).unwrap();
+        }
+        if ids.iter().any(|id| is_pack(id)) {
+            for shared in SHARED {
+                std::fs::File::create(dir.path().join("tinyasr").join(shared.file)).unwrap().set_len(shared.bytes).unwrap();
+            }
+        }
+        let speech = Speech::new(Models::new(dir.path()));
+        (dir, speech)
+    }
+
+    #[test]
+    fn whisper_refuses_every_language_only_tinyasr_knows() {
+        let mut only_tinyasr = vec![];
+        for pack in PACKS {
+            for code in pack.langs {
+                let code = code.to_ascii_lowercase();
+                let base = code.split('-').next().unwrap().to_string();
+                assert!(crate::engine::check_language(&base).is_ok(), "{base} is refused before any model is chosen");
+                if whisper_rs::get_lang_id(&base).is_none() && !only_tinyasr.contains(&base) {
+                    only_tinyasr.push(base);
+                }
+            }
+        }
+        // The languages the review named, so the walk cannot pass by finding none.
+        for code in ["ku", "or"] {
+            assert!(only_tinyasr.iter().any(|c| c == code), "{code} should be TinyASR only: {only_tinyasr:?}");
+        }
+        eprintln!("languages only TinyASR knows: {only_tinyasr:?}");
+
+        // Whisper named, with the language's own pack installed.
+        for code in &only_tinyasr {
+            let owner = PACKS.iter().find(|p| knows(p, code)).unwrap();
+            let (_dir, speech) = with(&["tiny", owner.model.id]);
+            assert!(speech.choose(Some("tiny"), code).is_err(), "tiny named with {code}");
+            assert_eq!(speech.choose(Some(owner.model.id), code).unwrap(), owner.model.id, "{code} on its pack");
+            assert_eq!(speech.choose(None, code).unwrap(), owner.model.id, "{code} with no model named");
+        }
+        // Whisper reached by fallback: a pack is installed, but none knows the language.
+        for code in &only_tinyasr {
+            let (_dir, speech) = with(&["tiny", "tinyasr-fr-de"]);
+            if PACKS.iter().any(|p| p.model.id == "tinyasr-fr-de" && knows(p, code)) {
+                continue;
+            }
+            assert!(speech.choose(None, code).is_err(), "fallback to tiny with {code}");
+        }
+        // No pack installed: Whisper is still refused for these languages.
+        for code in &only_tinyasr {
+            let (_dir, speech) = with(&["tiny"]);
+            assert!(speech.choose(None, code).is_err(), "no pack, {code}");
+            assert!(speech.choose(Some("tiny"), code).is_err(), "no pack, tiny named, {code}");
+        }
+        // Languages Whisper knows are unchanged.
+        let (_dir, speech) = with(&["tiny"]);
+        for code in ["auto", "en", "fr", "de"] {
+            assert_eq!(speech.choose(None, code).unwrap(), "tiny", "{code}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod dialect_tests {
+    use super::*;
+
+    #[test]
+    fn routing_keeps_a_dialect_and_the_pack_is_given_it_when_it_lists_it() {
+        let ku = pack("tinyasr-ku").unwrap();
+        let listed = ["ku-Kurmanji", "ku-Sorani"];
+        assert_eq!(routed_language(ku, "ku-Sorani"), "ku-sorani");
+        assert_eq!(routed_language(ku, "ku-Kurmanji"), "ku-kurmanji");
+        assert_eq!(routed_language(ku, "ku"), "ku");
+        assert_eq!(pack_language(ku, &routed_language(ku, "ku-Sorani"), &listed).unwrap(), "ku-Sorani");
+        assert_eq!(pack_language(ku, &routed_language(ku, "ku-Kurmanji"), &listed).unwrap(), "ku-Kurmanji");
+        assert_eq!(pack_language(ku, "ku", &listed).unwrap(), "ku");
+        // A dialect the pack does not list falls back to the pack's own code.
+        assert_eq!(pack_language(ku, "ku-other", &listed).unwrap(), "ku");
+        assert!(pack_language(ku, "fr", &listed).is_err());
+        let fr = pack("tinyasr-fr-de").unwrap();
+        assert_eq!(routed_language(fr, "fr"), "fr");
+        assert_eq!(pack_language(fr, "de", &["fr", "de"]).unwrap(), "de");
     }
 }

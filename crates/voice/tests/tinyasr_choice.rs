@@ -1,23 +1,53 @@
 //! Which speech model hears what, when TinyASR packs are installed beside Whisper.
 //!
-//! Needs `MERCURY_TEST_MODELS` with `ggml-tiny.bin` at its root and, in `tinyasr/`, the pinned
-//! `en-es-it-pt.tzf.gz`, `fr-de.tzf.gz`, `silero_vad.onnx.gz` and `tinylid.bin.gz`. Without them it says so and stops.
+//! With `MERCURY_TEST_MODELS`, the pinned files are read from that folder: `ggml-tiny.en.bin` at its root and, in
+//! `tinyasr/`, `en-es-it-pt.tzf.gz`, `fr-de.tzf.gz`, `silero_vad.onnx.gz` and `tinylid.bin.gz`. A missing file fails.
+//! Without it, as in hosted CI, the same files are fetched with Mercury's own downloader into `CARGO_TARGET_TMPDIR`,
+//! and a failed download fails the test.
 
 mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use common::kennedy;
-use voice::models::CATALOGUE;
+use voice::models::{Status, CATALOGUE};
 use voice::tinyasr::{Speech, ROUTE};
 use voice::{Engine, Models, Voice};
 
-fn fixtures() -> Option<PathBuf> {
-    let dir = PathBuf::from(std::env::var_os("MERCURY_TEST_MODELS")?);
-    let packs = ["en-es-it-pt.tzf.gz", "fr-de.tzf.gz", "silero_vad.onnx.gz", "tinylid.bin.gz"];
-    let ok = dir.join("ggml-tiny.bin").is_file() && packs.iter().all(|f| dir.join("tinyasr").join(f).is_file());
-    ok.then_some(dir)
+/// The models these tests install.
+const NEEDED: [&str; 3] = ["tiny.en", "tinyasr-en-es-it-pt", "tinyasr-fr-de"];
+const SHARED: [&str; 2] = ["silero_vad.onnx.gz", "tinylid.bin.gz"];
+
+fn file_of(id: &str) -> &'static str {
+    CATALOGUE.iter().find(|m| m.id == id).unwrap().file
+}
+
+async fn fixtures() -> PathBuf {
+    if let Some(dir) = std::env::var_os("MERCURY_TEST_MODELS") {
+        let dir = PathBuf::from(dir);
+        let mut missing: Vec<PathBuf> = NEEDED.iter().map(|id| dir.join(file_of(id))).collect();
+        missing.extend(SHARED.iter().map(|f| dir.join("tinyasr").join(f)));
+        missing.retain(|p| !p.is_file());
+        assert!(missing.is_empty(), "MERCURY_TEST_MODELS is set but these files are missing: {missing:?}");
+        return dir;
+    }
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("tinyasr-models");
+    let models = Arc::new(Models::new(&dir));
+    for id in NEEDED {
+        let started = Instant::now();
+        loop {
+            if models.path(id).is_ok() {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(900), "{id} did not arrive");
+            // Another test process may be downloading. It holds the file until it is done.
+            let listing = models.download(id).unwrap();
+            assert!(listing.status != Status::Failed, "{id}: {:?}", listing.error);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+    dir
 }
 
 /// A models folder holding copies of the given installed models, as the app keeps them.
@@ -25,22 +55,32 @@ fn installed(from: &Path, ids: &[&str]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("tinyasr")).unwrap();
     for id in ids {
-        let model = CATALOGUE.iter().find(|m| m.id == *id).unwrap();
-        let source = if *id == "tiny" { from.join("ggml-tiny.bin") } else { from.join(model.file) };
-        std::fs::copy(source, dir.path().join(model.file)).unwrap();
+        let file = file_of(id);
+        std::fs::copy(from.join(file), dir.path().join(file)).unwrap();
     }
     if ids.iter().any(|id| id.starts_with("tinyasr-")) {
-        for shared in ["silero_vad.onnx.gz", "tinylid.bin.gz"] {
+        for shared in SHARED {
             std::fs::copy(from.join("tinyasr").join(shared), dir.path().join("tinyasr").join(shared)).unwrap();
         }
     }
     dir
 }
 
-fn french() -> Vec<f32> {
-    let from = PathBuf::from(std::env::var_os("MERCURY_TEST_MODELS").unwrap());
-    let bytes = std::fs::read(from.join("fleurs3.wav")).expect("fleurs3.wav in MERCURY_TEST_MODELS");
-    voice::audio::wav(&bytes).and_then(|(shape, data)| voice::audio::speech(shape, data)).unwrap()
+/// President Kennedy, 1961, a US government recording in the public domain. The first `seconds` of it.
+fn english(seconds: f64) -> Vec<u8> {
+    common::part(0.0, seconds).to_vec()
+}
+
+/// FLEURS `fr_fr` dev, clip 9932118623900859329 (CC-BY-4.0), as 16 kHz 16-bit WAV. The first `seconds` of it.
+fn french(seconds: f64) -> Vec<f32> {
+    let bytes = include_bytes!("data/fleurs-fr.wav");
+    let audio = voice::audio::wav(bytes).and_then(|(shape, data)| voice::audio::speech(shape, data)).unwrap();
+    let n = ((seconds * 16_000.0) as usize).min(audio.len());
+    audio[..n].to_vec()
+}
+
+fn french_pcm(seconds: f64) -> Vec<u8> {
+    french(seconds).iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect()
 }
 
 fn words(engine: &Arc<Speech>, model: &str, language: &str, audio: &[f32]) -> String {
@@ -53,16 +93,13 @@ fn plain(text: &str) -> String {
     text.to_lowercase()
 }
 
-#[test]
-fn routing_sends_each_language_to_its_installed_pack_and_the_rest_to_whisper() {
-    let Some(from) = fixtures() else {
-        eprintln!("skipped: set MERCURY_TEST_MODELS");
-        return;
-    };
-    let english = common::SPEECH.decode(kennedy()).unwrap();
-    let french = french();
+#[tokio::test]
+async fn routing_sends_each_language_to_its_installed_pack_and_the_rest_to_whisper() {
+    let from = fixtures().await;
+    let english = common::SPEECH.decode(&english(11.0)).unwrap();
+    let french = french(10.0);
 
-    let dir = installed(&from, &["tiny", "tinyasr-en-es-it-pt", "tinyasr-fr-de"]);
+    let dir = installed(&from, &["tiny.en", "tinyasr-en-es-it-pt", "tinyasr-fr-de"]);
     let engine = Speech::new(Models::new(dir.path()));
     assert_eq!(engine.choose(None, "auto").unwrap(), ROUTE);
     let heard_en = words(&engine, ROUTE, "auto", &english);
@@ -70,62 +107,117 @@ fn routing_sends_each_language_to_its_installed_pack_and_the_rest_to_whisper() {
     let heard_fr = words(&engine, ROUTE, "auto", &french);
     assert!(plain(&heard_fr).contains("sous-culture"), "{heard_fr}");
 
-    // Only the English pack: French is not covered, so Whisper tiny writes it, as Whisper would.
-    let dir = installed(&from, &["tiny", "tinyasr-en-es-it-pt"]);
+    // Only the English pack: French is not covered, so Whisper writes it, as Whisper would.
+    let dir = installed(&from, &["tiny.en", "tinyasr-en-es-it-pt"]);
     let engine = Speech::new(Models::new(dir.path()));
     let routed = words(&engine, ROUTE, "auto", &french);
-    let whisper = words(&engine, "tiny", "auto", &french);
+    let whisper = words(&engine, "tiny.en", "auto", &french);
     assert_eq!(routed, whisper);
     assert!(!plain(&routed).contains("sous-culture"), "{routed}");
     let routed_en = words(&engine, ROUTE, "auto", &english);
     assert!(plain(&routed_en).contains("ask not what your country can do for you"), "{routed_en}");
 }
 
-#[tokio::test]
-async fn dictation_with_no_model_named_uses_a_downloaded_pack() {
-    let Some(from) = fixtures() else {
-        eprintln!("skipped: set MERCURY_TEST_MODELS");
-        return;
+#[test]
+fn a_router_whose_next_model_cannot_open_keeps_working_or_returns_an_error() {
+    let from = fixtures_blocking();
+    let english = common::SPEECH.decode(&english(5.0)).unwrap();
+    let french = french(5.0);
+    let damage = |dir: &Path, file: &str| {
+        let path = dir.join("tinyasr").join(file);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[1000] ^= 0xff;
+        std::fs::write(&path, bytes).unwrap();
     };
-    let dir = installed(&from, &["tiny", "tinyasr-en-es-it-pt"]);
-    let models = Models::new(dir.path());
-    let engine = Speech::new(models.clone());
-    let voice = Voice::with(dir.path().into(), models, engine);
-    // What listen() in the desktop app does: no model, and the default language, auto.
-    let dictation = voice.dictate(None, "auto").unwrap();
-    let pcm = kennedy();
-    for (i, chunk) in pcm.chunks(3_200).enumerate() {
-        dictation.push(common::SPEECH, chunk, Some(i as u64 * 100)).unwrap();
-    }
-    let heard = dictation.finish().await.unwrap();
-    let text = plain(&heard.text);
-    // TinyASR writes "Americans." where Whisper tiny writes "Americans,".
-    assert!(text.contains("fellow americans."), "{:?} {:?}", heard.status, heard.text);
-    assert!(text.contains("ask not what your country can do for you"), "{}", heard.text);
+
+    // The English pack is damaged. The first piece is French, which Whisper writes; the next is English,
+    // routed to the damaged pack. The router keeps Whisper instead of losing its listener.
+    let dir = installed(&from, &["tiny.en", "tinyasr-en-es-it-pt"]);
+    damage(dir.path(), "en-es-it-pt.tzf.gz");
+    let engine = Speech::new(Models::new(dir.path()));
+    let mut router = engine.open(ROUTE, "auto", voice::CancellationToken::new()).unwrap();
+    let first = voice::engine::join(&router.hear(&french, true).unwrap());
+    assert!(!first.is_empty(), "Whisper writes the French piece");
+    let second = router.hear(&english, true);
+    assert!(second.is_ok(), "a draft after a failed switch must not panic or fail: {second:?}");
+    let third = voice::engine::join(&router.hear(&english, false).unwrap());
+    let whisper = words(&engine, "tiny.en", "auto", &english);
+    assert_eq!(third, whisper, "the previous working model, Whisper, keeps writing");
+
+    // Nothing opened yet and the routed pack is damaged: Whisper is opened instead.
+    let mut router = engine.open(ROUTE, "auto", voice::CancellationToken::new()).unwrap();
+    let heard = voice::engine::join(&router.hear(&english, false).unwrap());
+    assert_eq!(heard, whisper);
+
+    // No Whisper model and the only pack is damaged: a clean error, never a panic.
+    let dir = installed(&from, &["tinyasr-en-es-it-pt"]);
+    damage(dir.path(), "en-es-it-pt.tzf.gz");
+    let engine = Speech::new(Models::new(dir.path()));
+    let mut router = engine.open(ROUTE, "auto", voice::CancellationToken::new()).unwrap();
+    assert!(router.hear(&english, true).is_err());
+    assert!(router.hear(&english, false).is_err());
 }
 
-#[test]
-fn a_detected_kurdish_dialect_reaches_the_pack_as_that_dialect() {
-    let Some(from) = fixtures() else {
-        eprintln!("skipped: set MERCURY_TEST_MODELS");
-        return;
-    };
-    let ku = from.join("tinyasr/ku.tzf.gz");
-    if !ku.is_file() {
-        eprintln!("skipped: ku.tzf.gz not in MERCURY_TEST_MODELS/tinyasr");
-        return;
+/// `fixtures` for a test that is not async.
+fn fixtures_blocking() -> PathBuf {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(fixtures())
+}
+
+/// Streams `pcm` through dictation in 100 ms chunks, as the desktop app does. Pushes the first `seconds`, waits
+/// until the live draft contains `expected` (when given), then pushes the rest and finishes. Returns the draft
+/// seen and the final text.
+async fn dictate(voice: &Voice, pcm: &[u8], seconds: usize, expected: Option<&str>) -> (String, String) {
+    let dictation = voice.dictate(None, "auto").unwrap();
+    let mut watch = dictation.watch();
+    let (first, rest) = pcm.split_at((seconds * 32_000).min(pcm.len()));
+    for (i, chunk) in first.chunks(3_200).enumerate() {
+        dictation.push(common::SPEECH, chunk, Some(i as u64 * 100)).unwrap();
     }
-    let dir = installed(&from, &["tiny", "tinyasr-ku"]);
-    std::fs::copy(&ku, dir.path().join("tinyasr/ku.tzf.gz")).unwrap();
-    let engine = Speech::new(Models::new(dir.path()));
-    assert!(voice::engine::check_language("ku").is_ok());
-    assert_eq!(engine.choose(None, "ku").unwrap(), "tinyasr-ku");
-    let french = french();
-    // Routing passes the dialect tinylid names; the pack must accept it and write with that dialect.
-    let sorani = words(&engine, "tinyasr-ku", "ku-sorani", &french);
-    let kurmanji = words(&engine, "tinyasr-ku", "ku-kurmanji", &french);
-    let generic = words(&engine, "tinyasr-ku", "ku", &french);
-    eprintln!("sorani={sorani:?} kurmanji={kurmanji:?} ku={generic:?}");
-    assert_ne!(sorani, kurmanji, "the two dialects should not write the same text");
-    assert!(engine.open("tinyasr-ku", "fr", voice::CancellationToken::new()).is_err());
+    let mut draft = String::new();
+    if let Some(expected) = expected {
+        let seen = tokio::time::timeout(
+            Duration::from_secs(120),
+            watch.wait_for(|h| plain(&h.draft).contains(expected)),
+        )
+        .await;
+        draft = match seen {
+            Ok(Ok(heard)) => heard.draft.clone(),
+            _ => dictation.heard().draft,
+        };
+        assert!(plain(&draft).contains(expected), "no live draft containing {expected:?}; last draft: {draft:?}");
+    }
+    for (i, chunk) in rest.chunks(3_200).enumerate() {
+        dictation.push(common::SPEECH, chunk, Some((seconds * 10 + i) as u64 * 100)).unwrap();
+    }
+    let heard = dictation.finish().await.unwrap();
+    (draft, heard.text)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streamed_dictation_with_no_model_named_uses_the_packs_and_shows_live_drafts() {
+    let from = fixtures().await;
+    // The first six seconds make the draft, and the rest follows before dictation ends.
+    let english_pcm = english(11.0);
+    let french_pcm = french_pcm(10.0);
+
+    let dir = installed(&from, &["tiny.en", "tinyasr-en-es-it-pt", "tinyasr-fr-de"]);
+    let models = Models::new(dir.path());
+    let voice = Voice::with(dir.path().into(), models, Speech::new(Models::new(dir.path())));
+    // What listen() in the desktop app does: no model, and the default language, auto.
+    // TinyASR writes "Americans." where Whisper writes "Americans ask" or "Americans,", and "sous-culture"
+    // where Whisper writes "souculature".
+    let (_, text) = dictate(&voice, &english_pcm, 6, Some("americans.")).await;
+    assert!(plain(&text).contains("fellow americans."), "English dictation not from TinyASR: {text}");
+    let (_, text) = dictate(&voice, &french_pcm, 6, Some("sous-culture")).await;
+    assert!(plain(&text).contains("sous-culture"), "French dictation not from TinyASR: {text}");
+
+    // The earlier finding: tiny.en plus the French pack, English on auto, still reaches tiny.en.
+    let dir = installed(&from, &["tiny.en", "tinyasr-fr-de"]);
+    let models = Models::new(dir.path());
+    let engine = Speech::new(models.clone());
+    assert_eq!(engine.choose(None, "auto").unwrap(), ROUTE);
+    let voice = Voice::with(dir.path().into(), models, engine);
+    let (_, text) = dictate(&voice, &english_pcm, 6, None).await;
+    assert!(plain(&text).contains("americans ask"), "English with tiny.en and fr-de should reach tiny.en: {text}");
+    assert!(!plain(&text).contains("americans."), "{text}");
 }

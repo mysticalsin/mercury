@@ -44,5 +44,14 @@ tempfile = "3"
 
 # The strip tool of macOS 27 writes libraries that macOS then refuses to load ("mis-aligned LINKEDIT
 # string pool"), and with them the macros of a release build.
+# This manifest is its own workspace, so the root profiles do not apply. Speech decoding runs on every
+# piece of dictation, and unoptimized it is many times slower.
+[profile.dev.package.voice]
+opt-level = 2
+
+[profile.dev.package.tinyasr]
+opt-level = 2
+
+
 [profile.release]
 strip = "none"

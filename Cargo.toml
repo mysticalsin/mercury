@@ -104,6 +104,10 @@ opt-level = 2
 [profile.dev.package.voice]
 opt-level = 2
 
+# TinyASR decodes speech on every piece of dictation, and unoptimized it is many times slower.
+[profile.dev.package.tinyasr]
+opt-level = 2
+
 # The strip tool of macOS 27 writes libraries that macOS then refuses to load ("mis-aligned LINKEDIT
 # string pool"), and with them the macros of a release build.
 [profile.release]
