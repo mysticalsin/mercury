@@ -15,12 +15,22 @@ are `cssparser`, `cssparser-macros`, `dtoa-short`, `option-ext` and `selectors`,
 - **whisper.cpp and ggml** (MIT, The ggml authors), built into the app from the `whisper-rs-sys` crate
 - **SQLite** (public domain), built into the app from the `libsqlite3-sys` crate
 
+## Models carried in the release app
+
+The release app for Mac carries two models, so dictation, meeting transcription and meaning search can
+work without a download. They are fetched at release build time from pinned revisions and checked
+against pinned SHA-256 sums by `scripts/bundle_models.py`. Carrying a model does not use it: the app
+uses it only after the person asks, as before.
+
+- **Whisper Tiny** speech model, `ggml-tiny.bin`, 77,691,713 bytes, from `huggingface.co/ggerganov/whisper.cpp` at revision `5359861c739e955e79d9a303bcbc70fb988958b1` (OpenAI Whisper, MIT)
+- **potion-base-8M** search model, `model.safetensors` and `tokenizer.json`, 30,920,426 bytes, from `huggingface.co/minishlab/potion-base-8M` at revision `bf8b056651a2c21b8d2565580b8569da283cab23` (MIT)
+
 ## Models downloaded on request
 
-These are not part of the app. Mercury downloads one only after a person asks for it.
+Larger speech models are not part of the app. Mercury downloads one only after a person asks for it.
 
 - **Whisper speech models** from `huggingface.co/ggerganov/whisper.cpp` (OpenAI Whisper, published under MIT)
-- **potion-base-8M** search model from `huggingface.co/minishlab/potion-base-8M` (MIT)
+- **potion-base-8M** search model from `huggingface.co/minishlab/potion-base-8M` (MIT), when the app does not carry it
 
 ## Noura (`lobbystack/noura`)
 - **Repository:** https://github.com/lobbystack/noura
@@ -101,7 +111,7 @@ SOFTWARE.
 ## Whisper speech models (OpenAI)
 - **Source:** https://huggingface.co/ggerganov/whisper.cpp
 - **License:** MIT License, Copyright (c) 2022 OpenAI
-- **Use:** Not included. Mercury downloads a model only when a person asks for it.
+- **Use:** Whisper Tiny is carried in the release app. Larger models are downloaded only when a person asks for them.
 
 ## Test recording `crates/voice/tests/data/jfk.wav`
 - **Source:** Inaugural address of John F. Kennedy, 20 January 1961, as distributed with whisper.cpp

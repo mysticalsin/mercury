@@ -8,6 +8,9 @@ autotests = false
 [[test]]
 name = "all"
 
+[[test]]
+name = "bundled_search_model"
+
 [dependencies]
 aho-corasick.workspace = true
 base64.workspace = true

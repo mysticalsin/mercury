@@ -633,7 +633,7 @@ pub fn scrub_financial_dlp(input: &str) -> DefenseResult {
     while cursor < out.len() {
         let bytes = out.as_bytes();
         let at_start = cursor == 0 || !bytes[cursor - 1].is_ascii_alphanumeric();
-        if at_start && matches!(bytes[cursor], b'3' | b'4' | b'5' | b'6') {
+        if at_start && matches!(bytes[cursor], b'3'..=b'6') {
             let mut end = cursor;
             let mut digits: Vec<u8> = Vec::with_capacity(20);
             while end < bytes.len() && digits.len() <= 19 {

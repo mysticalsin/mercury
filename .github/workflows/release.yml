@@ -137,6 +137,10 @@ jobs:
           cargo fetch --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
           python3 scripts/licences.py --check --notices apps/desktop/public/licences.txt
 
+      # The speech and search models the app carries, from pinned revisions and checked against pinned SHA-256 sums.
+      - name: Fetch and check the bundled models
+        run: python3 scripts/bundle_models.py
+
       - name: Build, sign and notarize (.dmg)
         if: needs.gate.outputs.signed == 'true'
         uses: tauri-apps/tauri-action@v0

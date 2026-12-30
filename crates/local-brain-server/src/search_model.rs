@@ -28,6 +28,7 @@ pub fn status(vault: &WorkspaceVault) -> Value {
     json!({
         "engine": vault.search_engine(),
         "installed": embed::installed().is_some(),
+        "bundled": embed::bundled_dir().is_some(),
         "downloading": now.running,
         "receivedBytes": now.received,
         "totalBytes": MODEL.size(),
@@ -43,6 +44,15 @@ pub fn start(vault: WorkspaceVault) {
     {
         let mut now = progress();
         if now.running || embed::installed().is_some() {
+            return;
+        }
+        // The app carries the model: agreeing uses it, and nothing is downloaded.
+        if embed::bundled_dir().is_some() {
+            now.problem = embed::agree_to_bundled().err();
+            drop(now);
+            if let Err(why) = vault.sync_index() {
+                progress().problem = Some(why.to_string());
+            }
             return;
         }
         *now = Progress { running: true, ..Default::default() };
