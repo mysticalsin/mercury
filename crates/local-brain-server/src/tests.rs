@@ -491,31 +491,52 @@ async fn assistants_need_a_token_and_get_what_it_allows() {
 
     let made = mercury.post("/api/connect/clients", json!({ "name": "My script", "access": "full" })).await;
     let token = made["token"].as_str().unwrap();
-    let count = async || {
+    // What each level sees comes from the tool table itself, so a tool added there is expected here too.
+    let names = |tools: &Value| -> Vec<String> {
+        tools.as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_string()).collect()
+    };
+    let table = |access: mcp_server::clients::Access| names(&Value::Array(mcp_server::tools::definitions(access)));
+    let listed_for = async |token: &str| {
         let answer = mercury.http.post(format!("{}/mcp", mercury.base)).bearer_auth(token).json(&list).send().await.unwrap();
         let body: Value = answer.json().await.unwrap();
-        body["result"]["tools"].as_array().map(Vec::len)
+        body["result"]["tools"].clone()
     };
-    assert_eq!(count().await, Some(16), "the switch for safe assistants is on in a new vault");
+    let (read, append, full) = (table(mcp_server::clients::Access::Read), table(mcp_server::clients::Access::Append), table(mcp_server::clients::Access::Full));
+    // The two Hindsight tools only read, so every level sees them and none of them gains a change.
+    for name in ["recall_context", "reflect_context"] {
+        assert!(read.iter().any(|t| t == name), "{name} is missing from what a key that only reads sees: {read:?}");
+    }
+    for tool in mcp_server::tools::definitions(mcp_server::clients::Access::Read) {
+        assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");
+        assert_eq!(tool["annotations"]["destructiveHint"], false, "{tool}");
+    }
+    assert!(read.iter().all(|t| append.contains(t)) && append.iter().all(|t| full.contains(t)), "a wider key never sees less");
+    assert!(append.iter().filter(|t| !read.contains(t)).all(|t| ["write_note", "create_task", "run_orb"].contains(&t.as_str())), "{append:?}");
+    assert!(full.iter().filter(|t| !append.contains(t)).all(|t| ["link_mention", "update_task_status"].contains(&t.as_str())), "{full:?}");
+
     let privacy = mercury.get("/api/privacy").await;
+    assert_eq!(privacy["mcpSafeAppendOnly"], true, "the switch for safe assistants is on in a new vault: {privacy}");
+    let safe = listed_for(token).await;
+    assert_eq!(names(&safe), append, "a full key is held to what append allows while the switch for safe assistants is on");
     let mut open = privacy.clone();
-    let switch = open.as_object().unwrap().keys().find(|k| k.to_lowercase().contains("append")).unwrap().clone();
-    open[&switch] = false.into();
+    open["mcpSafeAppendOnly"] = false.into();
     mercury.post("/api/privacy", open).await;
-    assert_eq!(count().await, Some(18));
+    assert_eq!(names(&listed_for(token).await), full, "with the switch off, a full key sees every tool");
     let client = format!("/api/connect/clients/{}", id(&made["client"]));
     assert_eq!(mercury.ask(Method::PATCH, &client, json!({ "access": "read" })).await.0, 200);
-    assert_eq!(count().await, Some(13));
+    let only_reads = listed_for(token).await;
+    assert_eq!(names(&only_reads), read, "a key set to read sees only the tools that read");
+    assert!(only_reads.as_array().unwrap().iter().all(|tool| tool["annotations"]["readOnlyHint"] == true), "{only_reads}");
     let listed = mercury.get("/api/connect/clients").await;
     assert!(listed["clients"][0]["name"] == "My script" && !listed.to_string().contains(token), "{listed}");
-    assert_eq!(mercury.get("/api/connect/tools").await["tools"].as_array().unwrap().len(), 18);
+    assert_eq!(names(&mercury.get("/api/connect/tools").await["tools"]), full);
 
     // Mercury as a server for another Mercury.
     let added = mercury.post("/api/custom-mcp", json!({ "name": "Loopback", "url": format!("{}/mcp", mercury.base), "bearerToken": token })).await;
-    assert_eq!((added["server"]["status"].as_str(), added["server"]["tools"].as_array().unwrap().len()), (Some("connected"), 13), "{added}");
+    assert_eq!((added["server"]["status"].as_str(), added["server"]["tools"].as_array().unwrap().len()), (Some("connected"), read.len()), "{added}");
 
     assert_eq!(mercury.ask(Method::DELETE, &client, Value::Null).await.0, 200);
-    assert_eq!(count().await, None);
+    assert!(listed_for(token).await.is_null(), "a removed key lists no tools");
     assert_eq!(mercury.ask(Method::DELETE, &client, Value::Null).await.0, 404);
     assert_eq!(mercury.ask(Method::POST, "/api/connect/install", json!({ "client_id": "nobody" })).await.0, 400);
 }

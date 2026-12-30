@@ -223,7 +223,7 @@ async fn reached(me: &Server, wid: &str, id: &Value, status: &str) -> Value {
         if job["status"] == status {
             return job;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
     }
     panic!("the run never got to {status}");
 }

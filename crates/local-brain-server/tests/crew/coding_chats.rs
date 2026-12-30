@@ -53,7 +53,7 @@ async fn until(me: &Server, state: &str) -> Value {
         if view["state"] == state {
             return view;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
     }
     panic!("never {state}")
 }
