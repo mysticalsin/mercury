@@ -629,6 +629,8 @@ pub struct Speech {
     models: Arc<Models>,
     whisper: Arc<crate::engine::Whisper>,
     tiny: Mutex<Option<Cached>>,
+    /// Cancelled by `close`. Listeners stop, and nothing opens afterwards.
+    quit: CancellationToken,
     me: std::sync::Weak<Self>,
 }
 
@@ -638,6 +640,7 @@ impl Speech {
             models: models.clone(),
             whisper: crate::engine::Whisper::new(models),
             tiny: Mutex::default(),
+            quit: CancellationToken::new(),
             me: me.clone(),
         })
     }
@@ -710,12 +713,12 @@ impl Engine for Speech {
     }
 
     fn open(&self, model: &str, language: &str, stop: CancellationToken) -> Result<Box<dyn Recognizer>> {
+        if self.quit.is_cancelled() || stop.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let Some(pack) = pack(model) else {
             return self.whisper.open(model, language, stop);
         };
-        if stop.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
         let models = self.load(pack)?;
         let lang = if language == "auto" {
             None
@@ -723,10 +726,11 @@ impl Engine for Speech {
             Some(code_for(pack, language).ok_or_else(|| wrong_language(pack))?)
         };
         let speech = self.me.upgrade().ok_or_else(|| Error::Failed("The speech engine stopped.".into()))?;
-        Ok(Box::new(Listener { speech, models, pack, lang, expect: String::new(), stop }))
+        Ok(Box::new(Listener { speech, models, pack, lang, expect: String::new(), stop, quit: self.quit.clone() }))
     }
 
     fn close(&self) {
+        self.quit.cancel();
         *self.tiny.lock().expect("tinyasr") = None;
         self.whisper.close();
     }
@@ -740,6 +744,13 @@ struct Listener {
     lang: Option<&'static str>,
     expect: String,
     stop: CancellationToken,
+    quit: CancellationToken,
+}
+
+impl Listener {
+    fn cancelled(&self) -> bool {
+        self.stop.is_cancelled() || self.quit.is_cancelled()
+    }
 }
 
 impl Recognizer for Listener {
@@ -748,7 +759,7 @@ impl Recognizer for Listener {
     }
 
     fn hear(&mut self, audio: &[f32], _draft: bool) -> Result<Vec<Span>> {
-        if self.stop.is_cancelled() {
+        if self.cancelled() {
             return Err(Error::Cancelled);
         }
         let detected;
@@ -777,7 +788,7 @@ impl Recognizer for Listener {
         let most = audio.len() as u64 * 1000 / u64::from(crate::audio::RATE);
         let mut spans: Vec<Span> = vec![];
         for piece in transcription.by_ref() {
-            if self.stop.is_cancelled() {
+            if self.cancelled() {
                 return Err(Error::Cancelled);
             }
             let mut text = String::new();
@@ -855,5 +866,31 @@ mod tests {
         assert!(speech.choose(Some("tinyasr-am"), "fr").is_err());
         assert_eq!(speech.choose(Some("tinyasr-fr-de"), "fr").unwrap(), "tinyasr-fr-de");
         assert!(speech.choose(None, "ja").is_err());
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    /// Needs the pinned TinyASR files in `MERCURY_TEST_MODELS`, laid out as `tinyasr/<file>`.
+    #[test]
+    fn closing_the_engine_stops_tinyasr_listeners_and_refuses_new_ones() {
+        let Some(dir) = std::env::var_os("MERCURY_TEST_MODELS").map(std::path::PathBuf::from) else {
+            eprintln!("skipped: set MERCURY_TEST_MODELS");
+            return;
+        };
+        if !dir.join("tinyasr").join("fr-de.tzf.gz").is_file() {
+            eprintln!("skipped: no TinyASR files in MERCURY_TEST_MODELS");
+            return;
+        }
+        let speech = Speech::new(Models::new(&dir));
+        let mut listener = speech.open("tinyasr-fr-de", "fr", CancellationToken::new()).unwrap();
+        let silence = vec![0.0; 16_000 * 2];
+        listener.hear(&silence, false).unwrap();
+        speech.close();
+        assert!(matches!(listener.hear(&silence, false), Err(Error::Cancelled)));
+        assert!(matches!(speech.open("tinyasr-fr-de", "fr", CancellationToken::new()), Err(Error::Cancelled)));
+        assert!(matches!(speech.open("tiny", "fr", CancellationToken::new()), Err(Error::Cancelled)));
     }
 }
