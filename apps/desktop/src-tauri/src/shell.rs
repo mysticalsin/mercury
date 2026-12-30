@@ -17,14 +17,14 @@ pub const NOTCH: &str = "notch";
 pub const ASK: &str = "ask";
 pub const OVERLAYS: [&str; 3] = [DOCK, NOTCH, ASK];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Edge {
     Left,
     Right,
 }
 
 /// Something the menu bar can list. Choosing it sends the id back to the interface.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Item {
     pub id: String,
@@ -32,7 +32,7 @@ pub struct Item {
 }
 
 /// Settings and facts the interface owns. It sends all of them whenever one changes.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Desk {
     /// The screen edge of the dock window, or nothing to hide it.
@@ -407,5 +407,27 @@ mod tests {
     #[test]
     fn quitting_asks_until_the_interface_says_otherwise() {
         assert!(Desk::default().ask_before_quitting);
+    }
+
+    /// The interface sends every field of the desk. A field added to `Desk` has to be sent there too,
+    /// or `sync` refuses the desk for a missing field, as the desktop tests found.
+    #[test]
+    fn the_interface_sends_every_field_of_the_desk() {
+        let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../src/shell/native-windows.js")).unwrap();
+        let start = source.find("if(!p)return {").expect("the desk sent before the workspace loads") + "if(!p)return ".len();
+        let end = start + source[start..].find('}').unwrap();
+        let mut sent: Vec<String> = source[start..end]
+            .split(',')
+            .filter_map(|pair| pair.split(':').next())
+            .map(|key| key.trim().trim_start_matches('{').trim().to_string())
+            .filter(|key| !key.is_empty())
+            .collect();
+        let desk = serde_json::to_value(Desk::default()).unwrap();
+        let mut known: Vec<String> = desk.as_object().unwrap().keys().cloned().collect();
+        sent.sort();
+        known.sort();
+        assert_eq!(sent, known, "the desk in native-windows.js and the Desk the sync command reads differ");
+        // And the desk reads back as the one the interface meant.
+        assert_eq!(serde_json::from_value::<Desk>(desk).unwrap(), Desk::default());
     }
 }

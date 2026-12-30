@@ -19,6 +19,12 @@ mod startup;
 mod talk;
 mod tray;
 pub mod try_server;
+
+/// The desk the interface sends before anything is turned on, with every field the `sync` command
+/// reads. The desktop tests start from this, so a field added to the desk reaches them too.
+pub fn desk_at_rest() -> serde_json::Value {
+    serde_json::to_value(shell::Desk::default()).expect("a desk is plain data")
+}
 mod windows;
 
 use std::time::{Duration, Instant};

@@ -180,6 +180,18 @@ async fn listen(ports: Range<u16>) -> std::io::Result<TcpListener> {
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await
 }
 
+
+/// A development server is another program, so it knows no notes folder unless a development run
+/// names one. `MERCURY_DEV_NOTES` is read only here, and this runs only when `MERCURY_DEV_URL` is set
+/// in a debug build. With no folder named, nothing is known and the agent browser stays off.
+fn development_running() -> Result<Running, String> {
+    let Some(folder) = std::env::var_os("MERCURY_DEV_NOTES").filter(|folder| !folder.is_empty()) else {
+        return Ok(Running::default());
+    };
+    let notes = WorkspaceVault::open_or_init(PathBuf::from(folder), "Mercury").map_err(|error| error.to_string())?;
+    Ok(Running { notes: Some(Arc::new(RwLock::new(notes))), ..Running::default() })
+}
+
 /// Development builds can show an interface that another local server hosts.
 pub fn development() -> Result<Option<(Home, Running)>, String> {
     let Some(address) = std::env::var("MERCURY_DEV_URL").ok().filter(|_| cfg!(debug_assertions)) else {
@@ -187,7 +199,7 @@ pub fn development() -> Result<Option<(Home, Running)>, String> {
     };
     match Url::parse(&address) {
         Ok(url) if url.scheme() == "http" && url.host_str() == Some("127.0.0.1") => {
-            Ok(Some((Home::new(url, uuid::Uuid::new_v4().simple().to_string()), Running::default())))
+            Ok(Some((Home::new(url, uuid::Uuid::new_v4().simple().to_string()), development_running()?)))
         }
         _ => Err("MERCURY_DEV_URL has to start with http://127.0.0.1:".into()),
     }
@@ -286,5 +298,60 @@ mod tests {
     fn capabilities_name_the_running_port() {
         let limited = home().limit(r#"{"urls":["http://127.0.0.1:*"]}"#);
         assert_eq!(limited, r#"{"urls":["http://127.0.0.1:47200"]}"#);
+    }
+
+    fn rerun(case: &str, url: Option<&str>, notes: Option<&std::path::Path>) -> std::process::Output {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        const TEST: &str = "server::tests::development_notes_case";
+        command.args([TEST, "--exact", "--nocapture", "--color=never"]);
+        command.env("MERCURY_DEV_NOTES_CASE", case);
+        match url {
+            Some(url) => command.env("MERCURY_DEV_URL", url),
+            None => command.env_remove("MERCURY_DEV_URL"),
+        };
+        match notes {
+            Some(notes) => command.env("MERCURY_DEV_NOTES", notes),
+            None => command.env_remove("MERCURY_DEV_NOTES"),
+        };
+        let output = command.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let ran = stdout.lines().filter(|line| *line == "running 1 test").count();
+        let named = format!("test {TEST} ... ok");
+        let passed = stdout.lines().filter(|line| line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;")).count();
+        assert!(
+            output.status.success() && ran == 1 && passed == 1 && stdout.lines().filter(|line| *line == named).count() == 1,
+            "case {case}: expected exactly {TEST} to run and pass\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        output
+    }
+
+    #[test]
+    fn development_notes_are_read_only_with_the_development_url() {
+        let folder = tempfile::tempdir().unwrap();
+        let ignored = rerun("ignored", None, Some(folder.path()));
+        assert!(ignored.status.success(), "{}", String::from_utf8_lossy(&ignored.stdout));
+        let closed = rerun("closed", Some("http://127.0.0.1:9"), None);
+        assert!(closed.status.success(), "{}", String::from_utf8_lossy(&closed.stdout));
+        let opened = rerun("opened", Some("http://127.0.0.1:9"), Some(folder.path()));
+        assert!(opened.status.success(), "{}", String::from_utf8_lossy(&opened.stdout));
+    }
+
+    #[test]
+    fn development_notes_case() {
+        let Some(case) = std::env::var_os("MERCURY_DEV_NOTES_CASE") else { return };
+        match case.to_str().unwrap() {
+            "ignored" => assert!(development().unwrap().is_none(), "MERCURY_DEV_NOTES must not start development mode"),
+            "closed" => {
+                let (_, running) = development().unwrap().expect("development mode");
+                assert!(running.open_folder().is_none(), "with no folder, nothing is known");
+            }
+            "opened" => {
+                let notes = std::env::var_os("MERCURY_DEV_NOTES").expect("notes");
+                let (_, running) = development().unwrap().expect("development mode");
+                assert_eq!(running.open_folder().as_deref(), Some(std::path::Path::new(&notes)));
+            }
+            other => panic!("{other}"),
+        }
     }
 }

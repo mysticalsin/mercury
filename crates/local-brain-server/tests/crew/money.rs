@@ -29,7 +29,7 @@ async fn settled(me: &Server, wid: &str, id: &Value) -> Value {
         if !matches!(job["status"].as_str(), Some("queued" | "running")) {
             return job;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
     }
     panic!("the run never settled");
 }
