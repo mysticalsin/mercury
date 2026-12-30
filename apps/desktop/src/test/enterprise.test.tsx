@@ -117,6 +117,21 @@ const gateway = (more: object = {}, config: object = {}) => {
 };
 const tab = (name: RegExp) => fireEvent.click(screen.getByRole("tab", { name }));
 
+it("names every field of the governance card for a screen reader", async () => {
+  gateway();
+  expect(await screen.findByTestId("lb-legal-hold-input")).toHaveAttribute("aria-label", "Hold reason");
+  // Words that only stand in an empty field are gone as soon as something is typed.
+  const nameless = () =>
+    [...document.querySelectorAll<HTMLInputElement>("input,select,textarea")]
+      .filter((field) => !field.getAttribute("aria-label") && !field.labels?.length)
+      .map((field) => field.placeholder || field.outerHTML.slice(0, 160));
+  for (const each of screen.getAllByRole("tab")) {
+    fireEvent.click(each);
+    await waitFor(() => expect(each).toHaveAttribute("aria-selected", "true"));
+    expect(nameless()).toEqual([]);
+  }
+});
+
 it.each([
   ["everything is held back", { cutOff: true }, { airGapped: true }, "Air-Gapped Egress Lock"],
   ["agents follow the rule of the whole server", { cutOff: false }, { airGapped: true }, "Air-Gapped, except agents’ runs"],

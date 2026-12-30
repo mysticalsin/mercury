@@ -534,12 +534,14 @@ export function EnterpriseGatewayView({
                 type="text"
                 className="input"
                 style={{ flex: 1, minWidth: 160 }}
+                aria-label="Filter by action"
                 placeholder="Filter by action (e.g. legal_hold.place, tenant.onboard)"
                 value={auditActionFilter}
                 onChange={(e) => setAuditActionFilter(e.target.value)}
               />
               <select
                 className="select"
+                aria-label="Filter by decision"
                 value={auditDecisionFilter}
                 onChange={(e) => {
                   const next = e.target.value;
@@ -599,6 +601,7 @@ export function EnterpriseGatewayView({
                 type="text"
                 className="input"
                 style={{ flex: 1, minWidth: 0 }}
+                aria-label="Hold reason"
                 placeholder="Hold reason (e.g. FINMA Audit)"
                 value={holdReason}
                 onChange={(e) => setHoldReason(e.target.value)}
