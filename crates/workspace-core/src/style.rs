@@ -77,6 +77,124 @@ fn clean_for_analysis(raw: &str) -> String {
     lines.join("\n")
 }
 
+
+/// Markdown that must survive style rewriting unchanged: fenced code, inline code, tables and links.
+fn protect_markdown(text: &str) -> (String, Vec<String>) {
+    let mut kept: Vec<String> = Vec::new();
+    let mut out = String::new();
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let trimmed = lines[i].trim_start();
+        let fence = if trimmed.starts_with("```") {
+            Some("```")
+        } else if trimmed.starts_with("~~~") {
+            Some("~~~")
+        } else {
+            None
+        };
+        if let Some(mark) = fence {
+            let start = i;
+            i += 1;
+            while i < lines.len() && !lines[i].trim_start().starts_with(mark) {
+                i += 1;
+            }
+            if i < lines.len() {
+                i += 1;
+            }
+            let block: String = lines[start..i].concat();
+            let ends_nl = block.ends_with('\n');
+            kept.push(block.trim_end_matches('\n').to_string());
+            out.push_str(&format!("MDPROT{}X", kept.len() - 1));
+            if ends_nl {
+                out.push('\n');
+            }
+            continue;
+        }
+        if is_table_line(lines[i]) {
+            let start = i;
+            i += 1;
+            while i < lines.len() && is_table_line(lines[i]) {
+                i += 1;
+            }
+            let block: String = lines[start..i].concat();
+            let ends_nl = block.ends_with('\n');
+            kept.push(block.trim_end_matches('\n').to_string());
+            out.push_str(&format!("MDPROT{}X", kept.len() - 1));
+            if ends_nl {
+                out.push('\n');
+            }
+            continue;
+        }
+        out.push_str(&protect_inline(lines[i], &mut kept));
+        i += 1;
+    }
+    (out, kept)
+}
+
+fn is_table_line(line: &str) -> bool {
+    let t = line.trim();
+    t.starts_with('|') && t.matches('|').count() >= 2
+}
+
+fn protect_inline(line: &str, kept: &mut Vec<String>) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '`' {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j] != '`' && chars[j] != '\n' {
+                j += 1;
+            }
+            if j < chars.len() && chars[j] == '`' {
+                kept.push(chars[i..=j].iter().collect());
+                out.push_str(&format!("MDPROT{}X", kept.len() - 1));
+                i = j + 1;
+                continue;
+            }
+        }
+        if chars[i] == '['
+            && let Some(end) = link_end(&chars, i)
+        {
+            kept.push(chars[i..end].iter().collect());
+            out.push_str(&format!("MDPROT{}X", kept.len() - 1));
+            i = end;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn link_end(chars: &[char], start: usize) -> Option<usize> {
+    let mut i = start + 1;
+    while i < chars.len() && chars[i] != ']' && chars[i] != '\n' {
+        i += 1;
+    }
+    if i + 1 >= chars.len() || chars[i] != ']' || chars[i + 1] != '(' {
+        return None;
+    }
+    i += 2;
+    while i < chars.len() && chars[i] != ')' && chars[i] != '\n' {
+        i += 1;
+    }
+    if i < chars.len() && chars[i] == ')' {
+        Some(i + 1)
+    } else {
+        None
+    }
+}
+
+fn restore_markdown(text: &str, kept: &[String]) -> String {
+    let mut out = text.to_string();
+    for (i, block) in kept.iter().enumerate().rev() {
+        out = out.replace(&format!("MDPROT{i}X"), block);
+    }
+    out
+}
+
 /// Every sentence, one-word ones included, so rewriting a draft never drops "No!" or "Done.".
 fn split_sentences(text: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -323,7 +441,8 @@ pub fn adapt_draft_locally(draft: &str, profile: &WritingStyleProfile) -> Adapte
         };
     }
 
-    let mut text = original.clone();
+    let (protected, kept_markdown) = protect_markdown(&original);
+    let mut text = protected;
     let mut changes = Vec::new();
 
     // 1. Tighten verbose filler phrases when the user writes concisely.
@@ -381,6 +500,7 @@ pub fn adapt_draft_locally(draft: &str, profile: &WritingStyleProfile) -> Adapte
         changes.push("Draft already aligns closely with your measured style profile.".into());
     }
 
+    let text = restore_markdown(&text, &kept_markdown);
     AdaptedDraft {
         original,
         adapted: text,
@@ -516,4 +636,15 @@ mod tests {
     }
 
 
+
+    #[test]
+    fn rewriting_keeps_fenced_code_inline_code_tables_and_links() {
+        let draft = "Please review this. Run the build. Keep the output.\n\n```sh\nnpm run build\n```\n\nUse `a. b` and see [the docs](https://example.com/a.b).\n\n| Name | Value |\n| --- | --- |\n| Build | npm run build |\n\nShip on Friday. Await approval. Thanks.";
+        let adapted = adapt_draft_locally(draft, &profile(true, true)).adapted;
+        assert!(adapted.contains("```sh\nnpm run build\n```"), "{adapted}");
+        assert!(adapted.contains("`a. b`"), "{adapted}");
+        assert!(adapted.contains("[the docs](https://example.com/a.b)"), "{adapted}");
+        assert!(adapted.contains("| Name | Value |\n| --- | --- |\n| Build | npm run build |"), "{adapted}");
+        assert!(!adapted.contains("MDPROT"), "{adapted}");
+    }
 }
