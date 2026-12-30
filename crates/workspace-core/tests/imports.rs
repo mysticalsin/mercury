@@ -225,3 +225,97 @@ fn a_picked_folder_leaves_hidden_folders_out_and_keeps_the_headers() {
     assert_eq!(note.aliases, ["Low water"]);
     assert_eq!((note.created.as_str(), note.updated.as_str()), ("2024-03-05T09:00:00Z", "2024-04-06T10:00:00Z"));
 }
+
+const CHAT: &str = "\u{200e}[30/12/2026, 10:20:33] A: First line\r\ncontinuation\r\n[30/12/2026, 10:21:00] B: password: hidden123";
+const FEEDS: &str = r#"<opml version="2.0"><body><outline text="Science">
+    <outline text="Rain &amp; wind" xmlUrl="https://example.org/show?a=1&amp;token=hidden123"/>
+    <outline title="Renamed" xmlUrl="https://example.org/show?a=1&amp;token=hidden123"/>
+    <outline text="Rain &amp; wind" xmlUrl="https://example.org/another"/>
+    <outline text="Bad" xmlUrl="file:///tmp/secret"/>
+</outline></body></opml>"#;
+
+#[test]
+fn chat_and_subscriptions_share_one_undo_and_leave_matching_titles_alone() {
+    let (_dir, vault) = vault();
+    let seed = vault.save_note(workspace_core::NoteEdit {
+        title: Some("Rain & wind".into()),
+        folder: Some("Imported/Podcasts".into()),
+        body: Some("Before".into()),
+        ..Default::default()
+    }).unwrap();
+    let picked = || [file("_chat.txt", CHAT), file("feeds.opml", FEEDS)].into_iter().flatten().collect();
+    let preview = vault.import_preview(picked()).unwrap();
+    assert_eq!((preview.new_count, preview.already_count), (3, 1));
+    assert_eq!(preview.titles.iter().filter(|t| *t == "Rain & wind").count(), 2);
+    assert_eq!(preview.skipped.len(), 1);
+    assert_eq!(imported(&vault).len(), 1);
+    let run = vault.import_run(picked()).unwrap();
+    assert_eq!((run.added, run.already), (3, 1));
+    assert_eq!(imported(&vault).len(), 4);
+    assert!(imported(&vault).iter().all(|n| !n.raw_markdown.contains("hidden123")));
+    assert!(imported(&vault).iter().any(|n| n.body.contains("First line\ncontinuation")));
+    assert_eq!(vault.import_preview(file("list.xml", FEEDS)).unwrap().already_count, 3);
+    assert_eq!(vault.import_run(file("renamed.txt", CHAT)).unwrap().added, 0);
+    assert_eq!(vault.import_undo(&run.id).unwrap().removed, 3);
+    assert_eq!(imported(&vault).len(), 1);
+    assert_eq!(vault.note(&seed.id).unwrap().body.trim(), "Before");
+}
+
+#[test]
+fn whatsapp_media_is_listed_only_in_its_own_chat_and_never_attached() {
+    let (_dir, vault) = vault();
+    let android = "12/30/26, 1:23\u{202f}PM - A: <Media omitted>";
+    let picked = || vec![
+        File { path: "a.zip".into(), data: zipped(&[("_chat.txt", CHAT), ("photo.jpg", "private pixels"), ("README.txt", "Not a chat")]) },
+        File { path: "b.zip".into(), data: zipped(&[("Chat.txt", android), ("audio.opus", "private audio")]) },
+    ];
+    let preview = vault.import_preview(picked()).unwrap();
+    assert_eq!(preview.media, ["photo.jpg", "audio.opus"]);
+    let run = vault.import_run(picked()).unwrap();
+    assert_eq!(run.added, 2);
+    for note in imported(&vault) {
+        assert!(note.attachments.is_empty() && !note.body.contains("private"));
+        assert_eq!(note.body.contains("photo.jpg"), note.body.contains("continuation"));
+        assert_eq!(note.body.contains("audio.opus"), note.body.contains("Media omitted"));
+    }
+    assert_eq!(vault.import_preview(file("chat.txt", android)).unwrap().already_count, 1);
+}
+
+#[test]
+fn social_posts_use_stable_ids_and_ignore_non_posts_and_media() {
+    let (_dir, vault) = vault();
+    let tweets = r#"[{"tweet":{"id_str":"1","full_text":"Post password: hidden123"}}]"#;
+    let archive = zipped(&[
+        ("data/tweets.js", &format!("window.YTD.tweets.part0 = {tweets};")),
+        ("outbox.json", r#"{"orderedItems":[{"type":"Create","object":{"type":"Note","id":"1","content":"<p>Wind</p>"}}]}"#),
+        ("your_posts_1.json", r#"[{"timestamp":42,"data":[{"post":"Cloud"}]}]"#),
+        ("posts_1.json", r#"[{"creation_timestamp":43,"title":"Sun","media":[{"uri":"private.jpg"}]}]"#),
+        ("messages.json", r#"[{"text":"private"}]"#),
+        ("private.jpg", "private"),
+    ]);
+    let preview = vault.import_preview(file("posts.zip", archive.clone())).unwrap();
+    assert_eq!(preview.new_count, 4);
+    assert!(preview.titles.iter().all(|t| !t.contains("hidden123")));
+    let run = vault.import_run(file("posts.zip", archive)).unwrap();
+    assert_eq!(run.added, 4);
+    assert!(imported(&vault).iter().all(|n| n.attachments.is_empty() && !n.body.contains("private") && !n.body.contains("hidden123")));
+    assert_eq!(vault.import_run(file("tweets.json", tweets.replace("Post", "Edited"))).unwrap().already, 1);
+    let note = imported(&vault).into_iter().find(|n| n.title == "Wind").unwrap();
+    vault.lock_note(&note.id, "a long passphrase for tests").unwrap();
+    let undone = vault.import_undo(&run.id).unwrap();
+    assert_eq!((undone.removed, undone.kept), (3, 1));
+}
+
+#[test]
+fn unrelated_text_and_unsafe_or_incomplete_opml_do_not_import() {
+    let (_dir, vault) = vault();
+    for input in [
+        file("notes.txt", "Just some text"),
+        file("bad.opml", format!("<!DOCTYPE opml>{FEEDS}")),
+        file("partial.opml", FEEDS.replace("</opml>", "")),
+        file("profile.json", r#"{"name":"Private"}"#),
+    ] {
+        assert!(vault.import_run(input).is_err());
+    }
+    assert!(imported(&vault).is_empty());
+}

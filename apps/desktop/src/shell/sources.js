@@ -62,7 +62,7 @@ on('source-picker',()=>{
   const own=[
     ['FileText','Files and notes','Upload documents and images, or save a note or a page for agents to use.','brain-new',''],
     ['Download','Import from ChatGPT or Claude','Bring over what another AI has learned about you.','import-memories',''],
-    ['Archive','Bring your old brain along','ChatGPT, Claude, Notion, Evernote or a folder of Markdown.','old-brain',''],
+    ['Archive','Bring your old brain along','ChatGPT, Claude, Notion, Evernote, Markdown, WhatsApp, podcast OPML or social archives.','old-brain',''],
     ['Globe','Website','Add a public website and check for changes on a schedule.','brain-new','||Webpage']
   ]
   const rows=own.map(([glyph,title,detail,cmd,key])=>pickRow(`<span class="symbol">${icon(glyph)}</span>`,title,detail,cmd,key)).join('')

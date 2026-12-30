@@ -28,7 +28,7 @@ async function earlier() {
 
 on('old-brain',async()=>{
   chosen=null
-  dialog('Bring your old brain along',`<p class="dialog-hint">Choose an export of ChatGPT or Claude, a Notion ZIP, an Evernote .enex file, or a folder of Markdown. Mercury lists what will come before anything is saved.</p>
+  dialog('Bring your old brain along',`<p class="dialog-hint">Choose an export of ChatGPT or Claude, a Notion ZIP, an Evernote .enex file, or a folder of Markdown. You can also choose WhatsApp chats (.txt or .zip), podcast subscriptions (.opml or .xml), or posts from X, Facebook, Instagram or Mastodon (.json or .zip). WhatsApp lists media by name. Social posts are text only. Mercury lists what will come before anything is saved.</p>
     <div class="flex">${button('Choose files','old-brain-pick','files','btn')}${button('Choose a folder','old-brain-pick','folder','btn')}</div>
     <div class="old-brain" role="status"></div><div class="old-brain-earlier"></div>`,{form:false,width:520})
   await earlier()
@@ -57,6 +57,7 @@ async function preview(picked) {
     show(`<h4>From ${h(found.kind)}</h4>
       <p>${notes(found.newCount)} will come. ${found.alreadyCount?notes(found.alreadyCount)+' already here.':''}</p>
       ${list(found.titles)}${more>0?`<small>and ${more} more</small>`:''}${list(found.skipped)}
+      ${found.media?.length?`<h4>Media names only</h4>${list(found.media)}`:''}
       ${button('Import','old-brain-run','','primary',found.newCount?'':'disabled')}`)
   }catch(error){show(`<p>${h(error.message)}</p>`)}
 }

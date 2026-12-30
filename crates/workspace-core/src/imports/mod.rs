@@ -1,7 +1,7 @@
-//! Bringing an old second brain along: exports of ChatGPT and Claude, a Notion export, Evernote
-//! files and folders of Markdown. Everything works on the files alone. First a list of what will
+//! Bringing an old second brain along from local exports. First a list of what will
 //! come and what is already there, then the import, then one Undo for all of it.
 
+mod archives;
 mod chats;
 mod evernote;
 mod pages;
@@ -51,7 +51,7 @@ struct Item {
 /// What was read out of the files.
 #[derive(Default)]
 struct Found {
-    /// `ChatGPT`, `Claude`, `Notion`, `Evernote` or `Markdown`.
+    media: Vec<String>,
     kind: &'static str,
     items: Vec<Item>,
     /// One sentence for each thing that stays behind.
@@ -61,6 +61,8 @@ struct Found {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Listed {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<String>,
     pub kind: &'static str,
     pub new_count: usize,
     pub already_count: usize,
@@ -133,25 +135,26 @@ fn unzip(data: &[u8], total: &mut u64) -> Result<Vec<File>> {
 }
 
 /// Opens ZIPs, also a ZIP of ZIPs as Notion makes for large workspaces.
-fn opened(files: Vec<File>) -> Result<Vec<File>> {
+fn opened(files: Vec<File>) -> Result<Vec<Vec<File>>> {
     if files.iter().map(|f| f.data.len()).sum::<usize>() > MOST_BYTES {
         return invalid("This is larger than 100 MB. Bring it in smaller parts.");
     }
     let mut total = 0;
-    let mut out = Vec::new();
+    // Keep ZIP boundaries so media names stay with the chat that supplied them.
+    let mut out = vec![Vec::new()];
     for file in files {
         if ending(&file.path) != "zip" {
-            out.push(file);
+            out[0].push(file);
             continue;
         }
         let inside = unzip(&file.data, &mut total)?;
         let parts = !inside.is_empty() && inside.iter().all(|f| ending(&f.path) == "zip");
         if parts {
             for part in inside {
-                out.extend(unzip(&part.data, &mut total)?);
+                out.push(unzip(&part.data, &mut total)?);
             }
         } else {
-            out.extend(inside);
+            out.push(inside);
         }
     }
     Ok(out)
@@ -163,18 +166,28 @@ fn is_hidden(path: &str) -> bool {
 }
 
 fn read(files: Vec<File>) -> Result<Found> {
-    let mut files = opened(files)?;
-    let all = files.len();
-    files.retain(|file| !is_hidden(&file.path));
-    let hidden = all - files.len();
-    let mut found = read_shown(files)?;
+    let mut groups = opened(files)?;
+    let mut hidden = 0;
+    for files in &mut groups {
+        let all = files.len();
+        files.retain(|file| !is_hidden(&file.path));
+        hidden += all - files.len();
+    }
+    let mut found = read_shown(groups)?;
     if hidden > 0 {
         found.skipped.push(format!("{hidden} files in hidden places, such as a trash folder, were left out."));
     }
     Ok(found)
 }
 
-fn read_shown(mut files: Vec<File>) -> Result<Found> {
+fn read_shown(groups: Vec<Vec<File>>) -> Result<Found> {
+    let legacy = groups.iter().flatten().any(|f| {
+        matches!(ending(&f.path).as_str(), "md" | "markdown" | "enex") || f.path.rsplit('/').next() == Some("conversations.json")
+    });
+    if !legacy && let Some(found) = archives::read(&groups)? {
+        return Ok(found);
+    }
+    let mut files: Vec<_> = groups.into_iter().flatten().collect();
     files.sort_by(|a, b| a.path.cmp(&b.path));
     if let Some(chats) = chats::read(&files)? {
         return Ok(chats);
@@ -185,7 +198,7 @@ fn read_shown(mut files: Vec<File>) -> Result<Found> {
     if files.iter().any(|f| matches!(ending(&f.path).as_str(), "md" | "markdown")) {
         return Ok(pages::read(&files));
     }
-    invalid("No export was found here. Mercury reads ChatGPT and Claude exports, Notion ZIPs, Evernote .enex files and folders of Markdown.")
+    invalid("No export was found here. Mercury reads ChatGPT and Claude exports, Notion ZIPs, Evernote, Markdown, WhatsApp chats, podcast OPML and social archives.")
 }
 
 /// A title of one line that is not too long.
@@ -211,6 +224,10 @@ fn folder(parts: &[&str]) -> String {
 }
 
 fn source(kind: &str) -> String {
+    // A mixed selection and the same files picked separately share a deduplication namespace.
+    if matches!(kind, "WhatsApp" | "Podcast OPML" | "Social archives" | "Mixed archives") {
+        return "import_archives".into();
+    }
     format!("import_{}", kind.to_ascii_lowercase())
 }
 
@@ -235,7 +252,7 @@ impl WorkspaceVault {
     pub fn import_preview(&self, files: Vec<File>) -> Result<Listed> {
         let found = read(files)?;
         let mut here = self.brought(found.kind);
-        let mut listed = Listed { kind: found.kind, new_count: 0, already_count: 0, titles: Vec::new(), skipped: found.skipped };
+        let mut listed = Listed { media: found.media, kind: found.kind, new_count: 0, already_count: 0, titles: Vec::new(), skipped: found.skipped };
         for item in found.items {
             if Self::has(&mut here, &item.key) {
                 listed.already_count += 1;
