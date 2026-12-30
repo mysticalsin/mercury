@@ -508,7 +508,7 @@ pub fn notes(vault: &WorkspaceVault, query: &str) -> Vec<Source> {
     for hit in hits {
         let found = match hit.kind.as_str() {
             // The words of its files belong to what a note says.
-            "note" => vault.note(&hit.id).ok().map(|n| {
+            "note" => vault.note(&hit.id).ok().filter(|n| n.recallable()).map(|n| {
                 let text = n.body.clone() + &vault.attached_words(&n);
                 (n.title, text, millis(&n.updated), json!(n.updated))
             }),
@@ -531,7 +531,7 @@ pub fn notes(vault: &WorkspaceVault, query: &str) -> Vec<Source> {
         for note in vault.load_notes() {
             let heading = stems(&note.title);
             let near = wanted.iter().any(|t| t.stem.len() >= 5 && heading.iter().any(|w| close(w, &t.stem)));
-            if near && !note.locked && !out.iter().any(|s| s.id == note.id) {
+            if near && note.recallable() && !out.iter().any(|s| s.id == note.id) {
                 let date = millis(&note.updated);
                 let version = json!(note.updated);
                 let mut source = source_of_file("note", note.id, note.title, note.body, note.path, date, version);

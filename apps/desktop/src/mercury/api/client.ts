@@ -318,9 +318,10 @@ export interface SkillItem {
   body: string;
 }
 
+export type RecallFilters = Partial<Record<"source" | "folder" | "tag" | "from" | "to", string>>;
+
 export interface SavedView {
-  /** For a brief: the chat that holds its newest answer. */
-  thread?: string;
+  filters?: RecallFilters;
   id: string;
   slug: string;
   title: string;
@@ -788,9 +789,9 @@ export const client = {
   read: (step: "start" | "pause" | "resume" | "stop", text = "") =>
     apiReq<Reading>("/api/talk/read", { method: "POST", body: JSON.stringify({ step, text }) }),
   overview: () => apiReq<VaultOverview>("/api/overview"),
-  search: (q: string) =>
+  search: (q: string, filters: RecallFilters = {}, brief = false) =>
     apiReq<{ query: string; engine?: string; elapsedMs?: number; results: SearchHit[] }>(
-      `/api/search?q=${encodeURIComponent(q)}`,
+      `/api/search?${new URLSearchParams({ q, ...filters, ...(brief ? { brief: "true" } : {}) })}`,
     ),
   /** Goes up when another program changed something in the folder. */
   changes: () => apiReq<{ revision: number }>("/api/changes"),
@@ -812,10 +813,10 @@ export const client = {
       body: JSON.stringify({ prompt }),
     }),
   deleteView: (id: string) => apiReq<{ ok: boolean }>(`/api/views/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  saveView: (title: string, prompt: string, lens: string, thread?: string) =>
+  saveView: (title: string, prompt: string, lens: string, filters: RecallFilters = {}) =>
     apiReq<{ ok: boolean; view: SavedView }>("/api/views", {
       method: "POST",
-      body: JSON.stringify({ title, prompt, lens, thread }),
+      body: JSON.stringify({ title, prompt, lens, filters }),
     }),
   // Apple Notes Studio API
   upsertNote: (body: {
@@ -835,6 +836,11 @@ export const client = {
     }),
   deleteNote: (id: string) =>
     apiReq<{ ok: boolean }>(`/api/notes/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  excludeFromRecall: (note: NoteItem, excluded: boolean) =>
+    apiReq<{ ok: boolean; note: NoteItem }>(`/api/notes/${encodeURIComponent(note.id)}/recall`, {
+      method: "POST",
+      body: JSON.stringify({ excluded, version: note.version?.toString() }),
+    }),
   pinNote: (id: string, pinned: boolean) =>
     apiReq<{ ok: boolean; note: NoteItem }>(`/api/notes/${encodeURIComponent(id)}/pin`, {
       method: "POST",

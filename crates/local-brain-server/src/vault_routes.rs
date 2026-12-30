@@ -43,6 +43,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/notes/{id}/mentions", get(mentions))
         .route("/api/notes/{id}/related", get(related))
         .route("/api/notes/{id}/link-mention", post(link_mention))
+        .route("/api/notes/{id}/recall", post(note_recall))
         .route("/api/notes/{id}/pin", post(pin_note))
         .route("/api/notes/{id}/folder", post(move_note))
         .route("/api/notes/{id}/lock", post(lock_note))
@@ -87,6 +88,9 @@ fn created(new: bool, body: Value) -> Reply {
 #[derive(Deserialize)]
 struct Search {
     q: String,
+    brief: Option<bool>,
+    #[serde(flatten)]
+    filters: workspace_core::genui::RecallFilters,
     limit: Option<usize>,
 }
 
@@ -97,8 +101,20 @@ async fn search(State(app): App, Query(query): Query<Search>) -> Answer {
     let (engine, elapsed, results) = app
         .work(move |v| {
             let limit = query.limit.unwrap_or(16).clamp(1, 50);
-            let files = v.search_all(&query.q, 40);
-            let (sources, weights) = state.sources(Some(v), &query.q);
+            let vault = if query.brief.unwrap_or(false) { v.for_assistants() } else { v.without_locked() };
+            // Scope the index before candidate selection, so a rare folder can still fill the list.
+            let filtered = query.filters != workspace_core::genui::RecallFilters::default();
+            let vault = if filtered {
+                let ids: Vec<_> = vault.load_notes().iter().filter(|n| query.filters.matches(n)).map(workspace_core::WorkspaceVault::choice).collect();
+                vault.only(&ids)
+            } else {
+                vault
+            };
+            let files = vault.search_all(&query.q, 40);
+            let (mut sources, weights) = state.sources(Some(&vault), &query.q);
+            if filtered {
+                sources.retain(|s| s.store == "note");
+            }
             let model = workspace_core::embed::installed();
             let hits = retrieval::rank(&sources, model.as_deref(), &query.q, weights, true, limit);
             Ok((files.engine, files.elapsed_ms, retrieval::listed(&hits, &files.results)))
@@ -220,6 +236,19 @@ async fn link_mention(State(app): App, Path(id): Path<String>, Json(link): Json<
         Ok(Json(json!({ "ok": true, "matched_text": matched, "source_note_id": link.source_note_id, "target_note_id": id })))
     })
     .await
+}
+
+#[derive(Deserialize)]
+struct NoteRecall {
+    excluded: bool,
+    version: Option<String>,
+}
+
+async fn note_recall(State(app): App, Path(id): Path<String>, Json(change): Json<NoteRecall>) -> Answer {
+    app.work(move |v| {
+        let note = v.exclude_from_recall(&id, change.excluded, change.version.as_deref())?;
+        Ok(Json(json!({ "ok": true, "note": note })))
+    }).await
 }
 
 #[derive(Deserialize)]
@@ -562,11 +591,11 @@ struct View {
     prompt: String,
     lens: String,
     #[serde(default)]
-    thread: String,
+    filters: workspace_core::genui::RecallFilters,
 }
 
 async fn save_view(State(app): App, Json(view): Json<View>) -> Reply {
-    created(true, json!({ "ok": true, "view": app.work(move |v| Ok(v.keep_view(&view.title, &view.prompt, &view.lens, &view.thread)?)).await? }))
+    created(true, json!({ "ok": true, "view": app.work(move |v| Ok(v.keep_view(&view.title, &view.prompt, &view.lens, view.filters)?)).await? }))
 }
 
 async fn delete_view(State(app): App, Path(id): Path<String>) -> Answer {

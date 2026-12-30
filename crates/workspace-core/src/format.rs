@@ -140,6 +140,12 @@ pub struct NoteItem {
     pub extra: Extra,
 }
 
+impl NoteItem {
+    pub fn recallable(&self) -> bool {
+        !self.locked && self.properties.get("exclude_from_recall").is_none_or(|v| !v.eq_ignore_ascii_case("true"))
+    }
+}
+
 fn default_note_folder() -> String {
     "Notes".into()
 }

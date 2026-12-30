@@ -2,6 +2,8 @@ import { FileText, Search, SlidersHorizontal } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useKept } from "../kept";
 import { client, type SearchHit, type VaultOverview } from "../api/client";
+import { RecallControls, matchesRecall } from "./RecallFilters";
+import type { RecallFilters } from "../api/client";
 import { sourceRoute } from "../places";
 
 interface RecallViewProps {
@@ -13,6 +15,21 @@ interface RecallViewProps {
 
 export function RecallView({ overview, onOpenNote, onAskMind, go }: RecallViewProps) {
   const [query, setQuery] = useKept("recall.query");
+  const [filters, setFilters] = useState<RecallFilters>({});
+  const [message, say] = useState("");
+  const [saving, setSaving] = useState(false);
+  async function saveBrief() {
+    const prompt = query.trim();
+    setSaving(true);
+    try {
+      await client.saveView(prompt.slice(0, 90), prompt, "brief", filters);
+      say("Saved under Briefs in Ask.");
+    } catch (error) {
+      say(error instanceof Error ? error.message : "Could not save the brief.");
+    } finally {
+      setSaving(false);
+    }
+  }
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [elapsedMs, setElapsedMs] = useState<number | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -22,6 +39,7 @@ export function RecallView({ overview, onOpenNote, onAskMind, go }: RecallViewPr
   const [linkWeight, setLinkWeight] = useState(20);
 
   useEffect(() => {
+    say("");
     setShowAll(false);
     const q = query.trim();
     if (!q) {
@@ -33,7 +51,7 @@ export function RecallView({ overview, onOpenNote, onAskMind, go }: RecallViewPr
     let alive = true;
     const t = window.setTimeout(async () => {
       try {
-        const res = await client.search(q);
+        const res = await client.search(q, filters);
         if (!alive) return;
         setHits(res.results);
         setElapsedMs(typeof res.elapsedMs === "number" ? res.elapsedMs : null);
@@ -49,7 +67,7 @@ export function RecallView({ overview, onOpenNote, onAskMind, go }: RecallViewPr
       alive = false;
       window.clearTimeout(t);
     };
-  }, [query]);
+  }, [query, filters, overview.notes]);
 
   const noteById = useMemo(
     () => new Map(overview.notes.map((n) => [n.id, n])),
@@ -63,9 +81,14 @@ export function RecallView({ overview, onOpenNote, onAskMind, go }: RecallViewPr
     const wRec = recencyWeight / total;
     const wLink = linkWeight / total;
     const nowMs = Date.now();
-    const top = Math.max(...hits.map((h) => h.score), 1e-9);
+    const eligible = hits.filter((hit) => {
+      if (hit.kind !== "note") return !Object.values(filters).some(Boolean);
+      const note = noteById.get(hit.id);
+      return note && matchesRecall(note, filters);
+    });
+    const top = Math.max(...eligible.map((h) => h.score), 1e-9);
     const list = query.trim()
-      ? hits.map((h) => {
+      ? eligible.map((h) => {
           const note = h.kind === "note" ? noteById.get(h.id) : undefined;
           const ageDays = note?.updated
             ? Math.max(0, (nowMs - new Date(note.updated).getTime()) / 86_400_000)
@@ -76,7 +99,7 @@ export function RecallView({ overview, onOpenNote, onAskMind, go }: RecallViewPr
           return { ...h, combined, folder: note?.folder || h.kind };
         })
       : overview.notes
-          .filter((n) => !n.locked)
+          .filter((n) => matchesRecall(n, filters))
           .map((n) => {
             const ageDays = Math.max(0, (nowMs - new Date(n.updated).getTime()) / 86_400_000);
             const recencyScore = 1 / (1 + ageDays / 7);
@@ -95,7 +118,7 @@ export function RecallView({ overview, onOpenNote, onAskMind, go }: RecallViewPr
             };
           });
     return list.sort((a, b) => b.combined - a.combined);
-  }, [query, hits, overview.notes, noteById, keywordWeight, recencyWeight, linkWeight]);
+  }, [query, filters, hits, overview.notes, noteById, keywordWeight, recencyWeight, linkWeight]);
 
   return (
     <div className="today-stage" data-testid="lb-recall-view">
@@ -123,6 +146,10 @@ export function RecallView({ overview, onOpenNote, onAskMind, go }: RecallViewPr
           />
         </form>
 
+        <RecallControls notes={overview.notes} value={filters} change={setFilters} />
+        <button className="btn sm" type="button" disabled={!query.trim() || saving || Boolean(filters.from && filters.to && filters.from > filters.to)}
+          onClick={() => void saveBrief()}>Save live brief</button>
+        {message && <p role="status">{message}</p>}
         <div className="recall-weights">
           <div className="recall-weights-head">
             <SlidersHorizontal size={13} />

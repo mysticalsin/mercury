@@ -194,10 +194,10 @@ export function MindHomeView({
     }
   };
 
-  const keepBrief = async (question: string, thread: string) => {
+  const keepBrief = async (question: string) => {
     try {
-      await client.saveView(question.slice(0, 90), question, "brief", thread);
-      say("Kept. It is under Briefs, with an Update button.");
+      await client.saveView(question.slice(0, 90), question, "brief");
+      say("Kept under Briefs. Open it to find current matches.");
       onRefresh();
     } catch (ex) {
       say(ex instanceof Error ? ex.message : "The brief could not be kept. Try again.");
@@ -668,7 +668,7 @@ export function MindHomeView({
                         Save as note
                       </button>
                       {activeThread.meeting ? null : (
-                        <button type="button" className="btn sm" onClick={() => void keepBrief(activeThread.messages[at - 1]?.text ?? activeThread.title, activeThread.id)}>
+                        <button type="button" className="btn sm" onClick={() => void keepBrief(activeThread.messages[at - 1]?.text ?? activeThread.title)}>
                           Keep as brief
                         </button>
                       )}
@@ -777,10 +777,7 @@ export function MindHomeView({
       <aside className="mind-rail" aria-label="Daily brief and privacy">
         <Briefs
           briefs={(overview.saved_views ?? []).filter((v) => v.lens === "brief")}
-          threads={threads}
-          locked={new Set(overview.notes.filter((n) => n.locked).map((n) => n.id))}
-          includeEnterprise={includeEnterprise && Boolean(enterprise?.connected)}
-          onThreads={setThreads}
+          notes={overview.notes}
           onRefresh={onRefresh}
           say={say}
         />
