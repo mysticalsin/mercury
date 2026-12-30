@@ -47,6 +47,7 @@ describe("Codex review fixes for the restored Field Guide", () => {
     await waitFor(() => expect(onAskMind).toHaveBeenCalled());
     expect(onAskMind.mock.calls[0][0]).toContain("plan.md");
     expect(onAskMind.mock.calls[0][0]).toContain("Quarterly plan: hire two engineers.");
+    expect(onAskMind.mock.calls[0][0]).toContain("Attached file contents:");
   });
 
   it("Drop Orb Ask keeps a file it cannot read staged and says why", async () => {
@@ -92,6 +93,23 @@ describe("Codex review fixes for the restored Field Guide", () => {
     expect(screen.queryByText(/All caught up/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByText("Send the invoice"));
     await waitFor(() => expect(host.setTask).toHaveBeenCalledWith(expect.objectContaining({ key: "note:1", status: "done" })));
+  });
+
+  it("Today does not tick off a fixed promise", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => okJson({ ok: true }));
+    const host = {
+      tasks: vi.fn(async () => [
+        { key: "promise:1", from: "promise", title: "Call Ana back", done: false, status: "todo", due: "", owner: "", source: "p1", sourceTitle: "", version: "v1", fixed: true },
+      ]),
+      setTask: vi.fn(async () => ({})),
+    };
+    render(<TodayView overview={OVERVIEW} motionMode="reduced" onOpenNote={vi.fn()} onNavigate={vi.fn()} onAskMind={vi.fn()} onRefresh={vi.fn()} say={vi.fn()} host={host as never} />);
+    const row = (await screen.findByText("Call Ana back")).closest("button");
+    expect(row).toBeDisabled();
+    fireEvent.click(row!);
+    await act(async () => {});
+    expect(host.setTask).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(0);
   });
 
   it("Recall opens a Brain knowledge hit through the knowledge opener", async () => {

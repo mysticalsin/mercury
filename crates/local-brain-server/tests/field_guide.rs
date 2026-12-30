@@ -191,3 +191,64 @@ async fn g_style_and_g_share_work_end_to_end_and_protect_locked_notes() {
         .unwrap();
     assert_eq!(denied.status().as_u16(), 401);
 }
+
+#[tokio::test]
+async fn share_read_count_keeps_counting_after_the_audit_keeps_only_the_latest_50() {
+    let (_dir, base, http) = start_vault_server().await;
+    let note: Value = http
+        .post(format!("{base}/api/notes"))
+        .json(&json!({ "title": "Shared brief", "body": "Lighting plan.", "folder": "Notes" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = note["id"].as_str().or_else(|| note["note"]["id"].as_str()).expect("note id").to_string();
+    let created: Value = http
+        .post(format!("{base}/api/share/grants"))
+        .json(&json!({ "clientName": "Codex", "noteIds": [id], "ttlMinutes": 15 }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = created["token"].as_str().expect("token").to_string();
+    for _ in 0..55 {
+        let read = http.get(format!("{base}/api/share/read")).bearer_auth(&token).send().await.unwrap();
+        assert_eq!(read.status().as_u16(), 200);
+    }
+    let listed: Value = http.get(format!("{base}/api/share/grants")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(listed["grants"][0]["audit"].as_array().unwrap().len(), 50);
+    assert_eq!(listed["grants"][0]["readCount"], 55);
+}
+
+#[tokio::test]
+async fn ask_answers_from_a_file_handed_over_by_the_drop_orb_when_nothing_matches() {
+    let (_dir, base, http) = start_vault_server().await;
+    let prompt = "Help me organize and summarize \"plan.md\" (1 KB).\n\nAttached file contents:\nQuarterly plan: hire two engineers for the harbour project.";
+    let asked: Value = http
+        .post(format!("{base}/api/agent/ask"))
+        .json(&json!({ "prompt": prompt }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let text = asked.to_string();
+    assert!(text.contains("hire two engineers"), "{text}");
+    assert!(!text.contains("Nothing in your notes"), "{text}");
+
+    let plain: Value = http
+        .post(format!("{base}/api/agent/ask"))
+        .json(&json!({ "prompt": "What is the zebra migration schedule?" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(plain.to_string().contains("Nothing in your notes"), "{plain}");
+}

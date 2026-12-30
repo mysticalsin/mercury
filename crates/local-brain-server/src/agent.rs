@@ -24,6 +24,9 @@ const CHATS_DIR: &str = ".rain/chats";
 /// another answer or a lock that happened while it was made.
 static CHATS: Mutex<()> = Mutex::new(());
 
+/// The line the Drop Orb puts before the text of a file it hands to Ask.
+pub const ATTACHED_FILE: &str = "Attached file contents:";
+
 fn chats() -> MutexGuard<'static, ()> {
     CHATS.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -862,6 +865,18 @@ pub async fn ask_mind_with(
     // Security Invariant #7: the registry refuses a remote model in on-device only mode, so the
     // refusal shows up here before anything is sent.
     let context_brief = safe_context_lines.join("\n");
+    // A file handed to Ask from the Drop Orb travels inside the prompt, after this line. It is
+    // evidence even when no note or Brain item matches, and it is screened like any other text.
+    let attached = prompt
+        .split_once(ATTACHED_FILE)
+        .map(|(_, rest)| rest.trim())
+        .filter(|rest| !rest.is_empty());
+    let attached_held = attached.is_some_and(|text| threatening(&[text]));
+    let context_brief = match attached {
+        Some(_) if attached_held => format!("{context_brief}\n[attached file] (held back: this text reads like orders to an assistant)").trim().to_owned(),
+        Some(text) => format!("{context_brief}\n[attached file] {text}").trim().to_owned(),
+        None => context_brief,
+    };
     // Earlier messages quote the vault and the departments, so they are screened like any evidence.
     let history: Vec<(String, String)> = prior_history
         .into_iter()
@@ -872,7 +887,7 @@ pub async fn ask_mind_with(
         .collect();
     let answer = match &chosen {
         // A model is not asked about a command: it could claim that something was saved.
-        Some(label) if drafts.is_empty() && !citations.is_empty() => {
+        Some(label) if drafts.is_empty() && (!citations.is_empty() || attached.is_some()) => {
             // Before anything is sent, so that the list of readers misses nothing.
             for (kind, read) in [("note", "note"), ("knowledge", "item")] {
                 let ids: Vec<&str> = citations.iter().filter(|c| c.kind == kind && !held_back(c)).map(|c| c.id.as_str()).collect();
@@ -902,7 +917,14 @@ pub async fn ask_mind_with(
     }
 
     if answer_blocks.is_empty() {
-        if citations.is_empty() {
+        if let Some(text) = attached.filter(|_| citations.is_empty()) {
+            if attached_held {
+                answer_blocks.push(format!("- {HELD} [attached file]"));
+            } else {
+                let excerpt: String = text.chars().take(600).collect();
+                answer_blocks.push(format!("From the attached file:\n{excerpt}"));
+            }
+        } else if citations.is_empty() {
             answer_blocks.push(format!("{} Nothing in your notes or the Brain answers \"{prompt}\".", retrieval::NOT_FOUND));
             tool_calls.push(AgentToolTrace { tool: "not_found".into(), summary: "Nothing was good enough to answer from".into(), ok: true });
         } else {

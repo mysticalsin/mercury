@@ -81,9 +81,13 @@ fn clean_for_analysis(raw: &str) -> String {
 fn split_sentences(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
-    for ch in text.chars() {
+    let chars: Vec<char> = text.chars().collect();
+    for (i, &ch) in chars.iter().enumerate() {
         cur.push(ch);
-        if matches!(ch, '.' | '!' | '?' | '\n') {
+        // A period inside a number, a URL or a name ("$3.50", "example.com") does not end a sentence:
+        // a sentence ends only where the punctuation is followed by a space or the end of the text.
+        let ends = matches!(ch, '.' | '!' | '?') && chars.get(i + 1).is_none_or(|next| next.is_whitespace());
+        if ends || ch == '\n' {
             let trimmed = cur.trim();
             if !trimmed.is_empty() && trimmed.chars().any(char::is_alphanumeric) {
                 out.push(trimmed.to_string());
@@ -499,5 +503,17 @@ mod tests {
         assert_eq!(replace_phrase("do not, don't", "don't", "do not"), "do not, do not");
         assert_eq!(replace_phrase("don'ts", "don't", "do not"), "don'ts");
     }
+
+    #[test]
+    fn rewriting_keeps_decimal_points_and_urls() {
+        let draft = "Budget is $3.50. Ship on Friday. See example.com for details. Await approval.";
+        for bullets in [true, false] {
+            let adapted = adapt_draft_locally(draft, &profile(bullets, false)).adapted;
+            assert!(adapted.contains("$3.50."), "{adapted}");
+            assert!(adapted.contains("example.com"), "{adapted}");
+        }
+        assert_eq!(split_sentences("Budget is $3.50. Ship on Friday."), ["Budget is $3.50.", "Ship on Friday."]);
+    }
+
 
 }

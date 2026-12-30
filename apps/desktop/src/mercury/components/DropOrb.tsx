@@ -162,7 +162,7 @@ export function DropOrb({ onRefresh, onAskMind, onOpenNote, say }: DropOrbProps)
           }
           const room = ASK_FILE_CHARS;
           const shown = content.length > room ? `${content.slice(0, room)}\n[Only the first ${room.toLocaleString("en-US")} characters of this file are included.]` : content;
-          promptText = `Help me organize and summarize "${file.name}" (${Math.max(1, Math.round(file.size / 1024))} KB)${text.trim() ? `: ${text.trim()}` : "."}\n\n${shown}`;
+          promptText = `Help me organize and summarize "${file.name}" (${Math.max(1, Math.round(file.size / 1024))} KB)${text.trim() ? `: ${text.trim()}` : "."}\n\nAttached file contents:\n${shown}`;
         }
         clearStage();
         setOpen(false);

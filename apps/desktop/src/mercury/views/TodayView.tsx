@@ -117,6 +117,8 @@ export function TodayView({
   };
 
   const toggleTask = async (task: OneTask) => {
+    // A promise made to you ends with a follow up, not with a tick, and the server refuses "done" for it.
+    if (task.fixed) return;
     try {
       if (task.from === "task" || !host?.setTask) {
         await client.patchTask(task.source, { status: task.status === "done" ? "todo" : "done" });
@@ -261,9 +263,11 @@ export function TodayView({
                   key={t.key}
                   type="button"
                   className="today-row"
+                  disabled={t.fixed}
+                  title={t.fixed ? "A promise made to you. It ends with a follow up, not with a tick." : undefined}
                   onClick={() => void toggleTask(t)}
                 >
-                  {t.status === "done" ? <CheckCircle2 size={15} /> : <Circle size={15} />}
+                  {t.fixed ? <Circle size={15} aria-hidden /> : t.status === "done" ? <CheckCircle2 size={15} /> : <Circle size={15} />}
                   <span className="today-row-title">{t.title}</span>
                   {t.due ? <small>{t.due}</small> : null}
                 </button>

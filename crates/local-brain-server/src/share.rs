@@ -55,6 +55,8 @@ struct ShareGrant {
     expires_at: DateTime<Utc>,
     revoked: bool,
     audit: Vec<ShareAuditEntry>,
+    /// Every successful read, also after the audit keeps only the latest 50.
+    reads: usize,
     minute: (DateTime<Utc>, u32),
 }
 
@@ -101,7 +103,7 @@ impl ShareGrant {
             remaining_seconds: if active { remaining } else { 0 },
             active,
             revoked: self.revoked,
-            read_count: self.audit.len(),
+            read_count: self.reads,
             last_read_at: self.audit.last().map(|a| a.at.clone()),
             audit: self.audit.clone(),
         }
@@ -234,6 +236,7 @@ async fn create_grant(State(app): State<AppState>, Json(req): Json<CreateGrantRe
         expires_at,
         revoked: false,
         audit: vec![],
+        reads: 0,
         minute: (now, 0),
     };
     let public = grant.to_public(now);
@@ -403,6 +406,7 @@ async fn read_shared_notes(
         if grant.revoked || now_after >= grant.expires_at {
             return Err(Fault::new(StatusCode::UNAUTHORIZED, INVALID_SHARE_MSG));
         }
+        grant.reads += 1;
         grant.audit.push(ShareAuditEntry {
             at: now_after.to_rfc3339(),
             note_ids: returned_ids,
