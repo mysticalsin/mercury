@@ -20,36 +20,58 @@ function languageName(code: string): string {
   }
 }
 
-/** Which language is spoken and which model writes it, for recordings and files. */
-export function SpeechChoice() {
-  const [language, setLanguage] = useKept("meeting.language");
-  const [model, setModel] = useKept("meeting.model");
-  const [installed, setInstalled] = useState<{ id: string; name?: string; englishOnly?: boolean }[]>([]);
-  useEffect(() => {
-    speech.models().then(
-      (all) => setInstalled((all ?? []).filter((one) => one.status === "installed")),
-      () => {},
-    );
-  }, []);
-  // The languages of installed TinyASR packs, besides the six above, so those packs can be asked for by language.
-  const extra = [
+type Installed = { id: string; name?: string; englishOnly?: boolean; status?: string };
+
+/** The languages of installed TinyASR packs, besides the six above. */
+function packLanguages(installed: Installed[]): string[] {
+  return [
     ...new Set(
       installed
         .filter((one) => one.id.startsWith("tinyasr-"))
         .flatMap((one) => one.id.slice("tinyasr-".length).split("-")),
     ),
-  ]
-    .filter((code) => !LANGUAGES.some(([known]) => known === code))
-    .map((code) => [code, languageName(code)] as const);
+  ].filter((code) => !LANGUAGES.some(([known]) => known === code));
+}
+
+/**
+ * The language to show and to submit for a stored choice. A language that only a deleted pack offered, such as
+ * Kurdish, goes back to Automatic, so the list never shows one language while recording or transcription uses another.
+ * `models` is undefined while the list is not known yet; then the stored choice is kept.
+ */
+export function spokenLanguage(stored: string, models: Installed[] | undefined): string {
+  const language = stored || "auto";
+  if (!models || LANGUAGES.some(([known]) => known === language)) return language;
+  const installed = models.filter((one) => one.status === undefined || one.status === "installed");
+  return packLanguages(installed).includes(language) ? language : "auto";
+}
+
+/** Which language is spoken and which model writes it, for recordings and files. */
+export function SpeechChoice() {
+  const [language, setLanguage] = useKept("meeting.language");
+  const [model, setModel] = useKept("meeting.model");
+  const [installed, setInstalled] = useState<Installed[]>([]);
+  useEffect(() => {
+    speech.models().then(
+      (all) => {
+        setInstalled((all ?? []).filter((one) => one.status === "installed"));
+        setKnown(true);
+      },
+      () => {},
+    );
+  }, []);
+  const [known, setKnown] = useState(false);
+  // The languages of installed TinyASR packs, besides the six above, so those packs can be asked for by language.
+  const extra = packLanguages(installed).map((code) => [code, languageName(code)] as const);
+  const shown = spokenLanguage(language, known ? installed : undefined);
   const chosen = installed.filter((one) => one.id === model);
   const usable = chosen.length ? chosen : installed;
   // Such a model cannot tell which language is spoken, so a recording would be refused.
-  const ask = (language || "auto") === "auto" && usable.length > 0 && usable.every((one) => one.englishOnly);
+  const ask = shown === "auto" && usable.length > 0 && usable.every((one) => one.englishOnly);
   return (
     <div className="recorder-row">
       <label>
         Language spoken{" "}
-        <select className="input" value={language || "auto"} onChange={(e) => setLanguage(e.target.value)}>
+        <select className="input" value={shown} onChange={(e) => setLanguage(e.target.value)}>
           {[...LANGUAGES, ...extra].map(([code, name]) => (
             <option key={code} value={code}>
               {name}

@@ -221,3 +221,33 @@ async fn streamed_dictation_with_no_model_named_uses_the_packs_and_shows_live_dr
     assert!(plain(&text).contains("americans ask"), "English with tiny.en and fr-de should reach tiny.en: {text}");
     assert!(!plain(&text).contains("americans."), "{text}");
 }
+
+#[tokio::test]
+async fn a_pack_listener_keeps_its_language_detection_when_another_pack_fails_to_load() {
+    let from = fixtures().await;
+    let french = french(5.0);
+    let dir = installed(&from, &["tiny.en", "tinyasr-fr-de", "tinyasr-en-es-it-pt"]);
+    let engine = Speech::new(Models::new(dir.path()));
+    // A meeting listens with the French pack on auto, which needs language detection for each piece.
+    let mut listener = engine.open("tinyasr-fr-de", "auto", voice::CancellationToken::new()).unwrap();
+    let before = voice::engine::join(&listener.hear(&french, false).unwrap());
+    assert!(plain(&before).contains("sous-culture"), "{before}");
+
+    // Elsewhere, the other pack is damaged and fails to load.
+    let path = dir.path().join("tinyasr/en-es-it-pt.tzf.gz");
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[1000] ^= 0xff;
+    std::fs::write(&path, bytes).unwrap();
+    assert!(engine.open("tinyasr-en-es-it-pt", "auto", voice::CancellationToken::new()).is_err());
+
+    let after = listener.hear(&french, false);
+    assert!(after.is_ok(), "the listener lost its language detection: {after:?}");
+    assert_eq!(voice::engine::join(&after.unwrap()), before);
+
+    // And when another pack loads successfully and replaces the cached one.
+    std::fs::copy(from.join("tinyasr/en-es-it-pt.tzf.gz"), &path).unwrap();
+    drop(engine.open("tinyasr-en-es-it-pt", "en", voice::CancellationToken::new()).unwrap());
+    let again = listener.hear(&french, false);
+    assert!(again.is_ok(), "the listener lost its language detection: {again:?}");
+    assert_eq!(voice::engine::join(&again.unwrap()), before);
+}

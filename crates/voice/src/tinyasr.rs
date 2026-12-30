@@ -664,8 +664,6 @@ struct Cached {
     id: &'static str,
     stamps: [Key; 3],
     models: Arc<tinyasr::Models>,
-    vad: Arc<Vec<u8>>,
-    lid: Option<Arc<tinyasr::lid::Model>>,
 }
 
 /// Recognizes speech with TinyASR packs, and everything else with Whisper.
@@ -758,25 +756,10 @@ impl Speech {
         let threads = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(1, 4));
         models.set_threads(threads);
         let models = Arc::new(models);
-        *tiny = Some(Cached { id: pack.model.id, stamps, models: models.clone(), vad: Arc::new(vad), lid: None });
+        *tiny = Some(Cached { id: pack.model.id, stamps, models: models.clone() });
         Ok(models)
     }
 
-    /// tinylid, loaded the first time the language is `auto`.
-    fn lid(&self) -> Result<Arc<tinyasr::lid::Model>> {
-        let mut tiny = self.tiny.lock().expect("tinyasr");
-        let cached = tiny.as_mut().ok_or_else(|| Error::Failed("The TinyASR model is not loaded.".into()))?;
-        if let Some(lid) = &cached.lid {
-            return Ok(lid.clone());
-        }
-        let packed = read_pinned(&folder(&self.models).join(LID.file), LID.bytes, LID.sha256)?;
-        let failed = || Error::Failed("The TinyASR language detection model could not be loaded.".into());
-        let mut lid = tinyasr::lid::Model::from_bytes(&unpack(&packed)?).map_err(|_| failed())?;
-        lid.set_vad(&cached.vad).map_err(|_| failed())?;
-        let lid = Arc::new(lid);
-        cached.lid = Some(lid.clone());
-        Ok(lid)
-    }
 }
 
 fn wrong_language(pack: &Pack) -> Error {
@@ -859,8 +842,8 @@ impl Engine for Speech {
         };
         let models = self.load(pack)?;
         let lang = if language == "auto" { None } else { Some(pack_language(pack, language, &models.langs())?) };
-        let speech = self.me.upgrade().ok_or_else(|| Error::Failed("The speech engine stopped.".into()))?;
-        Ok(Box::new(Listener { speech, models, pack, lang, expect: String::new(), stop, quit: self.quit.clone() }))
+        let lid = if lang.is_none() { Some(self.router_lid()?) } else { None };
+        Ok(Box::new(Listener { models, pack, lang, lid, expect: String::new(), stop, quit: self.quit.clone() }))
     }
 
     fn close(&self) {
@@ -872,11 +855,13 @@ impl Engine for Speech {
 }
 
 struct Listener {
-    speech: Arc<Speech>,
     models: Arc<tinyasr::Models>,
     pack: &'static Pack,
     /// The pack's language code, or `None` to let tinylid choose for each piece.
     lang: Option<String>,
+    /// Language detection, owned by this listener when it chooses the language itself, so loading another pack
+    /// elsewhere, or failing to, cannot take it away.
+    lid: Option<Arc<tinyasr::lid::Model>>,
     expect: String,
     stop: CancellationToken,
     quit: CancellationToken,
@@ -901,7 +886,10 @@ impl Recognizer for Listener {
         let lang = match self.lang.as_deref() {
             Some(lang) => lang,
             None => {
-                let lid = self.speech.lid()?;
+                let lid = self
+                    .lid
+                    .as_ref()
+                    .ok_or_else(|| Error::Failed("The TinyASR language detection model is not loaded.".into()))?;
                 match lid.detect(audio, &self.models.langs()) {
                     Some((lang, _)) => {
                         detected = lang;

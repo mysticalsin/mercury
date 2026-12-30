@@ -37,6 +37,10 @@ same list, downloaded only when a person asks, with the same download consent as
   recovered, or becomes the Whisper choice if every pack was deleted.
 - Back to Whisper: delete the pack in the speech model dialog (Delete beside an installed pack). With no pack
   installed, everything is as before. Naming a Whisper model in the meeting's Speech model list also keeps Whisper.
+- A pack listener that picks the language itself keeps its own language detection, so another pack failing to load
+  or replacing the cached pack does not stop it.
+- The recorder's language list and the language sent for recordings and files use the same rule. A stored language
+  that only a deleted pack offered, such as Kurdish, goes back to Automatic in both places.
 - Language: a pack reads only its own languages. `auto` on a pack the person picked lets `tinylid` pick among that
   pack's own languages.
 - The desktop speech model dialog lists the Whisper models first and folds the packs under "TinyASR language packs".
