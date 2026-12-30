@@ -354,6 +354,13 @@ mod tests {
     }
 
     #[test]
+    fn a_development_server_with_no_notes_folder_keeps_the_agent_browser_off() {
+        let app = tauri::test::mock_app();
+        app.manage(Running::default());
+        assert!(switched_off(app.handle()), "with no folder, nothing is known");
+    }
+
+    #[test]
     fn agents_reach_websites_but_nothing_local() {
         for url in ["https://example.com/a?b=c", "http://example.com:8080/", "https://1.1.1.1/", "about:blank"] {
             assert!(parse(url).is_ok(), "{url}");

@@ -216,6 +216,10 @@ impl Desktop {
     }
 
     fn start_with(home: tempfile::TempDir, manager: Option<Program>) -> Self {
+        Self::start_with_notes(home, manager, None)
+    }
+
+    fn start_with_notes(home: tempfile::TempDir, manager: Option<Program>, notes: Option<&Path>) -> Self {
         let mail = Post::default();
         let site = pages(mail.clone());
         let bin = home.path().join("bin");
@@ -240,7 +244,10 @@ impl Desktop {
             .unwrap()
             .build()
             .unwrap();
-        let app = launch(home.path(), &site);
+        let app = match notes {
+            Some(notes) => launch_with_notes(home.path(), &site, notes),
+            None => launch(home.path(), &site),
+        };
         let desktop = Self { app, _manager: manager, home, mail, site, seen, bus };
         assert_eq!(desktop.run("main", "return view"), "main");
         desktop
@@ -390,8 +397,27 @@ fn desk_with(change: Value) -> Value {
     desk
 }
 
+
+/// Records this computer's yes for cloud in the state folder the desktop app uses.
+fn allow_cloud_here(home: &Path, notes: &Path) {
+    let id = workspace_core::state::folder_id(notes).expect("vault id");
+    let dir = home.join("data/dev.rain.mercury/Vaults").join(&id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("vault.txt"), notes.to_string_lossy().as_bytes()).unwrap();
+    std::fs::write(dir.join("cloud-allowed"), id.as_bytes()).unwrap();
+}
+
 fn launch(home: &Path, site: &str) -> Child {
     mercury(home).env("MERCURY_DEV_URL", site).env("MERCURY_DEV_SITES", "1").spawn().unwrap()
+}
+
+fn launch_with_notes(home: &Path, site: &str, notes: &Path) -> Child {
+    mercury(home)
+        .env("MERCURY_DEV_URL", site)
+        .env("MERCURY_DEV_SITES", "1")
+        .env("MERCURY_DEV_NOTES", notes)
+        .spawn()
+        .unwrap()
 }
 
 fn screen() -> [i32; 2] {
@@ -758,13 +784,23 @@ fn opening_at_login_is_a_real_login_item() {
 #[test]
 #[ignore = "needs a display, see scripts/desktop-test.sh"]
 fn an_agent_browser_is_separate_and_cannot_reach_mercury() {
-    let desktop = Desktop::start();
+    let notes = tempfile::tempdir().unwrap();
+    let vault = workspace_core::WorkspaceVault::open_or_init(notes.path(), "Mercury").unwrap();
+    let desktop = Desktop::start_with_notes(tempfile::tempdir().unwrap(), Some(openbox()), Some(vault.root()));
     let (one, two) = ("5f0c6f3c8f6b4c2f9d5d0f6f5a1b2c3d", "11111111111141118111111111111111");
     let browse = |agent: &str, page: &str| {
         let url = format!("{}/{page}", desktop.site);
         desktop.run("main", &format!("return invoke('browse', {{ agent: '{agent}', url: '{url}' }})"));
     };
     desktop.run("main", "document.cookie = 'mine=1'; localStorage.mine = 1");
+    let blocked = desktop.ask("main", &format!("return invoke('browse', {{ agent: '{one}', url: '{}/first' }})", desktop.site)).unwrap_err();
+    assert!(blocked.contains("On-device only"), "{blocked}");
+    let allowed = workspace_core::privacy::PrivacySettings {
+        model_mode: "cloud_enabled".into(),
+        ..workspace_core::privacy::load_privacy_settings(vault.root())
+    };
+    workspace_core::privacy::save_privacy_settings(vault.root(), allowed).unwrap();
+    allow_cloud_here(desktop.home.path(), vault.root());
     browse(one, "first");
     assert_eq!(desktop.run("first", "return [document.cookie, localStorage.length, !!window.__MERCURY__]"), json!(["", 0, false]));
     // The page is on the same address as Mercury here, which is the hardest case.
