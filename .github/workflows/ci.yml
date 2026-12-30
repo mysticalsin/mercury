@@ -83,6 +83,49 @@ jobs:
       - run: pnpm test
       - run: pnpm build
 
+  journeys:
+    name: Real-app journeys
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            apps/desktop/pnpm-lock.yaml
+            scripts/journey/pnpm-lock.yaml
+      - name: Install build tools and virtual display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libclang-dev xvfb xauth
+      - name: Install the journey driver and its Chromium
+        working-directory: scripts/journey
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm exec playwright-core install --with-deps --no-shell chromium
+          node -p "'JOURNEY_CHROMIUM=' + require('playwright-core').chromium.executablePath()" >> "$GITHUB_ENV"
+      - name: Build the desktop UI
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile && pnpm build
+      - name: Build local-brain
+        run: cargo build --locked -p local-brain-server --bin local-brain
+      - name: Run all journeys
+        run: scripts/journey/run.sh
+      - name: Upload journey evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: journeys-${{ github.sha }}
+          path: evidence/journey/
+          if-no-files-found: error
+
   desktop-app:
     name: Desktop app on a virtual display
     runs-on: ubuntu-24.04
