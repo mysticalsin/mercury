@@ -172,6 +172,10 @@ jobs:
           releaseDraft: true
           args: --target ${{ matrix.target }}
 
+      # Both the signed and the unsigned path bundle the same resources before the app is signed.
+      - name: Check that the built app carries the bundled models
+        run: python3 scripts/bundle_models.py --app "apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos/Mercury.app"
+
       - name: Check the signature, the hardened runtime and the notarization
         if: needs.gate.outputs.signed == 'true'
         run: |

@@ -43,3 +43,14 @@ copyright and permission notice goes with the copy. Both are listed, with the MI
   folder (`voice/models/bundled-use` and `Models/potion-base-8M.use`). Deleting or removing the model
   withdraws it.
 - A model the person downloaded earlier is used as before and takes precedence.
+
+## macOS lookup and the release check
+
+On macOS the executable is `Mercury.app/Contents/MacOS/<binary>`, and Tauri's `resource_dir` resolves to
+`Contents/MacOS/../Resources`, canonicalized (`tauri-utils` 2.11.1, `platform.rs`, `resource_dir_from`).
+The desktop app resolves `models` under that folder, so it reads `Mercury.app/Contents/Resources/models`.
+The signed and the unsigned release paths differ only in the signing identity (`Developer ID Application`
+or `-`); both run the same `tauri-action` bundle step, which copies `bundle.resources` into the app before
+it signs it. After both build steps, `release.yml` runs `scripts/bundle_models.py --app <Mercury.app>`,
+which checks the three files in `Contents/Resources/models` against their pinned sizes and SHA-256 sums
+and fails the job when one is missing or differs.

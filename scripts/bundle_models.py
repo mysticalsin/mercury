@@ -4,6 +4,8 @@
     python3 scripts/bundle_models.py            fetch what is missing, then check every file
     python3 scripts/bundle_models.py --check    check every file, fetch nothing
     python3 scripts/bundle_models.py --into DIR put the files in DIR instead of the Tauri resources
+    python3 scripts/bundle_models.py --app Mercury.app
+                                          check the models inside a built macOS app, in Contents/Resources/models
 
 The files go to apps/desktop/src-tauri/models, which tauri.conf.json ships as the "models" resource.
 They are never committed. A file that does not match its pinned size or SHA-256 is removed and the
@@ -72,7 +74,12 @@ def main():
     asked = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     asked.add_argument("--check", action="store_true")
     asked.add_argument("--into", type=pathlib.Path, default=INTO)
+    asked.add_argument("--app", type=pathlib.Path)
     args = asked.parse_args()
+    if args.app:
+        args.check = True
+        args.into = args.app / "Contents" / "Resources" / "models"
+        print(f"Checking the models in {args.into}")
     failed = False
     for name, url, size, sha256 in FILES:
         path = args.into / name
