@@ -397,6 +397,11 @@ impl Models {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        // Another downloader may have finished while this one waited. The file opened here is then the installed
+        // model itself, and downloading again would truncate it.
+        if self.installed(model) {
+            return Ok(());
+        }
         let mut failures = 0;
         loop {
             let from = size(&part);

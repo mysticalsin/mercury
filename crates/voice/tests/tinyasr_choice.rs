@@ -33,14 +33,44 @@ async fn fixtures() -> PathBuf {
         return dir;
     }
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("tinyasr-models");
+    std::fs::create_dir_all(&dir).unwrap();
+    // One test downloads at a time, and the others wait until it is done.
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(".download.lock"))
+        .unwrap();
+    let waiting = Instant::now();
+    while lock.try_lock().is_err() {
+        assert!(waiting.elapsed() < Duration::from_secs(900), "another test kept the test model download");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let models = Arc::new(Models::new(&dir));
     for id in NEEDED {
         let started = Instant::now();
+        let mut downloading = false;
         loop {
             if models.path(id).is_ok() {
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stdout(),
+                    "tinyasr_choice: {id} installed after {:.2} s ({})",
+                    started.elapsed().as_secs_f32(),
+                    if downloading { "downloaded" } else { "already present" }
+                );
                 break;
             }
             assert!(started.elapsed() < Duration::from_secs(900), "{id} did not arrive");
+            if !downloading {
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stdout(),
+                    "tinyasr_choice: downloading {id} with Mercury's downloader into {}",
+                    dir.display()
+                );
+                downloading = true;
+            }
             // Another test process may be downloading. It holds the file until it is done.
             let listing = models.download(id).unwrap();
             assert!(listing.status != Status::Failed, "{id}: {:?}", listing.error);
@@ -62,6 +92,11 @@ fn installed(from: &Path, ids: &[&str]) -> tempfile::TempDir {
         for shared in SHARED {
             std::fs::copy(from.join("tinyasr").join(shared), dir.path().join("tinyasr").join(shared)).unwrap();
         }
+    }
+    // Every requested model must be usable in the new folder before a test starts.
+    let models = Models::new(dir.path());
+    for id in ids {
+        assert!(models.path(id).is_ok(), "{id} was copied from {} but is not installed in the test folder", from.display());
     }
     dir
 }

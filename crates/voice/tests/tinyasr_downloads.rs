@@ -174,3 +174,77 @@ async fn a_damaged_shared_file_is_downloaded_again_with_the_next_pack() {
     assert_eq!(status(&models, "tinyasr-fr-de"), (Status::Installed, None));
     assert!(shared_ok(dir.path()));
 }
+
+// A second downloader opens the partial file while the first one holds it. The first one finishes and moves that
+// file into place. The second one must not then download into the installed model. Needs no model files.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_downloader_that_waited_for_another_keeps_the_model_it_installed() {
+    use std::io::Write;
+    static CATALOG: [voice::models::Model; 1] = [voice::models::Model {
+        id: "small",
+        name: "Small",
+        file: "small.bin",
+        bytes: 16,
+        sha256: "0828e0d8b4d91bd523bbb3f540840443dff35c89733c3e8cd4e7f7975ebbd389",
+        english_only: false,
+        quality: 1,
+        speed: 1,
+    }];
+    let dir = tempfile::tempdir().unwrap();
+    let served = tempfile::tempdir().unwrap();
+    std::fs::write(served.path().join("small.bin"), b"bad model bytes!").unwrap();
+    let (base, seen) = server(served.path()).await;
+    let models = Models::from_source(dir.path(), &CATALOG, &base);
+
+    let part = dir.path().join("small.bin.part");
+    let mut first = std::fs::OpenOptions::new().create(true).append(true).open(&part).unwrap();
+    first.try_lock().unwrap();
+    models.download("small").unwrap();
+
+    // Wait until the second downloader has opened the partial file and is waiting for the lock.
+    let started = Instant::now();
+    loop {
+        let open = std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| std::fs::read_link(e.path()).ok())
+            .filter(|p| p == &part)
+            .count();
+        if open >= 2 {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "the second downloader did not open the partial file");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    first.write_all(b"good model bytes").unwrap();
+    let final_path = dir.path().join("small.bin");
+    std::fs::rename(&part, &final_path).unwrap();
+    drop(first);
+
+    // The listing already says installed, so wait until the second downloader lets go of the file.
+    let started = Instant::now();
+    loop {
+        let open = std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| std::fs::read_link(e.path()).ok())
+            .filter(|p| p == &final_path)
+            .count();
+        assert_eq!(
+            std::fs::read(&final_path).unwrap().len(),
+            16,
+            "the second downloader truncated the installed model"
+        );
+        assert!(seen.lock().unwrap().is_empty(), "the second downloader asked the server again");
+        if open == 0 {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "the second downloader did not finish");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(std::fs::read(&final_path).unwrap(), b"good model bytes");
+    assert!(models.path("small").is_ok());
+    assert!(seen.lock().unwrap().is_empty(), "the second downloader asked the server again");
+}
