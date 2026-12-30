@@ -193,6 +193,42 @@ fn a_router_whose_next_model_cannot_open_keeps_working_or_returns_an_error() {
     assert!(router.hear(&english, false).is_err());
 }
 
+#[test]
+fn a_failed_switch_to_another_language_uses_whisper_or_returns_an_error() {
+    let from = fixtures_blocking();
+    let english = common::SPEECH.decode(&english(5.0)).unwrap();
+    let french = french(5.0);
+    let damage = |dir: &Path| {
+        let path = dir.join("tinyasr").join("en-es-it-pt.tzf.gz");
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[1000] ^= 0xff;
+        std::fs::write(&path, bytes).unwrap();
+    };
+
+    // The French pack wrote the first piece. The English piece cannot be given to it.
+    let dir = installed(&from, &["tiny.en", "tinyasr-en-es-it-pt", "tinyasr-fr-de"]);
+    damage(dir.path());
+    let engine = Speech::new(Models::new(dir.path()));
+    let mut router = engine.open(ROUTE, "auto", voice::CancellationToken::new()).unwrap();
+    assert!(!router.hear(&french, true).unwrap().is_empty());
+    let heard = voice::engine::join(&router.hear(&english, false).unwrap());
+    let whisper = words(&engine, "tiny.en", "auto", &english);
+    assert_eq!(heard, whisper);
+    assert!(plain(&heard).contains("my fellow americans"), "{heard}");
+    drop(router);
+
+    // Without Whisper there is no compatible model, so the error is returned.
+    let dir = installed(&from, &["tinyasr-en-es-it-pt", "tinyasr-fr-de"]);
+    damage(dir.path());
+    let engine = Speech::new(Models::new(dir.path()));
+    let mut router = engine.open(ROUTE, "auto", voice::CancellationToken::new()).unwrap();
+    assert!(!router.hear(&french, true).unwrap().is_empty());
+    let failed = router.hear(&english, false);
+    assert!(failed.is_err(), "{failed:?}");
+    // The next French piece still opens the French pack again.
+    assert!(!router.hear(&french, true).unwrap().is_empty());
+}
+
 /// `fixtures` for a test that is not async.
 fn fixtures_blocking() -> PathBuf {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(fixtures())

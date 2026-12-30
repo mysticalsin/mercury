@@ -1091,9 +1091,39 @@ impl Router {
         Ok(Opened { key: key.clone(), listener })
     }
 
-    /// Moves to the listener for `key`. If it cannot be opened, the one in use keeps working; with none in use,
-    /// Whisper is tried; otherwise the error is returned. Never leaves the router without a usable listener
-    /// unless it returns an error.
+    /// Whether a listener opened for `previous` can write the piece that was routed to `next`.
+    fn can_write(&self, previous: &(String, String), next: &(String, String)) -> bool {
+        let used = previous.1.to_ascii_lowercase();
+        let wanted = next.1.to_ascii_lowercase();
+        let base = wanted.split('-').next().unwrap_or(&wanted);
+        if let Some(pack) = pack(&previous.0) {
+            if wanted == "auto" {
+                // Only another pack choosing its language is a comparable fallback.
+                return used == "auto" && is_pack(&next.0);
+            }
+            if used == "auto" {
+                return knows(pack, &wanted) || knows(pack, base);
+            }
+            // A fixed listener keeps its language and dialect.
+            return used == wanted;
+        }
+        self.whisper_can_write(&previous.0, &used, &wanted)
+    }
+
+    fn whisper_can_write(&self, model: &str, used: &str, wanted: &str) -> bool {
+        if wanted == "auto" {
+            return used == "auto";
+        }
+        let base = wanted.split('-').next().unwrap_or(wanted);
+        if self.speech.models.english_only(model) {
+            return base == "en";
+        }
+        (used == "auto" || used == wanted || used == base) && whisper_rs::get_lang_id(base).is_some()
+    }
+
+    /// Moves to the listener for `key`. If it cannot be opened, the one in use keeps working when it writes the
+    /// same language; otherwise Whisper is tried; otherwise the error is returned. Never leaves the router without
+    /// a usable listener unless it returns an error.
     fn switch(&mut self, key: (String, String)) -> Result<()> {
         if self.current.as_ref().is_some_and(|c| c.key == key) {
             return Ok(());
@@ -1108,16 +1138,20 @@ impl Router {
                 }
                 if let Some(previous) = previous {
                     // It was freed before the attempt, so open it again.
-                    let key = previous.key.clone();
+                    let before = previous.key.clone();
                     drop(previous);
-                    if let Ok(opened) = self.open(&key) {
+                    if self.can_write(&before, &key)
+                        && let Ok(opened) = self.open(&before)
+                    {
                         self.current = Some(opened);
                         return Ok(());
                     }
                 }
                 let whisper = self.speech.whisper_choice(&self.language);
                 match whisper {
-                    Some(whisper) if whisper != key.0 => {
+                    Some(whisper)
+                        if whisper != key.0
+                            && self.whisper_can_write(&whisper, &self.language.to_ascii_lowercase(), &key.1.to_ascii_lowercase()) => {
                         self.current = Some(self.open(&(whisper, self.language.clone())).map_err(|_| error)?);
                     }
                     _ => return Err(error),
@@ -1448,5 +1482,39 @@ mod bundled_routing_tests {
         assert_eq!(gone.status, crate::models::Status::Available);
         assert!(carried.path().join(tiny.file).is_file());
         assert!(speech.choose(None, "auto").is_err());
+    }
+}
+
+#[cfg(test)]
+mod switch_compatibility_tests {
+    use super::*;
+
+    #[test]
+    fn a_previous_listener_is_reused_only_for_a_language_it_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let speech = Speech::new(Models::new(dir.path()));
+        let router = Router {
+            quit: speech.quit.clone(),
+            speech,
+            language: "auto".into(),
+            expect: String::new(),
+            stop: CancellationToken::new(),
+            current: None,
+        };
+        let k = |m: &str, l: &str| (m.to_string(), l.to_string());
+        let fr = k("tinyasr-fr-de", "fr");
+        let en = k("tinyasr-en-es-it-pt", "en");
+        assert!(!router.can_write(&fr, &en));
+        assert!(!router.can_write(&fr, &k("tinyasr-fr-de", "de")));
+        assert!(!router.can_write(&fr, &k("tiny", "auto")));
+        assert!(router.can_write(&fr, &fr));
+        assert!(router.can_write(&k("tinyasr-en-ru-uk", "en"), &en));
+        assert!(router.can_write(&k("tinyasr-fr-de", "auto"), &fr));
+        assert!(!router.can_write(&k("tinyasr-fr-de", "auto"), &en));
+        assert!(!router.can_write(&k("tinyasr-ku", "ku-sorani"), &k("tinyasr-ku", "ku-kurmanji")));
+        assert!(router.can_write(&k("tiny.en", "auto"), &en));
+        assert!(!router.can_write(&k("tiny.en", "auto"), &fr));
+        assert!(router.can_write(&k("tiny", "auto"), &fr));
+        assert!(!router.can_write(&k("tiny", "auto"), &k("tinyasr-ku", "ku-sorani")));
     }
 }
