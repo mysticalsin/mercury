@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::engine::{Engine, Recognizer, Span};
 use crate::error::{Error, Result};
-use crate::models::{Model, Models};
+use crate::models::{Model, Models, CATALOGUE};
 
 /// The publisher's repository at a fixed revision, so a file cannot change under its checksum.
 pub const SOURCE: &str =
@@ -24,6 +24,18 @@ pub const REVISION: &str = "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239";
 
 /// Every TinyASR model id starts with this.
 pub const PREFIX: &str = "tinyasr-";
+
+/// Not a model: with no model named and the language `auto`, speech goes to whichever installed pack covers
+/// the language tinylid hears, piece by piece, and to Whisper otherwise. It is never listed or downloaded.
+pub const ROUTE: &str = "tinyasr-route";
+
+/// Below this probability tinylid's answer counts as unsure, and the piece goes to Whisper when one is installed.
+const SURE: f32 = 0.5;
+
+/// The language spoken, across every language tinylid knows, with how sure it is.
+fn detect_any(lid: &tinyasr::lid::Model, audio: &[f32]) -> Option<(String, f32)> {
+    lid.detect(audio, &[])
+}
 
 /// One language pack.
 pub struct Pack {
@@ -629,6 +641,8 @@ pub struct Speech {
     models: Arc<Models>,
     whisper: Arc<crate::engine::Whisper>,
     tiny: Mutex<Option<Cached>>,
+    /// tinylid with the shared VAD, for routing. Kept apart from the pack cache, which changes with the pack.
+    router_lid: Mutex<Option<Arc<tinyasr::lid::Model>>>,
     /// Cancelled by `close`. Listeners stop, and nothing opens afterwards.
     quit: CancellationToken,
     me: std::sync::Weak<Self>,
@@ -640,9 +654,56 @@ impl Speech {
             models: models.clone(),
             whisper: crate::engine::Whisper::new(models),
             tiny: Mutex::default(),
+            router_lid: Mutex::default(),
             quit: CancellationToken::new(),
             me: me.clone(),
         })
+    }
+
+    fn installed_packs(&self) -> Vec<&'static Pack> {
+        PACKS.iter().filter(|p| self.models.path(p.model.id).is_ok()).collect()
+    }
+
+    /// The Whisper model the old rules choose, when one is installed. Packs are left out, so an English-only
+    /// Whisper model is still the fallback for `auto`, as it was before any pack existed.
+    fn whisper_choice(&self, language: &str) -> Option<String> {
+        let installed = |english_ok: bool| {
+            CATALOGUE
+                .iter()
+                .find(|m| !is_pack(m.id) && (english_ok || !m.english_only) && self.models.path(m.id).is_ok())
+                .map(|m| m.id.to_string())
+        };
+        let foreign = !matches!(language, "en" | "auto");
+        let chosen = if language == "en" { installed(true) } else { installed(false).or_else(|| installed(true)) };
+        chosen.filter(|id| !(foreign && self.models.english_only(id)))
+    }
+
+    /// A stored routing choice, from a meeting recorded earlier. Without a pack it is the Whisper choice.
+    fn route_or_whisper(&self, language: &str) -> Result<String> {
+        if self.installed_packs().is_empty() {
+            self.models.choose(None, language)
+        } else if language == "auto" {
+            Ok(ROUTE.into())
+        } else {
+            self.choose(None, language)
+        }
+    }
+
+    /// tinylid for routing, loaded once.
+    fn router_lid(&self) -> Result<Arc<tinyasr::lid::Model>> {
+        let mut slot = self.router_lid.lock().expect("tinylid");
+        if let Some(lid) = slot.as_ref() {
+            return Ok(lid.clone());
+        }
+        let dir = folder(&self.models);
+        let failed = || Error::Failed("The TinyASR language detection model could not be loaded.".into());
+        let vad = unpack(&read_pinned(&dir.join(VAD.file), VAD.bytes, VAD.sha256)?)?;
+        let packed = read_pinned(&dir.join(LID.file), LID.bytes, LID.sha256)?;
+        let mut lid = tinyasr::lid::Model::from_bytes(&unpack(&packed)?).map_err(|_| failed())?;
+        lid.set_vad(&vad).map_err(|_| failed())?;
+        let lid = Arc::new(lid);
+        *slot = Some(lid.clone());
+        Ok(lid)
     }
 
     fn load(&self, pack: &'static Pack) -> Result<Arc<tinyasr::Models>> {
@@ -692,29 +753,55 @@ fn wrong_language(pack: &Pack) -> Error {
 
 impl Engine for Speech {
     fn choose(&self, model: Option<&str>, language: &str) -> Result<String> {
-        let chosen = self.models.choose(model, language)?;
-        if let Some(first) = pack(&chosen)
-            && !knows(first, language)
-        {
-            // The best installed model is a pack for other languages. When the person did not pick one,
-            // use an installed pack that knows this language, if there is one.
-            if model.is_none()
-                && let Some(other) = PACKS.iter().find(|p| knows(p, language) && self.models.path(p.model.id).is_ok())
-            {
-                return Ok(other.model.id.into());
+        if let Some(id) = model {
+            // An explicitly named model always wins.
+            if id == ROUTE {
+                return self.route_or_whisper(language);
             }
-            return Err(wrong_language(first));
+            let chosen = self.models.choose(Some(id), language)?;
+            if let Some(pack) = pack(&chosen)
+                && !knows(pack, language)
+            {
+                return Err(wrong_language(pack));
+            }
+            return Ok(chosen);
         }
-        Ok(chosen)
+        let installed = self.installed_packs();
+        if installed.is_empty() {
+            return self.models.choose(None, language);
+        }
+        if language == "auto" {
+            return Ok(ROUTE.into());
+        }
+        // A pack the person downloaded is preferred, when one of them knows the language.
+        if let Some(pack) = installed.iter().find(|p| knows(p, language)) {
+            return Ok(pack.model.id.into());
+        }
+        match self.whisper_choice(language) {
+            Some(whisper) => Ok(whisper),
+            // No Whisper model: the current choice, which refuses a pack that does not know the language.
+            None => {
+                let chosen = self.models.choose(None, language)?;
+                match pack(&chosen) {
+                    Some(pack) if !knows(pack, language) => Err(wrong_language(pack)),
+                    _ => Ok(chosen),
+                }
+            }
+        }
     }
 
     fn english_only(&self, model: &str) -> bool {
-        self.models.english_only(model)
+        // Routing uses Whisper only when it hears a language no installed pack covers, so it is not English only.
+        model != ROUTE && self.models.english_only(model)
     }
 
     fn open(&self, model: &str, language: &str, stop: CancellationToken) -> Result<Box<dyn Recognizer>> {
         if self.quit.is_cancelled() || stop.is_cancelled() {
             return Err(Error::Cancelled);
+        }
+        if model == ROUTE {
+            let speech = self.me.upgrade().ok_or_else(|| Error::Failed("The speech engine stopped.".into()))?;
+            return Ok(Box::new(Router { speech, language: language.into(), expect: String::new(), stop, quit: self.quit.clone(), inner: None, key: None }));
         }
         let Some(pack) = pack(model) else {
             return self.whisper.open(model, language, stop);
@@ -732,6 +819,7 @@ impl Engine for Speech {
     fn close(&self) {
         self.quit.cancel();
         *self.tiny.lock().expect("tinyasr") = None;
+        *self.router_lid.lock().expect("tinylid") = None;
         self.whisper.close();
     }
 }
@@ -860,8 +948,8 @@ mod tests {
         assert_eq!(speech.choose(None, "fr").unwrap(), "tinyasr-fr-de");
         assert_eq!(speech.choose(None, "de").unwrap(), "tinyasr-fr-de");
         assert_eq!(speech.choose(None, "am").unwrap(), "tinyasr-am");
-        // Automatic keeps the best installed pack; tinylid then picks among its languages.
-        assert_eq!(speech.choose(None, "auto").unwrap(), "tinyasr-am");
+        // Automatic routes each piece to the installed pack that covers the language tinylid hears.
+        assert_eq!(speech.choose(None, "auto").unwrap(), ROUTE);
         // A pack the person picked is kept, and refused when it does not know the language.
         assert!(speech.choose(Some("tinyasr-am"), "fr").is_err());
         assert_eq!(speech.choose(Some("tinyasr-fr-de"), "fr").unwrap(), "tinyasr-fr-de");
@@ -892,5 +980,188 @@ mod shutdown_tests {
         assert!(matches!(listener.hear(&silence, false), Err(Error::Cancelled)));
         assert!(matches!(speech.open("tinyasr-fr-de", "fr", CancellationToken::new()), Err(Error::Cancelled)));
         assert!(matches!(speech.open("tiny", "fr", CancellationToken::new()), Err(Error::Cancelled)));
+    }
+}
+
+/// Sends each piece of speech to the installed pack that covers the language tinylid hears in it, and to
+/// Whisper otherwise. Used when no model is named and the language is `auto`.
+struct Router {
+    speech: Arc<Speech>,
+    language: String,
+    expect: String,
+    stop: CancellationToken,
+    quit: CancellationToken,
+    inner: Option<Box<dyn Recognizer>>,
+    /// The model and language the inner listener was opened for.
+    key: Option<(String, String)>,
+}
+
+impl Router {
+    fn cancelled(&self) -> bool {
+        self.stop.is_cancelled() || self.quit.is_cancelled()
+    }
+
+    /// The model and language for this piece.
+    fn target(&self, audio: &[f32]) -> Result<(String, String)> {
+        let installed = self.speech.installed_packs();
+        let whisper = self.speech.whisper_choice(&self.language);
+        let fallback = |installed: &[&'static Pack]| -> Result<(String, String)> {
+            match &whisper {
+                Some(whisper) => Ok((whisper.clone(), self.language.clone())),
+                // No Whisper model: the first installed pack, which picks among its own languages.
+                None => installed
+                    .first()
+                    .map(|p| (p.model.id.to_string(), "auto".to_string()))
+                    .ok_or_else(|| Error::Conflict("Download a speech model first.".into())),
+            }
+        };
+        if installed.is_empty() {
+            return fallback(&installed);
+        }
+        let heard = match self.speech.router_lid() {
+            Ok(lid) => detect_any(&lid, audio),
+            // Without language detection, Whisper can still tell the language itself.
+            Err(_) if whisper.is_some() => return fallback(&installed),
+            Err(error) => return Err(error),
+        };
+        let Some((code, sure)) = heard else {
+            return fallback(&installed);
+        };
+        if sure < SURE {
+            return fallback(&installed);
+        }
+        let base = code.split('-').next().unwrap_or(&code).to_ascii_lowercase();
+        match installed.iter().find(|p| knows(p, &base)) {
+            Some(pack) => {
+                let lang = code_for(pack, &base).map_or_else(|| base.clone(), str::to_string);
+                Ok((pack.model.id.to_string(), lang))
+            }
+            None => fallback(&installed),
+        }
+    }
+}
+
+impl Recognizer for Router {
+    fn expect(&mut self, words: &str) {
+        self.expect = words.into();
+        if let Some(inner) = self.inner.as_mut() {
+            inner.expect(words);
+        }
+    }
+
+    fn hear(&mut self, audio: &[f32], draft: bool) -> Result<Vec<Span>> {
+        if self.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let key = self.target(audio)?;
+        if self.key.as_ref() != Some(&key) {
+            // Free the previous pack before loading the next.
+            self.inner = None;
+            let mut inner = self.speech.open(&key.0, &key.1, self.stop.clone())?;
+            if !self.expect.is_empty() {
+                inner.expect(&self.expect);
+            }
+            self.inner = Some(inner);
+            self.key = Some(key);
+        }
+        self.inner.as_mut().expect("listener").hear(audio, draft)
+    }
+}
+
+#[cfg(test)]
+mod choice_tests {
+    use super::*;
+
+    /// A models folder with the given models "installed" (files of the published size).
+    fn with(ids: &[&str]) -> (tempfile::TempDir, Arc<Speech>) {
+        let dir = tempfile::tempdir().unwrap();
+        for id in ids {
+            let model = CATALOGUE_FOR_TESTS.iter().find(|m| m.id == *id).unwrap_or_else(|| panic!("{id}"));
+            let path = dir.path().join(model.file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::File::create(path).unwrap().set_len(model.bytes).unwrap();
+        }
+        if ids.iter().any(|id| is_pack(id)) {
+            std::fs::create_dir_all(dir.path().join("tinyasr")).unwrap();
+            for shared in SHARED {
+                std::fs::File::create(dir.path().join("tinyasr").join(shared.file)).unwrap().set_len(shared.bytes).unwrap();
+            }
+        }
+        let speech = Speech::new(Models::new(dir.path()));
+        (dir, speech)
+    }
+
+    static CATALOGUE_FOR_TESTS: std::sync::LazyLock<Vec<Model>> = std::sync::LazyLock::new(|| crate::models::CATALOGUE.clone());
+
+    #[test]
+    fn with_no_pack_installed_the_choice_is_unchanged() {
+        let (_dir, speech) = with(&["tiny"]);
+        for language in ["auto", "en", "fr"] {
+            assert_eq!(speech.choose(None, language).unwrap(), "tiny", "{language}");
+        }
+        assert_eq!(speech.choose(Some("tiny"), "fr").unwrap(), "tiny");
+    }
+
+    #[test]
+    fn a_downloaded_pack_is_preferred_when_no_model_is_named() {
+        // As with the bundled Whisper tiny of the release app: Whisper is always installed.
+        let (_dir, speech) = with(&["tiny", "tinyasr-fr-de"]);
+        assert_eq!(speech.choose(None, "fr").unwrap(), "tinyasr-fr-de");
+        assert_eq!(speech.choose(None, "de").unwrap(), "tinyasr-fr-de");
+        // English is not in the French pack, so Whisper stays.
+        assert_eq!(speech.choose(None, "en").unwrap(), "tiny");
+        // Automatic routes piece by piece.
+        assert_eq!(speech.choose(None, "auto").unwrap(), ROUTE);
+        // An explicit choice wins, Whisper or pack.
+        assert_eq!(speech.choose(Some("tiny"), "fr").unwrap(), "tiny");
+        assert_eq!(speech.choose(Some("tinyasr-fr-de"), "auto").unwrap(), "tinyasr-fr-de");
+        assert!(speech.choose(Some("tinyasr-fr-de"), "en").is_err());
+    }
+
+    #[test]
+    fn two_packs_each_take_their_own_language() {
+        let (_dir, speech) = with(&["tiny", "tinyasr-en-es-it-pt", "tinyasr-fr-de"]);
+        assert_eq!(speech.choose(None, "en").unwrap(), "tinyasr-en-es-it-pt");
+        assert_eq!(speech.choose(None, "fr").unwrap(), "tinyasr-fr-de");
+        assert_eq!(speech.choose(None, "ja").unwrap(), "tiny");
+        assert_eq!(speech.choose(None, "auto").unwrap(), ROUTE);
+        // A stored routing choice is kept while a pack is installed.
+        assert_eq!(speech.choose(Some(ROUTE), "auto").unwrap(), ROUTE);
+        assert!(!speech.english_only(ROUTE));
+    }
+
+    #[test]
+    fn deleting_every_pack_returns_to_whisper() {
+        let (dir, speech) = with(&["tiny", "tinyasr-fr-de"]);
+        assert_eq!(speech.choose(None, "auto").unwrap(), ROUTE);
+        std::fs::remove_file(dir.path().join("tinyasr").join("fr-de.tzf.gz")).unwrap();
+        assert_eq!(speech.choose(None, "auto").unwrap(), "tiny");
+        assert_eq!(speech.choose(None, "fr").unwrap(), "tiny");
+        assert_eq!(speech.choose(Some(ROUTE), "auto").unwrap(), "tiny");
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+
+    #[test]
+    fn an_english_only_whisper_model_stays_the_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        for id in ["tiny.en", "tinyasr-fr-de"] {
+            let model = CATALOGUE.iter().find(|m| m.id == id).unwrap();
+            let path = dir.path().join(model.file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::File::create(path).unwrap().set_len(model.bytes).unwrap();
+        }
+        for shared in SHARED {
+            std::fs::File::create(dir.path().join("tinyasr").join(shared.file)).unwrap().set_len(shared.bytes).unwrap();
+        }
+        let speech = Speech::new(Models::new(dir.path()));
+        assert_eq!(speech.whisper_choice("auto").as_deref(), Some("tiny.en"));
+        assert_eq!(speech.whisper_choice("en").as_deref(), Some("tiny.en"));
+        assert_eq!(speech.whisper_choice("fr"), None);
+        assert_eq!(speech.choose(None, "fr").unwrap(), "tinyasr-fr-de");
+        assert_eq!(speech.choose(None, "auto").unwrap(), ROUTE);
     }
 }

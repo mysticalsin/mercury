@@ -12,6 +12,14 @@ const LANGUAGES = [
   ["de", "German"],
 ] as const;
 
+function languageName(code: string): string {
+  try {
+    return new Intl.DisplayNames(["en"], { type: "language" }).of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
 /** Which language is spoken and which model writes it, for recordings and files. */
 export function SpeechChoice() {
   const [language, setLanguage] = useKept("meeting.language");
@@ -23,6 +31,16 @@ export function SpeechChoice() {
       () => {},
     );
   }, []);
+  // The languages of installed TinyASR packs, besides the six above, so those packs can be asked for by language.
+  const extra = [
+    ...new Set(
+      installed
+        .filter((one) => one.id.startsWith("tinyasr-"))
+        .flatMap((one) => one.id.slice("tinyasr-".length).split("-")),
+    ),
+  ]
+    .filter((code) => !LANGUAGES.some(([known]) => known === code))
+    .map((code) => [code, languageName(code)] as const);
   const chosen = installed.filter((one) => one.id === model);
   const usable = chosen.length ? chosen : installed;
   // Such a model cannot tell which language is spoken, so a recording would be refused.
@@ -32,7 +50,7 @@ export function SpeechChoice() {
       <label>
         Language spoken{" "}
         <select className="input" value={language || "auto"} onChange={(e) => setLanguage(e.target.value)}>
-          {LANGUAGES.map(([code, name]) => (
+          {[...LANGUAGES, ...extra].map(([code, name]) => (
             <option key={code} value={code}>
               {name}
             </option>

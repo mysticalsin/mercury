@@ -14,16 +14,31 @@ same list, downloaded only when a person asks, with the same download consent as
 
 - `Voice::open` uses `tinyasr::Speech`. It reads a pack with TinyASR and every other model with Whisper, so dictation,
   meetings and file transcription all reach TinyASR through the same engine.
-- Each pack is listed as `tinyasr-<pack>` and stored in `models/tinyasr/`. The 38 packs come after every Whisper model,
-  so "Best installed" stays a Whisper model whenever one is installed.
+- Each pack is listed as `tinyasr-<pack>` and stored in `models/tinyasr/`. The 38 packs come after every Whisper model
+  in the list.
 - A pack also needs two shared files, `silero_vad.onnx.gz` and `tinylid.bin.gz`. Downloading a pack fetches the ones
   missing or damaged. One lock file, `models/tinyasr/.shared.lock`, lets one download or deletion touch them at a time.
   Deleting a pack keeps them while another pack is installed or downloading, and removes them with the last pack.
 - Every file is checked against its published size and SHA-256 before use, and again when it is loaded. Unpacking a
   gzip file stops at 256 MiB and refuses anything larger.
-- Language: a pack reads only its own languages. With no model picked, the best installed pack gives way to an
-  installed pack that knows the chosen language. `auto` lets `tinylid` pick among the pack's own languages.
+- Which model hears, when no model is named (dictation from `listen()`, meetings and files on "Best installed"):
+  - No pack installed: exactly as before, the best installed Whisper model.
+  - A language is named: an installed pack that knows it, otherwise the Whisper model the old rules choose.
+  - `auto`: the choice is `tinyasr-route`, which is not a model and is never listed. For each piece of speech,
+    tinylid names the language across all the languages it knows (79 labels), independently of any pack. If it is
+    at least half sure and an installed pack covers that language, that pack writes the piece in that language.
+    Otherwise the piece goes to Whisper when a Whisper model is installed, and to the first installed pack if not.
+    Each piece is routed on its own audio, so nothing is held back, drafts included, and a conversation that
+    switches between English and French is routed piece by piece. A piece too short to identify falls back to Whisper.
+  - A model named explicitly always wins.
+- A meeting stores the choice it started with. A stored `tinyasr-route` is routed again when the recording is
+  recovered, or becomes the Whisper choice if every pack was deleted.
+- Back to Whisper: delete the pack in the speech model dialog (Delete beside an installed pack). With no pack
+  installed, everything is as before. Naming a Whisper model in the meeting's Speech model list also keeps Whisper.
+- Language: a pack reads only its own languages. `auto` on a pack the person picked lets `tinylid` pick among that
+  pack's own languages.
 - The desktop speech model dialog lists the Whisper models first and folds the packs under "TinyASR language packs".
+  The meeting language list adds the languages of installed packs to its six languages.
 
 ## Small local sample
 
@@ -59,7 +74,8 @@ with `auto`. Revisit if the app learns the person's language before the first di
 
 ```bash
 # Put the pinned files, fetched with curl and checked by SHA-256, in one folder:
-# ggml-tiny.en.bin, en-es-it-pt.tzf.gz, fr-de.tzf.gz, silero_vad.onnx.gz, tinylid.bin.gz
+# ggml-tiny.en.bin and ggml-tiny.bin, fleurs3.wav (French), and in tinyasr/: en-es-it-pt.tzf.gz, fr-de.tzf.gz,
+# silero_vad.onnx.gz, tinylid.bin.gz. The download tests read the packs at the root of the folder.
 MERCURY_TEST_MODELS=<folder> timeout 1500 cargo test -p voice -- --test-threads=2
 ```
 

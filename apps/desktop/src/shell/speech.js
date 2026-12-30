@@ -5,7 +5,8 @@ import {$,h,on,button,dialog,fail} from './ui.js'
 const busy=model=>model.status==='downloading'||model.status==='verifying'
 function row(model){
   const size=Math.round(model.bytes/1e6)+' MB'+(model.englishOnly?' · English only':'')
-  const control=model.status==='installed'?'<span class="setting-value">Installed</span>':
+  // A downloaded TinyASR pack is preferred when no model is chosen. Deleting it returns dictation to Whisper.
+  const control=model.status==='installed'?(model.id.startsWith('tinyasr-')?`<span class="setting-value">Installed</span> ${button('Delete','speech-delete',model.id,'quiet',`aria-label="Delete ${h(model.name)}"`)}`:'<span class="setting-value">Installed</span>'):
     busy(model)?button('Stop','speech-stop',model.id,'quiet'):button('Download','speech-download',model.id,'btn',`aria-label="Download ${h(model.name)}"`)
   return `<div class="line"><div class="fill"><strong>${h(model.name)}</strong><small>${size}</small>
     ${busy(model)?`<progress aria-label="${h(model.name)}" value="${model.downloaded}" max="${model.bytes}"></progress>`:''}
@@ -26,13 +27,13 @@ async function show(box){
   if(models.some(busy))timer=setTimeout(()=>show(box).catch(fail),800)
 }
 export function speechSetup(){
-  const form=dialog('Speech model',`<p class="dialog-hint">Dictation turns speech into text on this computer. Download one model once, then start dictating.</p>
+  const form=dialog('Speech model',`<p class="dialog-hint">Dictation turns speech into text on this computer. Download one model once, then start dictating. When no model is chosen, a downloaded TinyASR pack is used for the languages it knows. Delete the pack to use Whisper again.</p>
     <div class="speech-models stack" aria-live="polite">Checking…</div>`,{form:false,width:460})
   packsOpen=undefined
   form.addEventListener('toggle',event=>{if(event.target.matches?.('.speech-packs'))packsOpen=event.target.open},true)
   show($('.speech-models',form)).catch(fail)
 }
-for(const [command,act] of [['speech-download',speech.download],['speech-stop',speech.stopDownload]])
+for(const [command,act] of [['speech-download',speech.download],['speech-stop',speech.stopDownload],['speech-delete',speech.deleteModel]])
   on(command,async id=>{
     await act(id)
     const box=$('#dialog[open] .speech-models')
