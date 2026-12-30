@@ -71,7 +71,13 @@ fn a_recogniser_that_breaks_ends_with_a_message_and_keeps_the_sound() {
     let id = meetings.start(Options::default()).unwrap().id;
     let said = [tone(16_000, 2.0, 0.2), tone(16_000, 3.0, 0.0)].concat();
     meetings.append(&id, Speaker::You, SPEECH, &said, None).unwrap();
-    meetings.stop(&id).unwrap();
+    // The recogniser can fail, and end the recording, before stop is called. Stop then says the recording
+    // has ended, which is right: the outcome below is the same either way.
+    match meetings.stop(&id) {
+        Ok(_) => {}
+        Err(Error::Conflict(why)) if why == "This recording has ended." => {}
+        Err(other) => panic!("stop: {other}"),
+    }
     let state = ended(&meetings, &id);
     assert_eq!(state.status, Status::Failed);
     assert!(state.error.as_deref().is_some_and(|why| why.contains("Speech recognition stopped")), "{:?}", state.error);
