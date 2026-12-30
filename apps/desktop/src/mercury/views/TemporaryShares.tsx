@@ -1,11 +1,12 @@
 import { Check, Clock, Copy, Lock, Share2 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useKept } from "../kept";
 import { client, type CreateShareGrantResponse, type NoteItem, type PublicShareGrant } from "../api/client";
 
 /** Lends a few notes to one program on this computer for a quarter of an hour at most. */
 export function TemporaryShares({ notes, say }: { notes: NoteItem[]; say: (msg: string) => void }) {
   const [shareGrants, setShareGrants] = useState<PublicShareGrant[]>([]);
-  const [shareClientName, setShareClientName] = useState("");
+  const [shareClientName, setShareClientName] = useKept("share.client");
   const [shareNoteIds, setShareNoteIds] = useState<string[]>([]);
   const [shareTtlMinutes, setShareTtlMinutes] = useState(15);
   const [creatingShare, setCreatingShare] = useState(false);

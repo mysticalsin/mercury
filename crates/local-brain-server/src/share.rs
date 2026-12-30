@@ -362,13 +362,14 @@ async fn read_shared_notes(
 
     let fetch_ids = target_ids.clone();
     let expected_vault_check = expected_vault.clone();
+    let read_vault = vault.clone();
     let notes: Vec<Value> = tokio::task::spawn_blocking(move || {
         // Re-verify the active vault didn't switch while dispatching the blocking read.
-        if canonical_vault(vault.root()) != expected_vault_check {
+        if canonical_vault(read_vault.root()) != expected_vault_check {
             return Err(Fault::new(StatusCode::UNAUTHORIZED, INVALID_SHARE_MSG));
         }
         let mut out = Vec::new();
-        let vault = vault.for_assistants().only(&choices);
+        let vault = read_vault.for_assistants().only(&choices);
         for id in &fetch_ids {
             // Re-verify on every read: if a note was locked or deleted since sharing, exclude it immediately.
             if let Ok(note) = vault.note(id)
@@ -409,13 +410,18 @@ async fn read_shared_notes(
         grant.reads += 1;
         grant.audit.push(ShareAuditEntry {
             at: now_after.to_rfc3339(),
-            note_ids: returned_ids,
+            note_ids: returned_ids.clone(),
         });
         if grant.audit.len() > 50 {
             let drop_n = grant.audit.len() - 50;
             grant.audit.drain(0..drop_n);
         }
     }
+    // The note's own reader history, under the named client. The grant id is the run, so repeated
+    // reads of the same grant add no new rows (INSERT OR IGNORE). The token is never recorded.
+    vault
+        .record_reads(&client_name, "share", Some(&grant_id), "note", &returned_ids)
+        .map_err(|why| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, why))?;
     app.audit_for_tenant(
         &grant_tenant_id,
         &format!("share:{client_name}"),

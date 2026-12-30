@@ -5,6 +5,7 @@ import { DropOrb } from "../mercury/components/DropOrb";
 import { RecallView } from "../mercury/views/RecallView";
 import { TemporaryShares } from "../mercury/views/TemporaryShares";
 import { TodayView } from "../mercury/views/TodayView";
+import { keep } from "../mercury/kept";
 import { WritingStyleView } from "../mercury/views/WritingStyleView";
 
 const OVERVIEW = {
@@ -65,6 +66,7 @@ function makeNotes(count: number, lockedCount = 0): NoteItem[] {
 describe("Codex review fixes for the restored Field Guide", () => {
   beforeEach(() => {
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    for (const key of ["style.draft", "style.result", "today.capture", "recall.query", "share.client"]) keep(key, "");
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -306,5 +308,50 @@ describe("Codex review fixes for the restored Field Guide", () => {
     expect(say.mock.calls[0][0]).toContain("Disk full");
     expect(onRefresh).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it("Writing style keeps an unsaved draft and its adapted result across a tab change", async () => {
+    keep("style.draft", "");
+    keep("style.result", "");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input).includes("/api/style/adapt")) {
+        return okJson({ ok: true, profile: { sampleCount: 1, maxSamples: 12, tone: "direct", avgWordsPerSentence: 10, avgSentencesPerParagraph: 2, usesBullets: false, usesHeadings: false, usesContractions: false, usesFirstPerson: false, signatureWords: [], guidance: [], sourceIds: [] }, result: { original: "Ship it", adapted: "Ship it now.", changes: ["Added now."], sampleCount: 1, tone: "direct" } });
+      }
+      return okJson({ ok: true, profile: { sampleCount: 1, maxSamples: 12, tone: "direct", avgWordsPerSentence: 10, avgSentencesPerParagraph: 2, usesBullets: false, usesHeadings: false, usesContractions: false, usesFirstPerson: false, signatureWords: [], guidance: [], sourceIds: [] } });
+    });
+    const overview = { ...OVERVIEW, notes: makeNotes(2) } as unknown as VaultOverview;
+    const first = render(<WritingStyleView overview={overview} onOpenNote={vi.fn()} onRefresh={vi.fn()} say={vi.fn()} />);
+    const box = await screen.findByTestId("lb-style-draft-input");
+    fireEvent.change(box, { target: { value: "Unsaved draft about the harbour" } });
+    first.unmount();
+    render(<WritingStyleView overview={overview} onOpenNote={vi.fn()} onRefresh={vi.fn()} say={vi.fn()} />);
+    expect(await screen.findByTestId("lb-style-draft-input")).toHaveValue("Unsaved draft about the harbour");
+  });
+
+  it("Today, Recall and Temporary shares keep unsaved text across a tab change", async () => {
+    keep("today.capture", "");
+    keep("recall.query", "");
+    keep("share.client", "");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => okJson({ ok: true, grants: [], results: [] }));
+    const today = render(<TodayView overview={OVERVIEW} motionMode="reduced" onOpenNote={vi.fn()} onNavigate={vi.fn()} onAskMind={vi.fn()} onRefresh={vi.fn()} say={vi.fn()} />);
+    const capture = today.container.querySelector(".today-capture-row input, .today-capture-row textarea") as HTMLInputElement;
+    fireEvent.change(capture, { target: { value: "Call the harbour office" } });
+    today.unmount();
+    const todayAgain = render(<TodayView overview={OVERVIEW} motionMode="reduced" onOpenNote={vi.fn()} onNavigate={vi.fn()} onAskMind={vi.fn()} onRefresh={vi.fn()} say={vi.fn()} />);
+    expect((todayAgain.container.querySelector(".today-capture-row input, .today-capture-row textarea") as HTMLInputElement).value).toBe("Call the harbour office");
+    todayAgain.unmount();
+
+    const recall = render(<RecallView overview={OVERVIEW} onOpenNote={vi.fn()} onAskMind={vi.fn()} go={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Search Recall"), { target: { value: "harbour" } });
+    recall.unmount();
+    const recallAgain = render(<RecallView overview={OVERVIEW} onOpenNote={vi.fn()} onAskMind={vi.fn()} go={vi.fn()} />);
+    expect(screen.getByLabelText("Search Recall")).toHaveValue("harbour");
+    recallAgain.unmount();
+
+    const shares = render(<TemporaryShares notes={[]} say={vi.fn()} />);
+    fireEvent.change(screen.getByTestId("lb-share-client-input"), { target: { value: "Cursor" } });
+    shares.unmount();
+    render(<TemporaryShares notes={[]} say={vi.fn()} />);
+    expect(screen.getByTestId("lb-share-client-input")).toHaveValue("Cursor");
   });
 });

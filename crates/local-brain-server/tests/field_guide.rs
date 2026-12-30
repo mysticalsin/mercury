@@ -339,3 +339,30 @@ async fn quarantined_attached_file_never_reaches_the_model() {
     assert!(!field_sent.contains("SECRET_INJECTION_9921"), "explicit attachment leaked: {field_sent}");
     assert!(field_sent.contains("held back"), "explicit attachment not quarantined: {field_sent}");
 }
+
+#[tokio::test]
+async fn share_reads_are_recorded_in_the_note_reader_history_once_per_grant_without_the_token() {
+    let (_dir, base, http) = start_vault_server().await;
+    let note: Value = http
+        .post(format!("{base}/api/notes"))
+        .json(&json!({ "title": "Shared plan", "body": "Harbour lighting.", "folder": "Notes" }))
+        .send().await.unwrap().json().await.unwrap();
+    let id = note["id"].as_str().or_else(|| note["note"]["id"].as_str()).expect("note id").to_string();
+    let created: Value = http
+        .post(format!("{base}/api/share/grants"))
+        .json(&json!({ "clientName": "Codex Reader", "noteIds": [id], "ttlMinutes": 15 }))
+        .send().await.unwrap().json().await.unwrap();
+    let token = created["token"].as_str().expect("token").to_string();
+    for _ in 0..3 {
+        let read = http.get(format!("{base}/api/share/read")).bearer_auth(&token).send().await.unwrap();
+        assert_eq!(read.status().as_u16(), 200);
+    }
+    let readers: Value = http
+        .get(format!("{base}/api/notes/{id}/readers"))
+        .send().await.unwrap().json().await.unwrap();
+    let list = readers["readers"].as_array().expect("readers");
+    let mine: Vec<&Value> = list.iter().filter(|r| r["reader"] == "Codex Reader").collect();
+    assert_eq!(mine.len(), 1, "repeated reads of one grant must coalesce: {readers}");
+    assert_eq!(mine[0]["via"], "share");
+    assert!(!readers.to_string().contains(&token), "token recorded: {readers}");
+}

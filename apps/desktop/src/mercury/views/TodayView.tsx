@@ -1,3 +1,4 @@
+import { useKept } from "../kept";
 import {
   ArrowRight,
   CheckCircle2,
@@ -43,7 +44,7 @@ export function TodayView({
   say,
   host,
 }: TodayViewProps) {
-  const [capture, setCapture] = useState("");
+  const [capture, setCapture] = useKept("today.capture");
   const [captureKind, setCaptureKind] = useState<"note" | "task" | "ask">("note");
   const [busy, setBusy] = useState(false);
 

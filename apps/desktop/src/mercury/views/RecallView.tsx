@@ -1,5 +1,6 @@
 import { FileText, Search, SlidersHorizontal } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { useKept } from "../kept";
 import { client, type SearchHit, type VaultOverview } from "../api/client";
 import { sourceRoute } from "../places";
 
@@ -11,7 +12,7 @@ interface RecallViewProps {
 }
 
 export function RecallView({ overview, onOpenNote, onAskMind, go }: RecallViewProps) {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useKept("recall.query");
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [elapsedMs, setElapsedMs] = useState<number | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);

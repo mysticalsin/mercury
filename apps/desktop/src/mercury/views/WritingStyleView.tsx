@@ -10,6 +10,7 @@ import {
   Volume2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useKept } from "../kept";
 import {
   client,
   type AdaptedDraft,
@@ -44,9 +45,18 @@ export function WritingStyleView({ overview, onRefresh, onOpenNote, say }: Writi
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useKept("style.draft");
   const [adapting, setAdapting] = useState(false);
-  const [result, setResult] = useState<AdaptedDraft | null>(null);
+  const [keptResult, setKeptResult] = useKept("style.result");
+  const result = useMemo<AdaptedDraft | null>(() => {
+    if (!keptResult) return null;
+    try {
+      return JSON.parse(keptResult) as AdaptedDraft;
+    } catch {
+      return null;
+    }
+  }, [keptResult]);
+  const setResult = (next: AdaptedDraft | null) => setKeptResult(next ? JSON.stringify(next) : "");
   const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [savingNote, setSavingNote] = useState(false);
