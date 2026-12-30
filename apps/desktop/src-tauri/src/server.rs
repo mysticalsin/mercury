@@ -302,7 +302,8 @@ mod tests {
 
     fn rerun(case: &str, url: Option<&str>, notes: Option<&std::path::Path>) -> std::process::Output {
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-        command.args(["development_notes_case", "--exact", "--nocapture"]);
+        const TEST: &str = "server::tests::development_notes_case";
+        command.args([TEST, "--exact", "--nocapture", "--color=never"]);
         command.env("MERCURY_DEV_NOTES_CASE", case);
         match url {
             Some(url) => command.env("MERCURY_DEV_URL", url),
@@ -312,7 +313,17 @@ mod tests {
             Some(notes) => command.env("MERCURY_DEV_NOTES", notes),
             None => command.env_remove("MERCURY_DEV_NOTES"),
         };
-        command.output().unwrap()
+        let output = command.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let ran = stdout.lines().filter(|line| *line == "running 1 test").count();
+        let named = format!("test {TEST} ... ok");
+        let passed = stdout.lines().filter(|line| line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;")).count();
+        assert!(
+            output.status.success() && ran == 1 && passed == 1 && stdout.lines().filter(|line| *line == named).count() == 1,
+            "case {case}: expected exactly {TEST} to run and pass\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        output
     }
 
     #[test]
