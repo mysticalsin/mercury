@@ -73,6 +73,8 @@ export function DropOrb({ onRefresh, onAskMind, onOpenNote, say }: DropOrbProps)
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  /** The Store note already created for the staged file, kept if attaching the file then fails. */
+  const pendingStoreNote = useRef<string | null>(null);
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
@@ -100,6 +102,7 @@ export function DropOrb({ onRefresh, onAskMind, onOpenNote, say }: DropOrbProps)
       return;
     }
     setError(null);
+    pendingStoreNote.current = null;
     setFile(picked);
     setTitle(picked.name);
     if (destination === "todo") setDestination("note");
@@ -127,6 +130,7 @@ export function DropOrb({ onRefresh, onAskMind, onOpenNote, say }: DropOrbProps)
   };
 
   const clearStage = () => {
+    pendingStoreNote.current = null;
     setText("");
     setFile(null);
     setTitle("");
@@ -185,20 +189,30 @@ export function DropOrb({ onRefresh, onAskMind, onOpenNote, say }: DropOrbProps)
       }
 
       if (file) {
-        const created = await client.upsertNote({
+        if (file.size === 0) {
+          setError('"' + file.name + '" is empty, so it cannot be stored as an attachment. Nothing was saved.');
+          return;
+        }
+        const createdId = pendingStoreNote.current
+          ? pendingStoreNote.current
+          : (
+              await client.upsertNote({
           title: resolvedTitle,
           body: `${text.trim() ? `${text.trim()}\n\n` : ""}Stored locally via Mercury Drop Orb.\n\n- File: \`${file.name}\`\n- Type: \`${file.type || "application/octet-stream"}\`\n- Size: ${Math.max(1, Math.round(file.size / 1024))} KB\n`,
           folder: "Store",
           category: file.type.startsWith("image/") ? "photo" : "file",
           tags: ["drop-orb", "store"],
-        });
+              })
+            ).note.id;
+        pendingStoreNote.current = createdId;
         const b64 = await fileToBase64(file);
-        await client.addAttachment(created.note.id, file.name, file.type || "application/octet-stream", b64);
+        await client.addAttachment(createdId, file.name, file.type || "application/octet-stream", b64);
+        pendingStoreNote.current = null;
         say(`Saved "${file.name}" in Store`);
         clearStage();
         setOpen(false);
         onRefresh();
-        onOpenNote(created.note.id);
+        onOpenNote(createdId);
         return;
       }
 

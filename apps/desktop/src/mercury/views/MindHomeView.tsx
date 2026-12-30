@@ -221,11 +221,13 @@ export function MindHomeView({
 
   useEffect(() => {
     if (pendingPrompt && pendingPrompt.trim()) {
+      // Ask is still answering. Keep the handoff until it can be sent, instead of dropping it.
+      if (asking) return;
       const q = pendingPrompt;
       onConsumePendingPrompt?.();
       void submitAsk(q);
     }
-  }, [pendingPrompt]);
+  }, [pendingPrompt, asking]);
 
   const quickCaptureNote = async () => {
     const title = captureTitle.trim();

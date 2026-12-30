@@ -7,6 +7,7 @@ import { TemporaryShares } from "../mercury/views/TemporaryShares";
 import { TodayView } from "../mercury/views/TodayView";
 import { keep } from "../mercury/kept";
 import { WritingStyleView } from "../mercury/views/WritingStyleView";
+import { MindHomeView } from "../mercury/views/MindHomeView";
 
 const OVERVIEW = {
   workspace_path: "/tmp/mercury-test",
@@ -15,6 +16,8 @@ const OVERVIEW = {
   notes: [],
   tasks: [],
   meetings: [],
+  skills: [],
+  insights: { insights: [], generated_at: "" },
   graph: { nodes: [], edges: [] },
 } as unknown as VaultOverview;
 
@@ -353,5 +356,80 @@ describe("Codex review fixes for the restored Field Guide", () => {
     shares.unmount();
     render(<TemporaryShares notes={[]} say={vi.fn()} />);
     expect(screen.getByTestId("lb-share-client-input")).toHaveValue("Cursor");
+  });
+
+  it("Drop Orb reuses the Store note when attaching the file fails, and refuses an empty file before saving", async () => {
+    let notePosts = 0;
+    let attachPosts = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/notes") && init?.method === "POST") {
+        notePosts += 1;
+        return okJson({ ok: true, note: { id: "store-1" } });
+      }
+      if (url.includes("/attachments") && init?.method === "POST") {
+        attachPosts += 1;
+        if (attachPosts === 1) return new Response(JSON.stringify({ error: "upload failed" }), { status: 500, headers: { "content-type": "application/json" } });
+        return okJson({ ok: true, note: { id: "store-1" }, attachment: {} });
+      }
+      return okJson({ ok: true });
+    });
+    render(<DropOrb onRefresh={vi.fn()} onAskMind={vi.fn()} onOpenNote={vi.fn()} say={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("lb-drop-orb-btn"));
+    const empty = new File([], "empty.txt", { type: "text/plain" });
+    fireEvent.change(screen.getByTestId("lb-drop-orb-file-input"), { target: { files: [empty] } });
+    fireEvent.click(screen.getByTestId("lb-drop-orb-confirm"));
+    expect(await screen.findByTestId("lb-drop-orb-error")).toHaveTextContent("empty");
+    expect(notePosts).toBe(0);
+
+    const file = new File(["hello"], "hello.txt", { type: "text/plain" });
+    Object.defineProperty(file, "arrayBuffer", { value: async () => new TextEncoder().encode("hello").buffer });
+    fireEvent.change(screen.getByTestId("lb-drop-orb-file-input"), { target: { files: [file] } });
+    fireEvent.click(screen.getByTestId("lb-drop-orb-confirm"));
+    await waitFor(() => expect(attachPosts).toBe(1));
+    expect(notePosts).toBe(1);
+    fireEvent.click(screen.getByTestId("lb-drop-orb-confirm"));
+    await waitFor(() => expect(attachPosts).toBe(2));
+    expect(notePosts).toBe(1);
+  });
+
+  it("Ask keeps a later handoff until the answer in flight finishes", async () => {
+    let release: (value: Response) => void = () => {};
+    const first = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const asked: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      
+      if (String(input).endsWith("/api/agent/ask") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        asked.push(body.prompt);
+        if (body.prompt === "first question") return first;
+        return okJson({ ok: true, thread: { id: "t2", title: body.prompt, updatedAt: "", messages: [] }, reply: { id: "r2", role: "assistant", text: "ok", createdAt: "", citations: [], toolCalls: [] } });
+      }
+      return okJson({ ok: true, threads: [] });
+    });
+    const props = {
+      overview: OVERVIEW,
+      enterprise: null,
+      privacy: { storageMode: "this_mac", modelMode: "on_device_only", mcpSafeAppendOnly: true },
+      onTogglePrivacy: vi.fn(),
+      onRefresh: vi.fn(),
+      onOpenNote: vi.fn(),
+      onNavigate: vi.fn(),
+      go: vi.fn(),
+      say: vi.fn(),
+      onConsumePendingPrompt: () => holder.view?.rerender(<MindHomeView {...props} pendingPrompt={null} />),
+    } as const;
+    const holder: { view?: ReturnType<typeof render> } = {};
+    const view = (holder.view = render(<MindHomeView {...props} pendingPrompt="first question" />));
+    await waitFor(() => expect(asked).toEqual(["first question"]));
+    view.rerender(<MindHomeView {...props} pendingPrompt="second question" />);
+    await act(async () => {});
+    expect(asked).toEqual(["first question"]);
+    await act(async () => {
+      release(okJson({ ok: true, thread: { id: "t1", title: "first", updatedAt: "", messages: [] }, reply: { id: "r1", role: "assistant", text: "ok", createdAt: "", citations: [], toolCalls: [] } }));
+    });
+    await waitFor(() => expect(asked).toEqual(["first question", "second question"]));
   });
 });
