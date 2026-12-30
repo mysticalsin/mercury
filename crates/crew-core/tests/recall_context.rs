@@ -27,6 +27,23 @@ fn uses(calls: &[(&str, Value)]) -> Reply {
     })
 }
 
+
+/// Existing ids come back in stored order. Rows written in the same millisecond are ordered by id,
+/// which is not the order they were created in, so idempotency is the same set of ids.
+fn same_ids(left: &Value, right: &Value) -> bool {
+    let ids = |value: &Value| {
+        let mut ids: Vec<String> = value["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+    ids(left) == ids(right)
+}
+
 fn requests(c: &Crew) -> Vec<ChatRequest> {
     c.script.requests.lock().unwrap().clone()
 }
@@ -496,14 +513,18 @@ fn distill_run_creates_idempotent_review_candidates_and_never_auto_approves() {
         .iter()
         .map(|v| v.as_str().unwrap().to_string())
         .collect();
-    assert_eq!(second_ids, ids, "second distill must return existing IDs");
+    let mut second_sorted = second_ids.clone();
+    let mut first_sorted = ids.clone();
+    second_sorted.sort();
+    first_sorted.sort();
+    assert_eq!(second_sorted, first_sorted, "second distill must return existing IDs");
     assert_eq!(second["deduplicated"], true);
     assert!(second["created"].as_array().unwrap().is_empty());
     assert_eq!(c.items("knowledge").len(), count_before, "second distill must never create duplicate records");
 
     // Direct Rust API check too.
     let direct = c.store.edit(&c.wid, OWNER, |ctx| distill::distill_run(ctx, &done.id)).unwrap();
-    assert_eq!(direct["ids"], first["ids"]);
+    assert!(same_ids(&direct, &first), "direct distill must return existing IDs: {direct}");
     assert_eq!(direct["deduplicated"], true);
 
     // 3. Human approval transitions a review candidate to approved & searchable; re-distilling still does not duplicate.
@@ -529,7 +550,7 @@ fn distill_run_creates_idempotent_review_candidates_and_never_auto_approves() {
         "human-approved distilled item should now be recallable: {after_review}"
     );
     let third = c.act("brain.distill", json!({"jobId": done.id})).unwrap();
-    assert_eq!(third["ids"], first["ids"]);
+    assert!(same_ids(&third, &first), "third distill must return existing IDs: {third}");
     assert_eq!(c.items("knowledge").len(), count_before);
 
     // 4. Caller access enforcement: OTHER cannot distill OWNER's private job.

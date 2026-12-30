@@ -216,6 +216,10 @@ impl Desktop {
     }
 
     fn start_with(home: tempfile::TempDir, manager: Option<Program>) -> Self {
+        Self::start_with_notes(home, manager, None)
+    }
+
+    fn start_with_notes(home: tempfile::TempDir, manager: Option<Program>, notes: Option<&Path>) -> Self {
         let mail = Post::default();
         let site = pages(mail.clone());
         let bin = home.path().join("bin");
@@ -240,7 +244,10 @@ impl Desktop {
             .unwrap()
             .build()
             .unwrap();
-        let app = launch(home.path(), &site);
+        let app = match notes {
+            Some(notes) => launch_with_notes(home.path(), &site, notes),
+            None => launch(home.path(), &site),
+        };
         let desktop = Self { app, _manager: manager, home, mail, site, seen, bus };
         assert_eq!(desktop.run("main", "return view"), "main");
         desktop
@@ -267,9 +274,7 @@ impl Desktop {
     }
 
     fn sync(&self, change: Value) {
-        let mut desk = json!({ "dock": null, "notch": false, "notchKey": null, "askKey": null, "askBeforeQuitting": true,
-            "badge": 0, "waiting": [], "working": [], "paused": false });
-        desk.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        let desk = desk_with(change);
         assert_eq!(self.run("main", &format!("return invoke('sync', {{ desk: {desk} }})")), json!([]));
     }
 
@@ -385,8 +390,34 @@ fn mercury(home: &Path) -> Command {
     command
 }
 
+/// The desk the interface sends, from the app's own type, with `change` laid over it.
+fn desk_with(change: Value) -> Value {
+    let mut desk = mercury_desktop::desk_at_rest();
+    desk.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+    desk
+}
+
+
+/// Records this computer's yes for cloud in the state folder the desktop app uses.
+fn allow_cloud_here(home: &Path, notes: &Path) {
+    let id = workspace_core::state::folder_id(notes).expect("vault id");
+    let dir = home.join("data/dev.rain.mercury/Vaults").join(&id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("vault.txt"), notes.to_string_lossy().as_bytes()).unwrap();
+    std::fs::write(dir.join("cloud-allowed"), id.as_bytes()).unwrap();
+}
+
 fn launch(home: &Path, site: &str) -> Child {
     mercury(home).env("MERCURY_DEV_URL", site).env("MERCURY_DEV_SITES", "1").spawn().unwrap()
+}
+
+fn launch_with_notes(home: &Path, site: &str, notes: &Path) -> Child {
+    mercury(home)
+        .env("MERCURY_DEV_URL", site)
+        .env("MERCURY_DEV_SITES", "1")
+        .env("MERCURY_DEV_NOTES", notes)
+        .spawn()
+        .unwrap()
 }
 
 fn screen() -> [i32; 2] {
@@ -469,8 +500,7 @@ fn clicks_pass_through_the_empty_parts_of_a_floating_window() {
 fn shortcuts_open_the_notch_and_quick_ask_from_another_app() {
     let desktop = Desktop::start();
     // The window manager of these tests holds this one.
-    let taken = json!({ "dock": null, "notch": true, "notchKey": "Meta+KeyD", "askKey": null, "askBeforeQuitting": true,
-        "badge": 0, "waiting": [], "working": [], "paused": false });
+    let taken = desk_with(json!({ "notch": true, "notchKey": "Meta+KeyD" }));
     assert_eq!(desktop.run("main", &format!("return invoke('sync', {{ desk: {taken} }})")), json!(["Meta+KeyD"]));
     desktop.sync(json!({ "notch": true, "notchKey": "Alt+Space", "askKey": "Meta+Shift+Space" }));
     until("the notch", || visible("Agent activity"));
@@ -491,7 +521,10 @@ fn shortcuts_open_the_notch_and_quick_ask_from_another_app() {
     until("quick ask to close", || visible("Ask Mercury").is_none().then_some(()));
 
     press("super+shift+space");
-    until("quick ask", || visible("Ask Mercury"));
+    let ask = until("quick ask", || visible("Ask Mercury"));
+    // GTK gives the window the keyboard about 50 ms after it shows. Another app used before that
+    // loses the keyboard to quick ask again, so wait until quick ask has it, as a person would.
+    until("quick ask to have the keyboard", || (out("xdotool", &["getwindowfocus"]) == ask).then_some(()));
     out("xdotool", &["windowactivate", "--sync", &tester]);
     until("quick ask to close when another app is used", || visible("Ask Mercury").is_none().then_some(()));
     assert_eq!(desktop.heard("notch", "front")["front"], false);
@@ -751,13 +784,23 @@ fn opening_at_login_is_a_real_login_item() {
 #[test]
 #[ignore = "needs a display, see scripts/desktop-test.sh"]
 fn an_agent_browser_is_separate_and_cannot_reach_mercury() {
-    let desktop = Desktop::start();
+    let notes = tempfile::tempdir().unwrap();
+    let vault = workspace_core::WorkspaceVault::open_or_init(notes.path(), "Mercury").unwrap();
+    let desktop = Desktop::start_with_notes(tempfile::tempdir().unwrap(), Some(openbox()), Some(vault.root()));
     let (one, two) = ("5f0c6f3c8f6b4c2f9d5d0f6f5a1b2c3d", "11111111111141118111111111111111");
     let browse = |agent: &str, page: &str| {
         let url = format!("{}/{page}", desktop.site);
         desktop.run("main", &format!("return invoke('browse', {{ agent: '{agent}', url: '{url}' }})"));
     };
     desktop.run("main", "document.cookie = 'mine=1'; localStorage.mine = 1");
+    let blocked = desktop.ask("main", &format!("return invoke('browse', {{ agent: '{one}', url: '{}/first' }})", desktop.site)).unwrap_err();
+    assert!(blocked.contains("On-device only"), "{blocked}");
+    let allowed = workspace_core::privacy::PrivacySettings {
+        model_mode: "cloud_enabled".into(),
+        ..workspace_core::privacy::load_privacy_settings(vault.root())
+    };
+    workspace_core::privacy::save_privacy_settings(vault.root(), allowed).unwrap();
+    allow_cloud_here(desktop.home.path(), vault.root());
     browse(one, "first");
     assert_eq!(desktop.run("first", "return [document.cookie, localStorage.length, !!window.__MERCURY__]"), json!(["", 0, false]));
     // The page is on the same address as Mercury here, which is the hardest case.

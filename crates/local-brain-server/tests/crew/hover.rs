@@ -352,7 +352,7 @@ async fn until(me: &Server, what: impl Fn(&Value) -> bool) -> Value {
         if what(&status) {
             return status;
         }
-        sleep(Duration::from_millis(20)).await;
+        sleep(Duration::from_millis(30)).await;
     }
     panic!("never happened: {status}");
 }
@@ -590,6 +590,8 @@ async fn private_places_and_protected_fields_are_never_read_or_touched() {
         ("Safari", "Mercury"),
     ];
     for (app, title) in places {
+        // Same bucket as the other place loops: keep the burst under 40 requests/s.
+        sleep(Duration::from_millis(60)).await;
         *desk.app.lock().unwrap() = app.into();
         *desk.title.lock().unwrap() = title.into();
         ask(&me, "click Refresh Metrics").await;
@@ -829,6 +831,8 @@ async fn private_places_are_known_by_what_they_are_in_any_of_four_languages() {
     let me = on_with_model(&case, &desk, &model).await;
     let mut leaked = vec![];
     for place in PLACES {
+        // One server, one tenant bucket: 40 requests/s, burst 80. Space the places so a fast runner stays under that.
+        sleep(Duration::from_millis(60)).await;
         put(&desk, place);
         desk.reads.store(0, SeqCst);
         ask(&me, "click Refresh Metrics").await;
@@ -1136,6 +1140,8 @@ async fn editors_password_settings_and_more_web_vaults_are_not_read() {
     let me = on_with_model(&case, &desk, &model).await;
     let mut leaked = vec![];
     for place in places {
+        // One server, one tenant bucket: 40 requests/s, burst 80. Space the places so a fast runner stays under that.
+        sleep(Duration::from_millis(60)).await;
         put(&desk, place);
         desk.reads.store(0, SeqCst);
         ask(&me, "click Refresh Metrics").await;

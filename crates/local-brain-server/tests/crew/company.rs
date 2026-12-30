@@ -39,7 +39,7 @@ async fn a_reading_goes_on_after_the_request_is_answered() {
             if let Some(found) = found {
                 break found.clone();
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(30)).await;
         }
     };
     let profile: Value = tokio::time::timeout(Duration::from_secs(10), profile).await.unwrap();
