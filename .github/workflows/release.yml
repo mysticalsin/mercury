@@ -302,9 +302,13 @@ jobs:
       - name: Install build tools for the speech engine
         if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update && sudo apt-get install -y cmake libclang-dev
+      # Windows is told where libclang is, as in the job of the Windows app. Set but empty is not the
+      # same as not set: the build then looks in no folder at all, so elsewhere the name must not exist.
+      - name: Say where libclang is
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
       - name: Build local-brain CLI
-        env:
-          LIBCLANG_PATH: ${{ matrix.os == 'windows-latest' && 'C:\Program Files\LLVM\bin' || '' }}
         run: cargo build --release --bin local-brain --target ${{ matrix.target }}
       - name: Upload standalone CLI artifact
         uses: actions/upload-artifact@v4
