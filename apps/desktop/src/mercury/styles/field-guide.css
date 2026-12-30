@@ -295,7 +295,7 @@
 .mind .drop-orb-root {
   position: fixed;
   right: calc(0px + 20px);
-  bottom: 38px;
+  bottom: 76px;
   z-index: 45;
   display: flex;
   flex-direction: column;
@@ -727,3 +727,5 @@
 .mind .cortex-btn-primary, .mind .today-mode-pill.active { background: var(--primary-bg); color: var(--primary-ink); }
 .mind .drop-orb-panel { background: var(--surface); color: var(--ink); }
 .mind .drop-orb-fab { background: var(--surface-2); color: var(--ink); }
+.mind .style-note-row.active { background: var(--selected); border-color: var(--border-strong); color: var(--ink); }
+.mind .drop-orb-fab:hover, .mind .drop-orb-fab.active { background: var(--surface-3); color: var(--ink); }
