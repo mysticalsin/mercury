@@ -13,10 +13,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::engine::{Engine, Recognizer, Span};
 use crate::error::{Error, Result};
-use crate::models::{CATALOGUE, Model, Models};
+use crate::models::{Model, Models, CATALOGUE};
 
 /// The publisher's repository at a fixed revision, so a file cannot change under its checksum.
-pub const SOURCE: &str = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/";
+pub const SOURCE: &str =
+    "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/";
 
 /// The revision `SOURCE` pins.
 pub const REVISION: &str = "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239";
@@ -588,11 +589,7 @@ pub fn knows(pack: &Pack, language: &str) -> bool {
 
 /// Whether some TinyASR pack knows this language code, such as `ku` or `or`, which Whisper does not list.
 pub fn is_language(code: &str) -> bool {
-    PACKS.iter().any(|p| {
-        p.langs
-            .iter()
-            .any(|c| c.to_ascii_lowercase().split('-').next() == Some(code))
-    })
+    PACKS.iter().any(|p| p.langs.iter().any(|c| c.to_ascii_lowercase().split('-').next() == Some(code)))
 }
 
 /// The language a pack is given for `language`, which is not `auto`. A dialect such as `ku-Sorani` is kept when
@@ -628,12 +625,7 @@ fn code_for(pack: &Pack, language: &str) -> Option<&'static str> {
         .iter()
         .copied()
         .find(|code| code.eq_ignore_ascii_case(language))
-        .or_else(|| {
-            pack.langs
-                .iter()
-                .copied()
-                .find(|code| code.to_ascii_lowercase().split('-').next() == Some(language))
-        })
+        .or_else(|| pack.langs.iter().copied().find(|code| code.to_ascii_lowercase().split('-').next() == Some(language)))
 }
 
 type Key = (u64, Option<std::time::SystemTime>);
@@ -644,13 +636,9 @@ fn stamp(path: &Path) -> Key {
 
 /// Reads a downloaded file and checks it against its published size and SHA-256.
 fn read_pinned(path: &Path, bytes: u64, sha256: &str) -> Result<Vec<u8>> {
-    let data =
-        std::fs::read(path).map_err(|e| Error::io("The TinyASR model could not be read", e))?;
-    let sum: String = ring::digest::digest(&ring::digest::SHA256, &data)
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let data = std::fs::read(path).map_err(|e| Error::io("The TinyASR model could not be read", e))?;
+    let sum: String =
+        ring::digest::digest(&ring::digest::SHA256, &data).as_ref().iter().map(|b| format!("{b:02x}")).collect();
     if data.len() as u64 != bytes || sum != sha256 {
         return Err(Error::Failed(
             "A TinyASR file does not match its published checksum. Delete it and download it again.".into(),
@@ -665,13 +653,9 @@ fn unpack(data: &[u8]) -> Result<Vec<u8>> {
     flate2::read::GzDecoder::new(data)
         .take(MOST + 1)
         .read_to_end(&mut out)
-        .map_err(|_| {
-            Error::Failed("The TinyASR model is damaged. Delete it and download it again.".into())
-        })?;
+        .map_err(|_| Error::Failed("The TinyASR model is damaged. Delete it and download it again.".into()))?;
     if out.len() as u64 > MOST {
-        return Err(Error::Failed(
-            "The TinyASR model is damaged. Delete it and download it again.".into(),
-        ));
+        return Err(Error::Failed("The TinyASR model is damaged. Delete it and download it again.".into()));
     }
     Ok(out)
 }
@@ -707,10 +691,7 @@ impl Speech {
     }
 
     fn installed_packs(&self) -> Vec<&'static Pack> {
-        PACKS
-            .iter()
-            .filter(|p| self.models.path(p.model.id).is_ok())
-            .collect()
+        PACKS.iter().filter(|p| self.models.path(p.model.id).is_ok()).collect()
     }
 
     /// The Whisper model the old rules choose, when one is installed. Packs are left out, so an English-only
@@ -719,19 +700,11 @@ impl Speech {
         let installed = |english_ok: bool| {
             CATALOGUE
                 .iter()
-                .find(|m| {
-                    !is_pack(m.id)
-                        && (english_ok || !m.english_only)
-                        && self.models.path(m.id).is_ok()
-                })
+                .find(|m| !is_pack(m.id) && (english_ok || !m.english_only) && self.models.path(m.id).is_ok())
                 .map(|m| m.id.to_string())
         };
         let foreign = !matches!(language, "en" | "auto");
-        let chosen = if language == "en" {
-            installed(true)
-        } else {
-            installed(false).or_else(|| installed(true))
-        };
+        let chosen = if language == "en" { installed(true) } else { installed(false).or_else(|| installed(true)) };
         chosen.filter(|id| !(foreign && self.models.english_only(id)))
     }
 
@@ -753,8 +726,7 @@ impl Speech {
             return Ok(lid.clone());
         }
         let dir = folder(&self.models);
-        let failed =
-            || Error::Failed("The TinyASR language detection model could not be loaded.".into());
+        let failed = || Error::Failed("The TinyASR language detection model could not be loaded.".into());
         let vad = unpack(&read_pinned(&dir.join(VAD.file), VAD.bytes, VAD.sha256)?)?;
         let packed = read_pinned(&dir.join(LID.file), LID.bytes, LID.sha256)?;
         let mut lid = tinyasr::lid::Model::from_bytes(&unpack(&packed)?).map_err(|_| failed())?;
@@ -779,32 +751,19 @@ impl Speech {
         *tiny = None;
         let asr = unpack(&read_pinned(&path, pack.model.bytes, pack.model.sha256)?)?;
         let vad = unpack(&read_pinned(&vad_path, VAD.bytes, VAD.sha256)?)?;
-        let mut models = tinyasr::Models::load(tinyasr::Files {
-            asr: &asr,
-            vad: &vad,
-        })
-        .map_err(|_| {
-            Error::Failed(
-                "The TinyASR model could not be loaded. Delete it and download it again.".into(),
-            )
-        })?;
+        let mut models = tinyasr::Models::load(tinyasr::Files { asr: &asr, vad: &vad })
+            .map_err(|_| Error::Failed("The TinyASR model could not be loaded. Delete it and download it again.".into()))?;
         let threads = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(1, 4));
         models.set_threads(threads);
         let models = Arc::new(models);
-        *tiny = Some(Cached {
-            id: pack.model.id,
-            stamps,
-            models: models.clone(),
-        });
+        *tiny = Some(Cached { id: pack.model.id, stamps, models: models.clone() });
         Ok(models)
     }
+
 }
 
 fn wrong_language(pack: &Pack) -> Error {
-    Error::Conflict(format!(
-        "{} does not know this language. Choose another speech model.",
-        pack.model.name
-    ))
+    Error::Conflict(format!("{} does not know this language. Choose another speech model.", pack.model.name))
 }
 
 impl Speech {
@@ -845,6 +804,7 @@ impl Speech {
             }
         }
     }
+
 }
 
 impl Engine for Speech {
@@ -858,10 +818,7 @@ impl Engine for Speech {
         {
             return Err(Error::Conflict(format!(
                 "{} does not know this language. Choose a TinyASR pack that knows it.",
-                CATALOGUE
-                    .iter()
-                    .find(|m| m.id == chosen)
-                    .map_or("Whisper", |m| m.name)
+                CATALOGUE.iter().find(|m| m.id == chosen).map_or("Whisper", |m| m.name)
             )));
         }
         Ok(chosen)
@@ -872,52 +829,21 @@ impl Engine for Speech {
         model != ROUTE && self.models.english_only(model)
     }
 
-    fn open(
-        &self,
-        model: &str,
-        language: &str,
-        stop: CancellationToken,
-    ) -> Result<Box<dyn Recognizer>> {
+    fn open(&self, model: &str, language: &str, stop: CancellationToken) -> Result<Box<dyn Recognizer>> {
         if self.quit.is_cancelled() || stop.is_cancelled() {
             return Err(Error::Cancelled);
         }
         if model == ROUTE {
-            let speech = self
-                .me
-                .upgrade()
-                .ok_or_else(|| Error::Failed("The speech engine stopped.".into()))?;
-            return Ok(Box::new(Router {
-                speech,
-                language: language.into(),
-                expect: String::new(),
-                stop,
-                quit: self.quit.clone(),
-                current: None,
-            }));
+            let speech = self.me.upgrade().ok_or_else(|| Error::Failed("The speech engine stopped.".into()))?;
+            return Ok(Box::new(Router { speech, language: language.into(), expect: String::new(), stop, quit: self.quit.clone(), current: None }));
         }
         let Some(pack) = pack(model) else {
             return self.whisper.open(model, language, stop);
         };
         let models = self.load(pack)?;
-        let lang = if language == "auto" {
-            None
-        } else {
-            Some(pack_language(pack, language, &models.langs())?)
-        };
-        let lid = if lang.is_none() {
-            Some(self.router_lid()?)
-        } else {
-            None
-        };
-        Ok(Box::new(Listener {
-            models,
-            pack,
-            lang,
-            lid,
-            expect: String::new(),
-            stop,
-            quit: self.quit.clone(),
-        }))
+        let lang = if language == "auto" { None } else { Some(pack_language(pack, language, &models.langs())?) };
+        let lid = if lang.is_none() { Some(self.router_lid()?) } else { None };
+        Ok(Box::new(Listener { models, pack, lang, lid, expect: String::new(), stop, quit: self.quit.clone() }))
     }
 
     fn close(&self) {
@@ -960,9 +886,10 @@ impl Recognizer for Listener {
         let lang = match self.lang.as_deref() {
             Some(lang) => lang,
             None => {
-                let lid = self.lid.as_ref().ok_or_else(|| {
-                    Error::Failed("The TinyASR language detection model is not loaded.".into())
-                })?;
+                let lid = self
+                    .lid
+                    .as_ref()
+                    .ok_or_else(|| Error::Failed("The TinyASR language detection model is not loaded.".into()))?;
                 match lid.detect(audio, &self.models.langs()) {
                     Some((lang, _)) => {
                         detected = lang;
@@ -973,17 +900,10 @@ impl Recognizer for Listener {
                 }
             }
         };
-        let mut transcription =
-            tinyasr::Transcription::new(&self.models, lang, tinyasr::DEFAULT_BEAM).map_err(
-                |e| Error::Failed(format!("The TinyASR model could not read this audio: {e}")),
-            )?;
+        let mut transcription = tinyasr::Transcription::new(&self.models, lang, tinyasr::DEFAULT_BEAM)
+            .map_err(|e| Error::Failed(format!("The TinyASR model could not read this audio: {e}")))?;
         if !self.expect.trim().is_empty() {
-            let phrases: Vec<&str> = self
-                .expect
-                .split([',', '\n'])
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-                .collect();
+            let phrases: Vec<&str> = self.expect.split([',', '\n']).map(str::trim).filter(|p| !p.is_empty()).collect();
             transcription.set_context_phrases(&phrases, 0.0);
         }
         transcription.push(audio);
@@ -1002,19 +922,13 @@ impl Recognizer for Listener {
                 text.push_str(&word.text);
             }
             let text = text.trim().to_string();
-            let (Some(first), Some(last)) = (piece.first(), piece.last()) else {
-                continue;
-            };
+            let (Some(first), Some(last)) = (piece.first(), piece.last()) else { continue };
             if text.is_empty() {
                 continue;
             }
             let ms = |s: f32| ((s.max(0.0) as f64) * 1000.0).round() as u64;
             let start = ms(first.start).min(most);
-            spans.push(Span {
-                start,
-                end: ms(last.end).clamp(start, most),
-                text,
-            });
+            spans.push(Span { start, end: ms(last.end).clamp(start, most), text });
         }
         Ok(spans)
     }
@@ -1058,15 +972,9 @@ mod tests {
             let model = PACKS.iter().find(|p| p.model.id == id).unwrap();
             let path = dir.path().join(model.model.file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::File::create(path)
-                .unwrap()
-                .set_len(model.model.bytes)
-                .unwrap();
+            std::fs::File::create(path).unwrap().set_len(model.model.bytes).unwrap();
             for shared in SHARED {
-                std::fs::File::create(dir.path().join("tinyasr").join(shared.file))
-                    .unwrap()
-                    .set_len(shared.bytes)
-                    .unwrap();
+                std::fs::File::create(dir.path().join("tinyasr").join(shared.file)).unwrap().set_len(shared.bytes).unwrap();
             }
         };
         let speech = Speech::new(models);
@@ -1079,10 +987,7 @@ mod tests {
         assert_eq!(speech.choose(None, "auto").unwrap(), ROUTE);
         // A pack the person picked is kept, and refused when it does not know the language.
         assert!(speech.choose(Some("tinyasr-am"), "fr").is_err());
-        assert_eq!(
-            speech.choose(Some("tinyasr-fr-de"), "fr").unwrap(),
-            "tinyasr-fr-de"
-        );
+        assert_eq!(speech.choose(Some("tinyasr-fr-de"), "fr").unwrap(), "tinyasr-fr-de");
         assert!(speech.choose(None, "ja").is_err());
     }
 }
@@ -1094,8 +999,7 @@ mod shutdown_tests {
     /// Needs the pinned TinyASR files in `MERCURY_TEST_MODELS`, laid out as `tinyasr/<file>`.
     #[test]
     fn closing_the_engine_stops_tinyasr_listeners_and_refuses_new_ones() {
-        let Some(dir) = std::env::var_os("MERCURY_TEST_MODELS").map(std::path::PathBuf::from)
-        else {
+        let Some(dir) = std::env::var_os("MERCURY_TEST_MODELS").map(std::path::PathBuf::from) else {
             eprintln!("skipped: set MERCURY_TEST_MODELS");
             return;
         };
@@ -1104,24 +1008,13 @@ mod shutdown_tests {
             return;
         }
         let speech = Speech::new(Models::new(&dir));
-        let mut listener = speech
-            .open("tinyasr-fr-de", "fr", CancellationToken::new())
-            .unwrap();
+        let mut listener = speech.open("tinyasr-fr-de", "fr", CancellationToken::new()).unwrap();
         let silence = vec![0.0; 16_000 * 2];
         listener.hear(&silence, false).unwrap();
         speech.close();
-        assert!(matches!(
-            listener.hear(&silence, false),
-            Err(Error::Cancelled)
-        ));
-        assert!(matches!(
-            speech.open("tinyasr-fr-de", "fr", CancellationToken::new()),
-            Err(Error::Cancelled)
-        ));
-        assert!(matches!(
-            speech.open("tiny", "fr", CancellationToken::new()),
-            Err(Error::Cancelled)
-        ));
+        assert!(matches!(listener.hear(&silence, false), Err(Error::Cancelled)));
+        assert!(matches!(speech.open("tinyasr-fr-de", "fr", CancellationToken::new()), Err(Error::Cancelled)));
+        assert!(matches!(speech.open("tiny", "fr", CancellationToken::new()), Err(Error::Cancelled)));
     }
 }
 
@@ -1195,10 +1088,7 @@ impl Router {
         if !self.expect.is_empty() {
             listener.expect(&self.expect);
         }
-        Ok(Opened {
-            key: key.clone(),
-            listener,
-        })
+        Ok(Opened { key: key.clone(), listener })
     }
 
     /// Moves to the listener for `key`. If it cannot be opened, the one in use keeps working; with none in use,
@@ -1228,10 +1118,7 @@ impl Router {
                 let whisper = self.speech.whisper_choice(&self.language);
                 match whisper {
                     Some(whisper) if whisper != key.0 => {
-                        self.current = Some(
-                            self.open(&(whisper, self.language.clone()))
-                                .map_err(|_| error)?,
-                        );
+                        self.current = Some(self.open(&(whisper, self.language.clone())).map_err(|_| error)?);
                     }
                     _ => return Err(error),
                 }
@@ -1257,9 +1144,7 @@ impl Recognizer for Router {
         self.switch(key)?;
         match self.current.as_mut() {
             Some(current) => current.listener.hear(audio, draft),
-            None => Err(Error::Failed(
-                "The speech model could not be opened.".into(),
-            )),
+            None => Err(Error::Failed("The speech model could not be opened.".into())),
         }
     }
 }
@@ -1272,32 +1157,22 @@ mod choice_tests {
     fn with(ids: &[&str]) -> (tempfile::TempDir, Arc<Speech>) {
         let dir = tempfile::tempdir().unwrap();
         for id in ids {
-            let model = CATALOGUE_FOR_TESTS
-                .iter()
-                .find(|m| m.id == *id)
-                .unwrap_or_else(|| panic!("{id}"));
+            let model = CATALOGUE_FOR_TESTS.iter().find(|m| m.id == *id).unwrap_or_else(|| panic!("{id}"));
             let path = dir.path().join(model.file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::File::create(path)
-                .unwrap()
-                .set_len(model.bytes)
-                .unwrap();
+            std::fs::File::create(path).unwrap().set_len(model.bytes).unwrap();
         }
         if ids.iter().any(|id| is_pack(id)) {
             std::fs::create_dir_all(dir.path().join("tinyasr")).unwrap();
             for shared in SHARED {
-                std::fs::File::create(dir.path().join("tinyasr").join(shared.file))
-                    .unwrap()
-                    .set_len(shared.bytes)
-                    .unwrap();
+                std::fs::File::create(dir.path().join("tinyasr").join(shared.file)).unwrap().set_len(shared.bytes).unwrap();
             }
         }
         let speech = Speech::new(Models::new(dir.path()));
         (dir, speech)
     }
 
-    static CATALOGUE_FOR_TESTS: std::sync::LazyLock<Vec<Model>> =
-        std::sync::LazyLock::new(|| crate::models::CATALOGUE.clone());
+    static CATALOGUE_FOR_TESTS: std::sync::LazyLock<Vec<Model>> = std::sync::LazyLock::new(|| crate::models::CATALOGUE.clone());
 
     #[test]
     fn with_no_pack_installed_the_choice_is_unchanged() {
@@ -1320,10 +1195,7 @@ mod choice_tests {
         assert_eq!(speech.choose(None, "auto").unwrap(), ROUTE);
         // An explicit choice wins, Whisper or pack.
         assert_eq!(speech.choose(Some("tiny"), "fr").unwrap(), "tiny");
-        assert_eq!(
-            speech.choose(Some("tinyasr-fr-de"), "auto").unwrap(),
-            "tinyasr-fr-de"
-        );
+        assert_eq!(speech.choose(Some("tinyasr-fr-de"), "auto").unwrap(), "tinyasr-fr-de");
         assert!(speech.choose(Some("tinyasr-fr-de"), "en").is_err());
     }
 
@@ -1361,16 +1233,10 @@ mod fallback_tests {
             let model = CATALOGUE.iter().find(|m| m.id == id).unwrap();
             let path = dir.path().join(model.file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::File::create(path)
-                .unwrap()
-                .set_len(model.bytes)
-                .unwrap();
+            std::fs::File::create(path).unwrap().set_len(model.bytes).unwrap();
         }
         for shared in SHARED {
-            std::fs::File::create(dir.path().join("tinyasr").join(shared.file))
-                .unwrap()
-                .set_len(shared.bytes)
-                .unwrap();
+            std::fs::File::create(dir.path().join("tinyasr").join(shared.file)).unwrap().set_len(shared.bytes).unwrap();
         }
         let speech = Speech::new(Models::new(dir.path()));
         assert_eq!(speech.whisper_choice("auto").as_deref(), Some("tiny.en"));
@@ -1405,17 +1271,11 @@ mod whisper_language_tests {
             let model = CATALOGUE.iter().find(|m| m.id == *id).unwrap();
             let path = dir.path().join(model.file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::File::create(path)
-                .unwrap()
-                .set_len(model.bytes)
-                .unwrap();
+            std::fs::File::create(path).unwrap().set_len(model.bytes).unwrap();
         }
         if ids.iter().any(|id| is_pack(id)) {
             for shared in SHARED {
-                std::fs::File::create(dir.path().join("tinyasr").join(shared.file))
-                    .unwrap()
-                    .set_len(shared.bytes)
-                    .unwrap();
+                std::fs::File::create(dir.path().join("tinyasr").join(shared.file)).unwrap().set_len(shared.bytes).unwrap();
             }
         }
         let speech = Speech::new(Models::new(dir.path()));
@@ -1429,10 +1289,7 @@ mod whisper_language_tests {
             for code in pack.langs {
                 let code = code.to_ascii_lowercase();
                 let base = code.split('-').next().unwrap().to_string();
-                assert!(
-                    crate::engine::check_language(&base).is_ok(),
-                    "{base} is refused before any model is chosen"
-                );
+                assert!(crate::engine::check_language(&base).is_ok(), "{base} is refused before any model is chosen");
                 if whisper_rs::get_lang_id(&base).is_none() && !only_tinyasr.contains(&base) {
                     only_tinyasr.push(base);
                 }
@@ -1440,10 +1297,7 @@ mod whisper_language_tests {
         }
         // The languages the review named, so the walk cannot pass by finding none.
         for code in ["ku", "or"] {
-            assert!(
-                only_tinyasr.iter().any(|c| c == code),
-                "{code} should be TinyASR only: {only_tinyasr:?}"
-            );
+            assert!(only_tinyasr.iter().any(|c| c == code), "{code} should be TinyASR only: {only_tinyasr:?}");
         }
         eprintln!("languages only TinyASR knows: {only_tinyasr:?}");
 
@@ -1451,43 +1305,23 @@ mod whisper_language_tests {
         for code in &only_tinyasr {
             let owner = PACKS.iter().find(|p| knows(p, code)).unwrap();
             let (_dir, speech) = with(&["tiny", owner.model.id]);
-            assert!(
-                speech.choose(Some("tiny"), code).is_err(),
-                "tiny named with {code}"
-            );
-            assert_eq!(
-                speech.choose(Some(owner.model.id), code).unwrap(),
-                owner.model.id,
-                "{code} on its pack"
-            );
-            assert_eq!(
-                speech.choose(None, code).unwrap(),
-                owner.model.id,
-                "{code} with no model named"
-            );
+            assert!(speech.choose(Some("tiny"), code).is_err(), "tiny named with {code}");
+            assert_eq!(speech.choose(Some(owner.model.id), code).unwrap(), owner.model.id, "{code} on its pack");
+            assert_eq!(speech.choose(None, code).unwrap(), owner.model.id, "{code} with no model named");
         }
         // Whisper reached by fallback: a pack is installed, but none knows the language.
         for code in &only_tinyasr {
             let (_dir, speech) = with(&["tiny", "tinyasr-fr-de"]);
-            if PACKS
-                .iter()
-                .any(|p| p.model.id == "tinyasr-fr-de" && knows(p, code))
-            {
+            if PACKS.iter().any(|p| p.model.id == "tinyasr-fr-de" && knows(p, code)) {
                 continue;
             }
-            assert!(
-                speech.choose(None, code).is_err(),
-                "fallback to tiny with {code}"
-            );
+            assert!(speech.choose(None, code).is_err(), "fallback to tiny with {code}");
         }
         // No pack installed: Whisper is still refused for these languages.
         for code in &only_tinyasr {
             let (_dir, speech) = with(&["tiny"]);
             assert!(speech.choose(None, code).is_err(), "no pack, {code}");
-            assert!(
-                speech.choose(Some("tiny"), code).is_err(),
-                "no pack, tiny named, {code}"
-            );
+            assert!(speech.choose(Some("tiny"), code).is_err(), "no pack, tiny named, {code}");
         }
         // Languages Whisper knows are unchanged.
         let (_dir, speech) = with(&["tiny"]);
@@ -1508,14 +1342,8 @@ mod dialect_tests {
         assert_eq!(routed_language(ku, "ku-Sorani"), "ku-sorani");
         assert_eq!(routed_language(ku, "ku-Kurmanji"), "ku-kurmanji");
         assert_eq!(routed_language(ku, "ku"), "ku");
-        assert_eq!(
-            pack_language(ku, &routed_language(ku, "ku-Sorani"), &listed).unwrap(),
-            "ku-Sorani"
-        );
-        assert_eq!(
-            pack_language(ku, &routed_language(ku, "ku-Kurmanji"), &listed).unwrap(),
-            "ku-Kurmanji"
-        );
+        assert_eq!(pack_language(ku, &routed_language(ku, "ku-Sorani"), &listed).unwrap(), "ku-Sorani");
+        assert_eq!(pack_language(ku, &routed_language(ku, "ku-Kurmanji"), &listed).unwrap(), "ku-Kurmanji");
         assert_eq!(pack_language(ku, "ku", &listed).unwrap(), "ku");
         // A dialect the pack does not list falls back to the pack's own code.
         assert_eq!(pack_language(ku, "ku-other", &listed).unwrap(), "ku");
