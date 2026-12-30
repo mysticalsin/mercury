@@ -14,15 +14,19 @@ export function RecallView({ overview, onOpenNote, onAskMind, go }: RecallViewPr
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [elapsedMs, setElapsedMs] = useState<number | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
   const [keywordWeight, setKeywordWeight] = useState(55);
   const [recencyWeight, setRecencyWeight] = useState(25);
   const [linkWeight, setLinkWeight] = useState(20);
 
   useEffect(() => {
+    setShowAll(false);
     const q = query.trim();
     if (!q) {
       setHits([]);
       setElapsedMs(null);
+      setSearchError(null);
       return;
     }
     let alive = true;
@@ -32,8 +36,12 @@ export function RecallView({ overview, onOpenNote, onAskMind, go }: RecallViewPr
         if (!alive) return;
         setHits(res.results);
         setElapsedMs(typeof res.elapsedMs === "number" ? res.elapsedMs : null);
-      } catch {
-        if (alive) setHits([]);
+        setSearchError(null);
+      } catch (ex) {
+        if (alive) {
+          setHits([]);
+          setSearchError(ex instanceof Error && ex.message ? ex.message : "Could not search Recall.");
+        }
       }
     }, 90);
     return () => {
@@ -158,11 +166,16 @@ export function RecallView({ overview, onOpenNote, onAskMind, go }: RecallViewPr
         <header className="today-card-head">
           <span>{query.trim() ? `RESULTS (${ranked.length})` : `RANKED MEMORIES (${ranked.length})`}</span>
         </header>
-        {ranked.length === 0 ? (
+        {searchError ? (
+          <p className="today-empty" role="alert" data-testid="lb-recall-error">
+            Search failed: {searchError}
+          </p>
+        ) : ranked.length === 0 ? (
           <p className="today-empty">No matching unlocked memories found.</p>
         ) : (
+          <>
           <div className="today-list">
-            {ranked.slice(0, 24).map((item) => (
+            {(showAll ? ranked : ranked.slice(0, 24)).map((item) => (
               <button
                 key={`${item.kind}:${item.id}`}
                 type="button"
@@ -186,6 +199,18 @@ export function RecallView({ overview, onOpenNote, onAskMind, go }: RecallViewPr
               </button>
             ))}
           </div>
+          {!showAll && ranked.length > 24 ? (
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={() => setShowAll(true)}
+              data-testid="lb-recall-show-all"
+              style={{ marginTop: 8 }}
+            >
+              Show all {ranked.length} memories
+            </button>
+          ) : null}
+          </>
         )}
       </div>
     </div>

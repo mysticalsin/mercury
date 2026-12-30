@@ -1,10 +1,11 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { VaultOverview } from "../mercury/api/client";
+import type { NoteItem, VaultOverview } from "../mercury/api/client";
 import { DropOrb } from "../mercury/components/DropOrb";
 import { RecallView } from "../mercury/views/RecallView";
 import { TemporaryShares } from "../mercury/views/TemporaryShares";
 import { TodayView } from "../mercury/views/TodayView";
+import { WritingStyleView } from "../mercury/views/WritingStyleView";
 
 const OVERVIEW = {
   workspace_path: "/tmp/mercury-test",
@@ -25,6 +26,40 @@ function textFile(content: string, name: string, type: string): File {
 
 function okJson(data: unknown): Response {
   return new Response(JSON.stringify(data), { status: 200, headers: { "content-type": "application/json" } });
+}
+
+
+function makeNotes(count: number, lockedCount = 0): NoteItem[] {
+  const out: NoteItem[] = [];
+  for (let i = 1; i <= count; i++) {
+    out.push({
+      id: `n-${i}`,
+      title: `Unlocked Note ${i}`,
+      path: `Notes/note-${i}.md`,
+      folder: i > 24 ? "Archive" : "Notes",
+      body: `Body of note ${i}`,
+      tags: [],
+      updated: new Date(Date.now() - i * 60_000).toISOString(),
+      created: new Date(Date.now() - i * 60_000).toISOString(),
+      locked: false,
+      outgoing_links: [],
+    } as unknown as NoteItem);
+  }
+  for (let i = 1; i <= lockedCount; i++) {
+    out.push({
+      id: `locked-${i}`,
+      title: `Secret Locked ${i}`,
+      path: `Notes/locked-${i}.md`,
+      folder: "Private",
+      body: "",
+      tags: [],
+      updated: new Date().toISOString(),
+      created: new Date().toISOString(),
+      locked: true,
+      outgoing_links: [],
+    } as unknown as NoteItem);
+  }
+  return out;
 }
 
 describe("Codex review fixes for the restored Field Guide", () => {
@@ -156,5 +191,120 @@ describe("Codex review fixes for the restored Field Guide", () => {
       await vi.advanceTimersByTimeAsync(5 * 60_000);
     });
     expect(await screen.findByText("Expired")).toBeInTheDocument();
+  });
+
+  it("TemporaryShares lets users reach notes beyond the first 24 via filter and Show all while excluding locked notes", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => okJson({ ok: true, grants: [] }));
+    const notes = makeNotes(30, 2);
+    render(<TemporaryShares notes={notes} say={vi.fn()} />);
+    expect(screen.queryByText("Unlocked Note 28")).not.toBeInTheDocument();
+    expect(screen.queryByText("Secret Locked 1")).not.toBeInTheDocument();
+
+    // Filter finds note 28 directly and still hides locked notes
+    fireEvent.change(screen.getByTestId("lb-share-note-filter"), { target: { value: "Note 28" } });
+    expect(await screen.findByText("Unlocked Note 28")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("lb-share-note-n-28"));
+    expect(screen.getByText(/1 \/ 8 selected/)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId("lb-share-note-filter"), { target: { value: "Secret Locked" } });
+    expect(screen.queryByText("Secret Locked 1")).not.toBeInTheDocument();
+
+    // Clear filter and use Show all to reach note 30
+    fireEvent.change(screen.getByTestId("lb-share-note-filter"), { target: { value: "" } });
+    fireEvent.click(screen.getByTestId("lb-share-show-all"));
+    expect(await screen.findByText("Unlocked Note 30")).toBeInTheDocument();
+    expect(screen.queryByText("Secret Locked 1")).not.toBeInTheDocument();
+  });
+
+  it("WritingStyleView lets users reach sample notes beyond the first 24 via filter and Show all while excluding locked notes", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      okJson({
+        ok: true,
+        profile: {
+          sampleCount: 12,
+          maxSamples: 12,
+          tone: "direct",
+          avgWordsPerSentence: 11,
+          avgSentencesPerParagraph: 2,
+          usesBullets: true,
+          usesHeadings: false,
+          usesContractions: true,
+          usesFirstPerson: true,
+          signatureWords: [],
+          guidance: [],
+          sourceIds: [],
+        },
+      }),
+    );
+    const notes = makeNotes(30, 2);
+    const overview = { ...OVERVIEW, notes } as unknown as VaultOverview;
+    render(<WritingStyleView overview={overview} onOpenNote={vi.fn()} onRefresh={vi.fn()} say={vi.fn()} />);
+    expect(await screen.findByTestId("lb-style-tone")).toBeInTheDocument();
+    expect(screen.queryByText("Unlocked Note 28")).not.toBeInTheDocument();
+    expect(screen.queryByText("Secret Locked 1")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId("lb-style-note-filter"), { target: { value: "Note 28" } });
+    expect(await screen.findByText("Unlocked Note 28")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId("lb-style-note-filter"), { target: { value: "" } });
+    fireEvent.click(screen.getByTestId("lb-style-show-all"));
+    expect(await screen.findByText("Unlocked Note 30")).toBeInTheDocument();
+    expect(screen.queryByText("Secret Locked 1")).not.toBeInTheDocument();
+  });
+
+  it("RecallView lets users expand beyond 24 memories and surfaces search failures", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input).startsWith("/api/search")) {
+        return new Response(JSON.stringify({ error: "Index busy" }), { status: 503, headers: { "content-type": "application/json" } });
+      }
+      return okJson({ ok: true });
+    });
+    const notes = makeNotes(30, 1);
+    const overview = { ...OVERVIEW, notes } as unknown as VaultOverview;
+    render(<RecallView overview={overview} onOpenNote={vi.fn()} onAskMind={vi.fn()} go={vi.fn()} />);
+    expect(screen.queryByText("Unlocked Note 30")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("lb-recall-show-all"));
+    expect(await screen.findByText("Unlocked Note 30")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Search Recall"), { target: { value: "busy" } });
+    expect(await screen.findByTestId("lb-recall-error")).toHaveTextContent(/Search failed/i);
+  });
+
+  it("Today reports failed file saves and distinguishes partial success without counting failures", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input) === "/api/notes" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        if (body.title === "broken") {
+          return new Response(JSON.stringify({ error: "Disk full" }), { status: 500, headers: { "content-type": "application/json" } });
+        }
+        return okJson({ ok: true, note: {} });
+      }
+      return okJson({ ok: true });
+    });
+    const say = vi.fn();
+    const onRefresh = vi.fn();
+    render(<TodayView overview={OVERVIEW} motionMode="reduced" onOpenNote={vi.fn()} onNavigate={vi.fn()} onAskMind={vi.fn()} onRefresh={onRefresh} say={say} />);
+    const orb = screen.getByLabelText("Open Mercury Brain or drop files to capture");
+
+    // Single failed file: error surfaced, nothing counted, onRefresh not called
+    const broken = textFile("hello", "broken.md", "text/markdown");
+    await act(async () => {
+      fireEvent.drop(orb, { dataTransfer: { files: [broken] } });
+    });
+    await waitFor(() => expect(say).toHaveBeenCalledWith(expect.stringContaining("broken.md")));
+    expect(say.mock.calls[0][0]).toContain("Disk full");
+    expect(onRefresh).not.toHaveBeenCalled();
+
+    // Mixed batch: 1 succeeds, 1 fails
+    say.mockClear();
+    const good = textFile("good text", "good.md", "text/markdown");
+    await act(async () => {
+      fireEvent.drop(orb, { dataTransfer: { files: [good, broken] } });
+    });
+    await waitFor(() => expect(say).toHaveBeenCalledWith(expect.stringContaining("Captured 1 file")));
+    expect(say.mock.calls[0][0]).toContain("broken.md");
+    expect(say.mock.calls[0][0]).toContain("Disk full");
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalled();
   });
 });

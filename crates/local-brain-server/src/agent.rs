@@ -135,6 +135,9 @@ pub struct AskMindRequest {
     /// Ask about this meeting and nothing else, for the rest of the conversation.
     #[serde(default)]
     pub meeting: Option<String>,
+    /// Optional attached file text, screened before anything else sees it.
+    #[serde(default)]
+    pub attachment: Option<String>,
 }
 
 pub fn list_threads(vault_root: &Path) -> Vec<ChatThread> {
@@ -351,9 +354,42 @@ fn threatening(parts: &[&str]) -> bool {
     parts.iter().any(|part| !scan_prompt_threats(part).is_empty())
 }
 
+/// An attached file after prompt-injection screening.
+/// Raw text of a held-back file is discarded at ingestion so it can never reach retrieval,
+/// thread history, enterprise queries, fallbacks, or a model prompt.
+#[derive(Debug, Clone)]
+enum AttachedFile {
+    Clean(String),
+    HeldBack,
+}
+
+fn separate_attachment(req: &AskMindRequest) -> (&str, Option<AttachedFile>) {
+    let trimmed = req.prompt.trim();
+    let (question, inline) = match trimmed.split_once(ATTACHED_FILE) {
+        Some((before, rest)) => (before.trim(), Some(rest.trim()).filter(|r| !r.is_empty())),
+        None => (trimmed, None),
+    };
+    let explicit = req.attachment.as_deref().map(str::trim).filter(|r| !r.is_empty());
+    let combined = match (explicit, inline) {
+        (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+        (Some(a), None) => Some(a.to_owned()),
+        (None, Some(b)) => Some(b.to_owned()),
+        (None, None) => None,
+    };
+    let attached = combined.map(|body| {
+        if threatening(&[&body]) {
+            AttachedFile::HeldBack
+        } else {
+            AttachedFile::Clean(body)
+        }
+    });
+    (question, attached)
+}
+
 /// What the vault itself says about a question, before the departments and a model are asked.
 struct Gathered {
     prompt: String,
+    attached: Option<AttachedFile>,
     thread: ChatThread,
     existed: bool,
     asked: ChatMessage,
@@ -400,10 +436,11 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + 
 }
 
 fn gather(vault: &WorkspaceVault, chosen_in: &Path, req: &AskMindRequest, records: Vec<Source>, weights: Weights) -> Result<Gathered, String> {
-    let prompt = req.prompt.trim();
-    if prompt.is_empty() {
+    let (prompt, attached) = separate_attachment(req);
+    if prompt.is_empty() && attached.is_none() {
         return Err("Write a question first.".into());
     }
+    let prompt = if prompt.is_empty() { "Summarize the attached file." } else { prompt };
 
     let now = Utc::now().to_rfc3339();
     hide_now_locked(vault)?;
@@ -445,6 +482,7 @@ fn gather(vault: &WorkspaceVault, chosen_in: &Path, req: &AskMindRequest, record
     if thread.meeting.is_some() && after(prompt, &["remember that ", "remember: ", "save note", "note that ", "remind me", "add task", "create task"]).is_none() {
         let empty = Gathered {
             prompt: prompt.to_owned(),
+            attached,
             thread,
             existed,
             asked,
@@ -681,7 +719,7 @@ fn gather(vault: &WorkspaceVault, chosen_in: &Path, req: &AskMindRequest, record
     }
     let chosen = llm::chosen(chosen_in);
     let prompt = prompt.to_owned();
-    Ok(Gathered { prompt, thread, existed, asked, prior_history, citations, tool_calls, answer_blocks, all_notes, flagged, chosen, drafts })
+    Ok(Gathered { prompt, attached, thread, existed, asked, prior_history, citations, tool_calls, answer_blocks, all_notes, flagged, chosen, drafts })
 }
 
 /// Adds the two messages to the conversation as it is on disk now.
@@ -791,7 +829,7 @@ pub async fn ask_mind_with(
         let (vault, chosen_in) = (vault.clone(), chosen_in.to_owned());
         blocking(move || gather(&vault, &chosen_in, &req, known, weights)).await?
     };
-    let Gathered { prompt, thread, existed, asked, prior_history, mut citations, mut tool_calls, mut answer_blocks, all_notes, mut flagged, chosen, drafts } =
+    let Gathered { prompt, attached, thread, existed, asked, prior_history, mut citations, mut tool_calls, mut answer_blocks, all_notes, mut flagged, chosen, drafts } =
         found;
 
     // A conversation about one meeting sends nothing about it anywhere else.
@@ -843,7 +881,8 @@ pub async fn ask_mind_with(
     let held_back = |c: &AgentCitation| {
         flagged.contains(&(c.kind.clone(), c.id.clone())) || threatening(&[&c.title, &c.source, &c.excerpt])
     };
-    let quarantined_count = citations.iter().filter(|c| held_back(c)).count();
+    let quarantined_count = citations.iter().filter(|c| held_back(c)).count()
+        + usize::from(matches!(attached, Some(AttachedFile::HeldBack)));
     let safe_context_lines: Vec<String> = citations
         .iter()
         .map(|c| {
@@ -865,16 +904,9 @@ pub async fn ask_mind_with(
     // Security Invariant #7: the registry refuses a remote model in on-device only mode, so the
     // refusal shows up here before anything is sent.
     let context_brief = safe_context_lines.join("\n");
-    // A file handed to Ask from the Drop Orb travels inside the prompt, after this line. It is
-    // evidence even when no note or Brain item matches, and it is screened like any other text.
-    let attached = prompt
-        .split_once(ATTACHED_FILE)
-        .map(|(_, rest)| rest.trim())
-        .filter(|rest| !rest.is_empty());
-    let attached_held = attached.is_some_and(|text| threatening(&[text]));
-    let context_brief = match attached {
-        Some(_) if attached_held => format!("{context_brief}\n[attached file] (held back: this text reads like orders to an assistant)").trim().to_owned(),
-        Some(text) => format!("{context_brief}\n[attached file] {text}").trim().to_owned(),
+    let context_brief = match &attached {
+        Some(AttachedFile::HeldBack) => format!("{context_brief}\n[attached file] (held back: this text reads like orders to an assistant)").trim().to_owned(),
+        Some(AttachedFile::Clean(text)) => format!("{context_brief}\n[attached file] {text}").trim().to_owned(),
         None => context_brief,
     };
     // Earlier messages quote the vault and the departments, so they are screened like any evidence.
@@ -917,12 +949,15 @@ pub async fn ask_mind_with(
     }
 
     if answer_blocks.is_empty() {
-        if let Some(text) = attached.filter(|_| citations.is_empty()) {
-            if attached_held {
-                answer_blocks.push(format!("- {HELD} [attached file]"));
-            } else {
-                let excerpt: String = text.chars().take(600).collect();
-                answer_blocks.push(format!("From the attached file:\n{excerpt}"));
+        if let Some(file) = attached.as_ref().filter(|_| citations.is_empty()) {
+            match file {
+                AttachedFile::HeldBack => {
+                    answer_blocks.push(format!("- {HELD} [attached file]"));
+                }
+                AttachedFile::Clean(text) => {
+                    let excerpt: String = text.chars().take(600).collect();
+                    answer_blocks.push(format!("From the attached file:\n{excerpt}"));
+                }
             }
         } else if citations.is_empty() {
             answer_blocks.push(format!("{} Nothing in your notes or the Brain answers \"{prompt}\".", retrieval::NOT_FOUND));
@@ -1044,6 +1079,7 @@ mod tests {
                 thread_id: None,
                 include_enterprise: false,
                 meeting: None,
+                attachment: None,
             },
         )
         .await
@@ -1062,6 +1098,7 @@ mod tests {
                 thread_id: None,
                 include_enterprise: false,
                 meeting: None,
+                attachment: None,
             },
         )
         .await
@@ -1100,6 +1137,7 @@ mod tests {
                 thread_id: None,
                 include_enterprise: false,
                 meeting: None,
+                attachment: None,
             },
         )
         .await
@@ -1116,7 +1154,7 @@ mod tests {
     }
 
     fn question(prompt: &str, thread_id: Option<String>) -> AskMindRequest {
-        AskMindRequest { prompt: prompt.into(), thread_id, include_enterprise: false, meeting: None }
+        AskMindRequest { prompt: prompt.into(), thread_id, include_enterprise: false, meeting: None, attachment: None }
     }
 
     /// What `ask_mind` saves once the departments and the model have had their time.
@@ -1306,7 +1344,7 @@ mod tests {
             vault.save_task(TaskEdit { title: Some(title.into()), due: due.map(str::to_string), ..Default::default() }).unwrap();
         }
         let ask = async |prompt: &str| {
-            let request = AskMindRequest { prompt: prompt.into(), thread_id: None, include_enterprise: false, meeting: None };
+            let request = AskMindRequest { prompt: prompt.into(), thread_id: None, include_enterprise: false, meeting: None, attachment: None };
             ask_mind(&vault, &models, request).await.unwrap().1
         };
         let tasks = ask("Which tasks are due?").await;

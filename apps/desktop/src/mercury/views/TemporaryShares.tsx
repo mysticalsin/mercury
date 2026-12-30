@@ -11,8 +11,19 @@ export function TemporaryShares({ notes, say }: { notes: NoteItem[]; say: (msg: 
   const [creatingShare, setCreatingShare] = useState(false);
   const [latestShare, setLatestShare] = useState<CreateShareGrantResponse | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [noteQuery, setNoteQuery] = useState("");
+  const [showAllNotes, setShowAllNotes] = useState(false);
   const unlockedNotes = notes.filter((n) => !n.locked);
   const lockedNotesCount = notes.length - unlockedNotes.length;
+  const trimmedNoteQuery = noteQuery.trim().toLowerCase();
+  const filteredNotes = trimmedNoteQuery
+    ? unlockedNotes.filter(
+        (n) =>
+          n.title.toLowerCase().includes(trimmedNoteQuery) ||
+          (n.folder || "").toLowerCase().includes(trimmedNoteQuery),
+      )
+    : unlockedNotes;
+  const visibleNotes = showAllNotes ? filteredNotes : filteredNotes.slice(0, 24);
 
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -163,8 +174,23 @@ export function TemporaryShares({ notes, say }: { notes: NoteItem[]; say: (msg: 
         {unlockedNotes.length === 0 ? (
           <p className="today-empty">No unlocked notes available to share.</p>
         ) : (
-          <div className="share-note-grid">
-            {unlockedNotes.slice(0, 24).map((note) => {
+          <>
+            <input
+              type="search"
+              className="input"
+              placeholder="Filter unlocked notes by title or folder…"
+              aria-label="Filter unlocked notes to share"
+              value={noteQuery}
+              onChange={(e) => setNoteQuery(e.target.value)}
+              data-testid="lb-share-note-filter"
+              style={{ marginBottom: 8 }}
+            />
+            {filteredNotes.length === 0 ? (
+              <p className="today-empty">No unlocked notes match "{noteQuery.trim()}".</p>
+            ) : (
+              <>
+                <div className="share-note-grid">
+                  {visibleNotes.map((note) => {
               const checked = shareNoteIds.includes(note.id);
               const maxed = !checked && shareNoteIds.length >= 8;
               return (
@@ -182,8 +208,22 @@ export function TemporaryShares({ notes, say }: { notes: NoteItem[]; say: (msg: 
                   <span className="share-note-title">{note.title}</span>
                 </label>
               );
-            })}
-          </div>
+                  })}
+                </div>
+                {filteredNotes.length > visibleNotes.length ? (
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    onClick={() => setShowAllNotes(true)}
+                    data-testid="lb-share-show-all"
+                    style={{ marginTop: 8 }}
+                  >
+                    Show all {filteredNotes.length} unlocked notes
+                  </button>
+                ) : null}
+              </>
+            )}
+          </>
         )}
       </div>
 

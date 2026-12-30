@@ -50,6 +50,8 @@ export function WritingStyleView({ overview, onRefresh, onOpenNote, say }: Writi
   const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [savingNote, setSavingNote] = useState(false);
+  const [noteQuery, setNoteQuery] = useState("");
+  const [showAllNotes, setShowAllNotes] = useState(false);
 
   const loadProfile = useCallback(async (ids: string[]) => {
     setLoading(true);
@@ -270,9 +272,34 @@ export function WritingStyleView({ overview, onRefresh, onOpenNote, say }: Writi
             </div>
             {unlockedNotes.length === 0 ? (
               <p className="today-empty">Write at least one unlocked note to build your style profile.</p>
-            ) : (
-              <div className="style-note-picker" role="group" aria-label="Select unlocked sample notes">
-                {unlockedNotes.slice(0, 24).map((note) => {
+            ) : (() => {
+              const q = noteQuery.trim().toLowerCase();
+              const filtered = q
+                ? unlockedNotes.filter(
+                    (n) =>
+                      n.title.toLowerCase().includes(q) ||
+                      (n.folder || "").toLowerCase().includes(q),
+                  )
+                : unlockedNotes;
+              const visible = showAllNotes ? filtered : filtered.slice(0, 24);
+              return (
+                <>
+                  <input
+                    type="search"
+                    className="input"
+                    placeholder="Filter sample notes by title or folder…"
+                    aria-label="Filter sample notes"
+                    value={noteQuery}
+                    onChange={(e) => setNoteQuery(e.target.value)}
+                    data-testid="lb-style-note-filter"
+                    style={{ marginBottom: 8 }}
+                  />
+                  {filtered.length === 0 ? (
+                    <p className="today-empty">No unlocked notes match "{noteQuery.trim()}".</p>
+                  ) : (
+                    <>
+                      <div className="style-note-picker" role="group" aria-label="Select unlocked sample notes">
+                        {visible.map((note) => {
                   const explicitlyChosen = selectedIds.includes(note.id);
                   const usedInAuto = selectedIds.length === 0 && activeSourceSet.has(note.id);
                   return (
@@ -288,7 +315,9 @@ export function WritingStyleView({ overview, onRefresh, onOpenNote, say }: Writi
                             const seed = Array.from(activeSourceSet);
                             const next = seed.includes(note.id)
                               ? seed.filter((x) => x !== note.id)
-                              : [...seed, note.id].slice(0, MAX_SAMPLES);
+                              : seed.length >= MAX_SAMPLES
+                                ? [...seed.slice(0, MAX_SAMPLES - 1), note.id]
+                                : [...seed, note.id];
                             setSelectedIds(next);
                           } else {
                             toggleNote(note.id);
@@ -300,9 +329,24 @@ export function WritingStyleView({ overview, onRefresh, onOpenNote, say }: Writi
                       <span className="style-note-meta">{note.folder}</span>
                     </label>
                   );
-                })}
-              </div>
-            )}
+                        })}
+                      </div>
+                      {filtered.length > visible.length ? (
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          onClick={() => setShowAllNotes(true)}
+                          data-testid="lb-style-show-all"
+                          style={{ marginTop: 8 }}
+                        >
+                          Show all {filtered.length} unlocked notes
+                        </button>
+                      ) : null}
+                    </>
+                  )}
+                </>
+              );
+            })()}
           </div>
         </section>
 

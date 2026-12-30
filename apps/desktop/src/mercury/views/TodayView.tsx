@@ -134,17 +134,21 @@ export function TodayView({
 
   const handleDropFiles = useCallback(
     async (files: FileList) => {
+      const all = Array.from(files);
+      const batch = all.slice(0, 5);
+      const skipped = all.length - batch.length;
       let count = 0;
-      for (const file of Array.from(files).slice(0, 5)) {
+      const failed: string[] = [];
+      for (const file of batch) {
         // Only text becomes a note here. Other files go through the Drop Orb.
         if (!file.type.startsWith("text/") && !/\.(md|markdown|txt)$/i.test(file.name)) {
-          say(`"${file.name}" is not a text file. Use Drop to keep it.`);
+          failed.push(`"${file.name}" is not a text file (use Drop to keep it)`);
           continue;
         }
         try {
           const text = await file.text();
           if (text.length > CAPTURE_CHARS) {
-            say(`"${file.name}" is ${text.length.toLocaleString("en-US")} characters. Today saves up to ${CAPTURE_CHARS.toLocaleString("en-US")}, so nothing was saved. Split the file, or add it in Notes Studio.`);
+            failed.push(`"${file.name}" is ${text.length.toLocaleString("en-US")} characters (Today saves up to ${CAPTURE_CHARS.toLocaleString("en-US")}, so nothing was saved; split it or add it in Notes Studio)`);
             continue;
           }
           await client.upsertNote({
@@ -154,13 +158,22 @@ export function TodayView({
             tags: ["captured"],
           });
           count += 1;
-        } catch {
-          // ignore unreadable binary
+        } catch (ex) {
+          const reason = ex instanceof Error && ex.message ? ex.message : "could not be saved";
+          failed.push(`"${file.name}" (${reason})`);
         }
       }
-      if (count > 0) {
+      if (skipped > 0) {
+        failed.push(`${skipped} extra ${skipped === 1 ? "file was" : "files were"} skipped (Today saves up to 5 files per drop)`);
+      }
+      if (count > 0 && failed.length > 0) {
+        say(`Captured ${count} ${count === 1 ? "file" : "files"} into Mercury Brain, but failed: ${failed.join("; ")}.`);
+        onRefresh();
+      } else if (count > 0) {
         say(`Captured ${count} ${count === 1 ? "file" : "files"} into Mercury Brain`);
         onRefresh();
+      } else if (failed.length > 0) {
+        say(`Could not save dropped ${failed.length === 1 ? "file" : "files"}: ${failed.join("; ")}.`);
       }
     },
     [onRefresh, say],
