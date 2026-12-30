@@ -461,7 +461,7 @@ pub async fn check_vault(State(state): State<CrewState>, mut request: Request, n
     // A program the person lent a few notes to brings the temporary token it was given.
     if request.method() == Method::GET && path == "/api/share/read" && state.deployment_mode == DeploymentMode::LocalDesktop {
         let mut response = match own_page_mode(request.headers(), state.deployment_mode) {
-            Ok(()) => return next.run(request).await,
+            Ok(()) => next.run(request).await,
             Err(refusal) => refusal.into_response(),
         };
         harden(&mut response);

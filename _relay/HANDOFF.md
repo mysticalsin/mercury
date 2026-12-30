@@ -13,6 +13,10 @@ status: phase1-hindsight-worktrees-instant-core-verified-pr12-ready
 > **Owner (Tony):** **PR #12 (`tony/join-next → main`)** now delivers the complete Phase 1 + 6 generational upgrades on top of the Agently × Rain Pitch-Black Fusion: Pure-Rust Hindsight 4-Way Recall + Reflect + Symbol-Graph Codebase Memory + 12-Case Eval Suite, Universal LLM/MCP Context Bus + Closed-Loop `brain.distill`, Instant-Core Rust Caches + Delta Sync + DOM Morphing + `React.lazy`, Orca/T3 Parallel Git Worktrees + Live Diff + BYOS Terminal (`#code`), and the 5-Stage Software Factory Delivery Pipeline Cockpit + Embedded Recall/Reflect Inspector (`#factory`), fully security-hardened and live-binary E2E verified. Agents never merge `main` per `AGENTS.md` Rule 1.
 > **Codex on macOS:** Open [`docs/verification/README.md`](../docs/verification/README.md) for the consolidated 6-phase Mac verification & sign-off pack.
 
+## Side branch: restore/agently-0.1.65 (29 Dec 2026)
+
+Brings back the Agently 0.1.61 to 0.1.65 and Field Guide work that merge `a5a6145d` dropped. What is back and what was left out, with reasons: `_relay/evidence/NEON-AUDIT-2cb1227.md` (correction at the top) and `docs/rebuild/PARITY.md`. Not merged.
+
 ## Current state (verifiable facts)
 
 - **Branch:** `tony/join-next` pushed to `origin/tony/join-next` (17 commits since Shift 18 `f15d287`: `9b6f512..cdd5027` + Shift 19 baton commit; 59 files changed, +17,597 / -194 lines); `main` untouched (owner merges `main` per `AGENTS.md` Rule 1); `scripts/pre-push` installed in `.git/hooks/pre-push`.
