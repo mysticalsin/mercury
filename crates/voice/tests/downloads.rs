@@ -275,8 +275,13 @@ async fn redirects_are_followed_but_never_into_the_local_network() {
 
 #[test]
 fn the_catalogue_is_ordered_by_quality_and_then_speed() {
-    assert!(CATALOGUE.is_sorted_by_key(|m| (std::cmp::Reverse(m.quality), std::cmp::Reverse(m.speed))));
-    assert!(CATALOGUE.iter().all(|m| m.sha256.len() == 64 && m.bytes > 70_000_000));
+    let (whisper, packs): (Vec<_>, Vec<_>) = CATALOGUE.iter().partition(|m| !m.id.starts_with("tinyasr-"));
+    assert!(whisper.is_sorted_by_key(|m| (std::cmp::Reverse(m.quality), std::cmp::Reverse(m.speed))));
+    assert!(whisper.iter().all(|m| m.sha256.len() == 64 && m.bytes > 70_000_000));
+    // TinyASR packs follow every Whisper model, so the best installed model stays Whisper when there is one.
+    assert_eq!(packs.len(), 38);
+    assert!(CATALOGUE.iter().position(|m| m.id.starts_with("tinyasr-")).unwrap() == whisper.len());
+    assert!(packs.iter().all(|m| m.sha256.len() == 64 && m.bytes > 25_000_000 && !m.english_only));
 }
 
 /// Run with `cargo test -p voice --test downloads -- --ignored` before changing the catalogue.

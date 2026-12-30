@@ -5238,6 +5238,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinyasr"
+version = "0.1.0"
+
+[[package]]
 name = "tinystr"
 version = "0.8.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5748,6 +5752,7 @@ name = "voice"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "flate2",
  "futures",
  "guard",
  "reqwest 0.12.28",
@@ -5756,6 +5761,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tinyasr",
  "tokio",
  "tokio-util",
  "tracing",
