@@ -6,10 +6,12 @@ import {
   Sparkles,
   Upload,
 } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { client, type VaultOverview } from "../api/client";
 import { NeuralBrainCanvas } from "../components/NeuralBrainCanvas";
 import type { BrainMotionMode, Place } from "../places";
+import type { Host } from "../Section";
+import type { OneTask } from "./TasksBoard";
 
 interface TodayViewProps {
   overview: VaultOverview;
@@ -19,7 +21,10 @@ interface TodayViewProps {
   onAskMind: (prompt: string) => void;
   onRefresh: () => void;
   say: (msg: string) => void;
+  host?: Host;
 }
+
+const CAPTURE_CHARS = 50_000;
 
 function greeting(): string {
   const hour = new Date().getHours();
@@ -36,14 +41,42 @@ export function TodayView({
   onAskMind,
   onRefresh,
   say,
+  host,
 }: TodayViewProps) {
   const [capture, setCapture] = useState("");
   const [captureKind, setCaptureKind] = useState<"note" | "task" | "ask">("note");
   const [busy, setBusy] = useState(false);
 
-  const openTasks = useMemo(
-    () => overview.tasks.filter((t) => t.status !== "done" && t.status !== "cancelled"),
+  // Task files, plus the checkboxes of notes, meeting actions and database to-dos that the Tasks tab shows.
+  const fileTasks = useMemo<OneTask[]>(
+    () =>
+      overview.tasks.map((t) => ({
+        key: t.id,
+        from: "task",
+        title: t.title,
+        done: t.status === "done" || t.status === "cancelled",
+        status: t.status,
+        due: t.due ?? "",
+        owner: "",
+        source: t.id,
+        sourceTitle: "",
+        version: "",
+      })),
     [overview.tasks],
+  );
+  const [elsewhere, setElsewhere] = useState<OneTask[]>([]);
+  const [read, setRead] = useState(0);
+  useEffect(() => {
+    let current = true;
+    host?.tasks?.().then(
+      (all) => current && setElsewhere(all.filter((t) => t.from !== "task")),
+      (ex) => say(ex instanceof Error ? ex.message : "Could not read every task"),
+    );
+    return () => void (current = false);
+  }, [host, overview, read, say]);
+  const openTasks = useMemo(
+    () => (host?.tasks ? [...fileTasks, ...elsewhere] : fileTasks).filter((t) => !t.done && t.status !== "cancelled"),
+    [fileTasks, elsewhere, host],
   );
   const recentNotes = useMemo(
     () =>
@@ -83,9 +116,14 @@ export function TodayView({
     }
   };
 
-  const toggleTask = async (id: string, current: string) => {
+  const toggleTask = async (task: OneTask) => {
     try {
-      await client.patchTask(id, { status: current === "done" ? "todo" : "done" });
+      if (task.from === "task" || !host?.setTask) {
+        await client.patchTask(task.source, { status: task.status === "done" ? "todo" : "done" });
+      } else {
+        await host.setTask({ key: task.key, version: task.version, status: "done" });
+      }
+      setRead((n) => n + 1);
       onRefresh();
     } catch (ex) {
       say(ex instanceof Error ? ex.message : "Could not update task.");
@@ -103,9 +141,13 @@ export function TodayView({
         }
         try {
           const text = await file.text();
+          if (text.length > CAPTURE_CHARS) {
+            say(`"${file.name}" is ${text.length.toLocaleString("en-US")} characters. Today saves up to ${CAPTURE_CHARS.toLocaleString("en-US")}, so nothing was saved. Split the file, or add it in Notes Studio.`);
+            continue;
+          }
           await client.upsertNote({
             title: file.name.replace(/\.[^.]+$/, "") || "Captured note",
-            body: text.slice(0, 50_000) || `Dropped file: ${file.name}`,
+            body: text || `Dropped file: ${file.name}`,
             folder: "Notes",
             tags: ["captured"],
           });
@@ -216,10 +258,10 @@ export function TodayView({
             <div className="today-list">
               {openTasks.slice(0, 6).map((t) => (
                 <button
-                  key={t.id}
+                  key={t.key}
                   type="button"
                   className="today-row"
-                  onClick={() => void toggleTask(t.id, t.status)}
+                  onClick={() => void toggleTask(t)}
                 >
                   {t.status === "done" ? <CheckCircle2 size={15} /> : <Circle size={15} />}
                   <span className="today-row-title">{t.title}</span>

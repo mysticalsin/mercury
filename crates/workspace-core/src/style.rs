@@ -77,6 +77,7 @@ fn clean_for_analysis(raw: &str) -> String {
     lines.join("\n")
 }
 
+/// Every sentence, one-word ones included, so rewriting a draft never drops "No!" or "Done.".
 fn split_sentences(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -84,16 +85,44 @@ fn split_sentences(text: &str) -> Vec<String> {
         cur.push(ch);
         if matches!(ch, '.' | '!' | '?' | '\n') {
             let trimmed = cur.trim();
-            if trimmed.split_whitespace().count() >= 2 {
+            if !trimmed.is_empty() && trimmed.chars().any(char::is_alphanumeric) {
                 out.push(trimmed.to_string());
             }
             cur.clear();
         }
     }
     let tail = cur.trim();
-    if tail.split_whitespace().count() >= 2 {
+    if !tail.is_empty() && tail.chars().any(char::is_alphanumeric) {
         out.push(tail.to_string());
     }
+    out
+}
+
+/// The sentences that style statistics count: those of two words or more.
+fn counted_sentences(text: &str) -> Vec<String> {
+    split_sentences(text).into_iter().filter(|s| s.split_whitespace().count() >= 2).collect()
+}
+
+/// Replaces `from` with `to` only where `from` is a whole phrase, not part of a longer word:
+/// "it is" in "credit issue" stays as it is.
+fn replace_phrase(text: &str, from: &str, to: &str) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '\'' || c == '\u{2019}';
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(found) = text[at..].find(from) {
+        let start = at + found;
+        let end = start + from.len();
+        let before_ok = !text[..start].chars().next_back().is_some_and(word);
+        let after_ok = !text[end..].chars().next().is_some_and(word);
+        out.push_str(&text[at..start]);
+        if before_ok && after_ok {
+            out.push_str(to);
+        } else {
+            out.push_str(from);
+        }
+        at = end;
+    }
+    out.push_str(&text[at..]);
     out
 }
 
@@ -166,7 +195,7 @@ pub fn analyze_writing_style(notes: &[NoteItem], selected_ids: Option<&[String]>
         total_paragraphs += paras.len().max(1);
 
         let prose = clean_for_analysis(raw);
-        let sentences = split_sentences(&prose);
+        let sentences = counted_sentences(&prose);
         total_sentences += sentences.len().max(1);
 
         for word in prose.split_whitespace() {
@@ -309,14 +338,14 @@ pub fn adapt_draft_locally(draft: &str, profile: &WritingStyleProfile) -> Adapte
         let before = text.clone();
         if profile.uses_contractions {
             for (expanded, contracted) in CONTRACTION_PAIRS {
-                text = text.replace(expanded, contracted);
+                text = replace_phrase(&text, expanded, contracted);
             }
             if text != before {
                 changes.push("Applied natural contractions matching your notes.".into());
             }
         } else {
             for (expanded, contracted) in CONTRACTION_PAIRS {
-                text = text.replace(contracted, expanded);
+                text = replace_phrase(&text, contracted, expanded);
             }
             if text != before {
                 changes.push("Expanded contractions to match your formal tone.".into());
@@ -432,4 +461,43 @@ mod tests {
         assert!(adapted.adapted.contains("- "));
         assert!(!adapted.changes.is_empty());
     }
+
+    fn profile(uses_bullets: bool, uses_contractions: bool) -> WritingStyleProfile {
+        WritingStyleProfile {
+            sample_count: 3,
+            max_samples: 12,
+            source_note_ids: vec![],
+            source_note_titles: vec![],
+            avg_words_per_sentence: 10.0,
+            avg_sentences_per_paragraph: 2.0,
+            tone: "Direct".into(),
+            uses_bullets,
+            uses_headings: false,
+            uses_contractions,
+            uses_first_person: false,
+            signature_words: vec![],
+            guidance: vec![],
+        }
+    }
+
+    #[test]
+    fn rewriting_keeps_one_word_sentences() {
+        let draft = "We reviewed this. No! We must not ship. Await legal approval.";
+        let bullets = adapt_draft_locally(draft, &profile(true, false)).adapted;
+        assert!(bullets.contains("No!"), "{bullets}");
+        let paragraphs = adapt_draft_locally(draft, &profile(false, false)).adapted;
+        assert!(paragraphs.contains("No!"), "{paragraphs}");
+    }
+
+    #[test]
+    fn contractions_change_whole_phrases_only() {
+        let adapted = adapt_draft_locally("Please review the credit issue, it is late.", &profile(false, true)).adapted;
+        assert!(adapted.contains("credit issue"), "{adapted}");
+        assert!(adapted.contains("it's late"), "{adapted}");
+        let expanded = adapt_draft_locally("The credit'ssue stays, but it's late.", &profile(false, false)).adapted;
+        assert!(expanded.contains("credit'ssue"), "{expanded}");
+        assert_eq!(replace_phrase("do not, don't", "don't", "do not"), "do not, do not");
+        assert_eq!(replace_phrase("don'ts", "don't", "do not"), "don'ts");
+    }
+
 }

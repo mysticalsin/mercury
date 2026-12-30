@@ -272,8 +272,9 @@ describe("Mercury 0.2.0 Field Guide Flows", () => {
       clientName: "Claude Desktop",
       noteIds: ["note-open-1"],
       noteTitles: ["Launch Checklist"],
-      createdAt: "2026-12-22T00:00:00Z",
-      expiresAt: "2026-12-22T00:15:00Z",
+      createdAt: new Date().toISOString(),
+      // Still open: the page now reads the expiry from the clock.
+      expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
       remainingSeconds: 890,
       active: true,
       revoked: false,

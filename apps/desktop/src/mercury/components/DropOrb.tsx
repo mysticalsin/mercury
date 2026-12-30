@@ -12,6 +12,16 @@ import { type ChangeEvent, type DragEvent, useEffect, useRef, useState } from "r
 import { client } from "../api/client";
 
 const MAX_DROP_BYTES = 10 * 1024 * 1024; // 10 MB
+/** How much of a staged file Ask receives in its prompt. */
+const ASK_FILE_CHARS = 50_000;
+
+/** The text of a staged file, or null when it is not text. */
+async function readableText(file: File): Promise<string | null> {
+  const named = /\.(md|markdown|txt|csv|json|html?|xml|ya?ml)$/i.test(file.name);
+  if (!file.type.startsWith("text/") && !named && file.type !== "application/json") return null;
+  const content = await file.text();
+  return content.includes("\u0000") ? null : content;
+}
 
 type Destination = "note" | "todo" | "ask";
 
@@ -143,9 +153,17 @@ export function DropOrb({ onRefresh, onAskMind, onOpenNote, say }: DropOrbProps)
     setError(null);
     try {
       if (destination === "ask") {
-        const promptText = file
-          ? `Help me organize and summarize "${file.name}" (${Math.max(1, Math.round(file.size / 1024))} KB)${text.trim() ? `: ${text.trim()}` : "."}`
-          : text.trim();
+        let promptText = text.trim();
+        if (file) {
+          const content = await readableText(file);
+          if (content === null) {
+            setError(`"${file.name}" is not a text file, so Ask cannot read it. Save it to Store instead.`);
+            return;
+          }
+          const room = ASK_FILE_CHARS;
+          const shown = content.length > room ? `${content.slice(0, room)}\n[Only the first ${room.toLocaleString("en-US")} characters of this file are included.]` : content;
+          promptText = `Help me organize and summarize "${file.name}" (${Math.max(1, Math.round(file.size / 1024))} KB)${text.trim() ? `: ${text.trim()}` : "."}\n\n${shown}`;
+        }
         clearStage();
         setOpen(false);
         onAskMind(promptText);

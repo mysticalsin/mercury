@@ -237,7 +237,7 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
       case "notes/style":
         return offered("fieldGuide") ? <WritingStyleView {...shared} onOpenNote={openNote} /> : <VaultView {...shared} />;
       case "tasks/today":
-        return <TodayView {...shared} motionMode={motion} onOpenNote={openNote} onNavigate={go} onAskMind={ask} />;
+        return <TodayView {...shared} motionMode={motion} onOpenNote={openNote} onNavigate={go} onAskMind={ask} host={host} />;
       case "graph/recall":
         return <RecallView overview={overview} onOpenNote={openNote} onAskMind={ask} go={host.go} />;
       case "connections/shares":

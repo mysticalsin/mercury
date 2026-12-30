@@ -167,8 +167,12 @@ export function RecallView({ overview, onOpenNote, onAskMind, go }: RecallViewPr
                 key={`${item.kind}:${item.id}`}
                 type="button"
                 className="today-row recall-row"
+                // A record of the Brain has no page: the workspace screens open it over this one.
+                data-cmd={item.kind === "knowledge" ? "knowledge" : undefined}
+                data-key={item.kind === "knowledge" ? item.id : undefined}
                 onClick={() => {
                   if (item.kind === "note") return onOpenNote(item.id);
+                  if (item.kind === "knowledge") return;
                   const route = sourceRoute(item.kind, item.id);
                   if (route) go?.(route);
                 }}

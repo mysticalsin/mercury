@@ -14,12 +14,30 @@ export function TemporaryShares({ notes, say }: { notes: NoteItem[]; say: (msg: 
   const unlockedNotes = notes.filter((n) => !n.locked);
   const lockedNotesCount = notes.length - unlockedNotes.length;
 
+  const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    client.shareGrants().then(
-      (res) => setShareGrants(Array.isArray(res?.grants) ? res.grants : []),
-      (ex) => say(ex instanceof Error ? ex.message : "Could not load temporary shares"),
-    );
+    let current = true;
+    const load = () =>
+      client.shareGrants().then(
+        (res) => current && setShareGrants(Array.isArray(res?.grants) ? res.grants : []),
+        (ex) => say(ex instanceof Error ? ex.message : "Could not load temporary shares"),
+      );
+    void load();
+    // Reads and revocations made elsewhere show up while the page stays open.
+    const poll = window.setInterval(() => void load(), 10_000);
+    const tick = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => {
+      current = false;
+      window.clearInterval(poll);
+      window.clearInterval(tick);
+    };
   }, [say]);
+
+  /** Seconds left, from the expiry time and the clock, so the countdown moves between refreshes. */
+  const secondsLeft = (grant: PublicShareGrant) => {
+    const expires = Date.parse(grant.expiresAt);
+    return Number.isNaN(expires) ? grant.remainingSeconds : Math.max(0, Math.floor((expires - now) / 1000));
+  };
 
   const copyText = async (id: string, text: string) => {
     try {
@@ -214,9 +232,9 @@ export function TemporaryShares({ notes, say }: { notes: NoteItem[]; say: (msg: 
             <li key={grant.id} className="item-row">
               <div>
                 <strong style={{ fontSize: 13 }}>{grant.clientName}</strong>{" "}
-                <span className={`chip ${grant.active ? "pousse" : ""}`}>
-                  {grant.active
-                    ? `Active · ${Math.max(1, Math.ceil(grant.remainingSeconds / 60))}m left`
+                <span className={`chip ${grant.active && secondsLeft(grant) > 0 ? "pousse" : ""}`}>
+                  {grant.active && secondsLeft(grant) > 0
+                    ? `Active · ${Math.max(1, Math.ceil(secondsLeft(grant) / 60))}m left`
                     : grant.revoked
                       ? "Revoked"
                       : "Expired"}
@@ -228,7 +246,7 @@ export function TemporaryShares({ notes, say }: { notes: NoteItem[]; say: (msg: 
                   Notes: {grant.noteTitles.join(", ")}
                 </div>
               </div>
-              {grant.active ? (
+              {grant.active && secondsLeft(grant) > 0 ? (
                 <button
                   type="button"
                   className="btn danger sm"
