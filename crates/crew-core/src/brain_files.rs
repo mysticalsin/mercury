@@ -26,8 +26,10 @@ use crate::fields::{Id, Line, parse};
 use crate::{Action, Config, Ctx, Entry, Error, Module, Result, Store, brain, forgetting, now, require, team, uid, valid};
 
 /// How long a file that another program changed is left alone, so that nothing is taken while it is
-/// still being typed.
-const SETTLE: Duration = Duration::from_secs(2);
+/// still being typed. Also the window during which a same-size in-place write can share an mtime tick.
+const SETTLE: Duration = workspace_core::files::Stamp::SETTLE;
+/// Suffix on a recorded stamp captured before `SETTLE` elapsed after the file's mtime.
+const RACY: &str = "?";
 /// Files written in one pass, so that other work is never held up for long.
 const MOST_WRITES: usize = 100;
 /// How long after a write that failed it is tried again, unless the Brain changes first.
@@ -231,9 +233,56 @@ fn named_after(stem: &str, title: &str) -> bool {
 }
 
 fn settled(stamp: &str, settle: Duration) -> bool {
+    if settle.is_zero() {
+        return true;
+    }
     let written: u128 = stamp.split(':').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    if written == 0 {
+        return false;
+    }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     now.saturating_sub(written) >= settle.as_nanos()
+}
+
+fn record_stamp(stamp: &str) -> String {
+    if stamp.is_empty() || settled(stamp, SETTLE) {
+        stamp.to_string()
+    } else {
+        format!("{stamp}{RACY}")
+    }
+}
+
+fn base_stamp(recorded: &str) -> &str {
+    recorded.strip_suffix(RACY).unwrap_or(recorded)
+}
+
+fn is_racy(recorded: &str) -> bool {
+    recorded.ends_with(RACY)
+}
+
+fn disk_matches_row(open: &Open, row: &Row, item_title: &str) -> bool {
+    let Ok(raw) = open.vault.brain_read(&row.path) else { return false };
+    let Ok(parsed) = read(&raw) else { return false };
+    if !parsed.id.is_empty() && parsed.id != row.item {
+        return false;
+    }
+    let title = if !parsed.title.is_empty() { parsed.title.as_str() } else { item_title };
+    mark(title, &parsed.body) == row.words
+}
+
+/// Whether the file on disk differs from what `row` last recorded, checking content when `row.stamp`
+/// was captured inside the racy mtime window.
+fn file_changed(open: &Open, row: &Row, item_title: &str) -> bool {
+    if row.stamp.is_empty() {
+        return false;
+    }
+    let Some(current) = open.vault.brain_stamp(&row.path) else {
+        return false;
+    };
+    if current != base_stamp(&row.stamp) {
+        return true;
+    }
+    is_racy(&row.stamp) && !disk_matches_row(open, row, item_title)
 }
 
 fn day(millis: i64) -> String {
@@ -424,8 +473,9 @@ impl<'a> Pass<'a> {
     }
 
     fn skip(&self, path: &str, stamp: &str, why: &str) -> Result<()> {
+        let recorded = record_stamp(stamp);
         self.db.prepare_cached("INSERT OR REPLACE INTO brain_file_skips VALUES(?,?,?,?)")?
-            .execute([self.open.id.as_str(), path, stamp, why])?;
+            .execute([self.open.id.as_str(), path, recorded.as_str(), why])?;
         Ok(())
     }
 
@@ -434,9 +484,10 @@ impl<'a> Pass<'a> {
     fn known(&mut self, mut row: Row, path: &str, stamp: &str, read: Read, over: bool) -> Result<()> {
         let moved = row.path != path;
         let old_path = std::mem::replace(&mut row.path, path.into());
-        row.stamp = stamp.into();
+        let old_stamp = std::mem::replace(&mut row.stamp, record_stamp(stamp));
+        let was_gone = row.state == "gone";
         let held = row.state == "held";
-        if row.state == "gone" {
+        if was_gone {
             row.state.clear();
         }
         let Some((ctx, item)) = item_of(self.db, self.config, &self.open.person, &row.item)? else {
@@ -472,6 +523,13 @@ impl<'a> Pass<'a> {
                 row.words = theirs;
             }
         } else if theirs == mine {
+            if !moved && !was_gone && row.state.is_empty() && row.words == mine {
+                if row.stamp != old_stamp {
+                    keep_row(self.db, &self.open.id, &row)?;
+                }
+                self.rows.insert(row.item.clone(), row);
+                return Ok(());
+            }
             row.words = mine;
         }
         dirty(self.db)?;
@@ -497,7 +555,7 @@ impl<'a> Pass<'a> {
 
     /// A file of Mercury's whose id has no record here: from an earlier Mercury, or a copy of the folder.
     fn found(&mut self, path: &str, stamp: &str, read: Read) -> Result<()> {
-        let row = Row { item: read.id.clone(), path: path.into(), stamp: stamp.into(), ..Row::default() };
+        let row = Row { item: read.id.clone(), path: path.into(), stamp: record_stamp(stamp), ..Row::default() };
         if let Some((ctx, item)) = item_of(self.db, self.config, &self.open.person, &read.id)? {
             if !written(&ctx, &item)? {
                 // A file of an item that may no longer be one goes to the trash in the pass that writes.
@@ -645,7 +703,7 @@ impl<'a> Pass<'a> {
         };
         ctx.db.execute_batch("RELEASE brain_file")?;
         // No header of Mercury's yet, so the pass that writes gives it one.
-        let row = Row { item: item.id.clone(), workspace: wid, path: path.into(), stamp: stamp.into(),
+        let row = Row { item: item.id.clone(), workspace: wid, path: path.into(), stamp: record_stamp(stamp),
             words: mark(&title, &text), named: named(&ctx.name, area, &title), ..Row::default() };
         dirty(self.db)?;
         keep_row(self.db, &self.open.id, &row)?;
@@ -912,10 +970,11 @@ fn write_item(db: &Connection, open: &mut Open, rows: &BTreeMap<String, Row>, ro
         return Err(unwritten(why));
     }
     open.vault.brain_tidy(&path);
+    let written_stamp = open.vault.brain_stamp(&path).unwrap_or_default();
     Ok(Row {
         item: item.into(),
         workspace: want.workspace.clone(),
-        stamp: open.vault.brain_stamp(&path).unwrap_or_default(),
+        stamp: record_stamp(&written_stamp),
         path,
         words: want.words.clone(),
         header: workspace_core::format::version_of(want.header.as_bytes()),
@@ -969,7 +1028,7 @@ fn outgoing(db: &Connection, config: &Arc<Config>) -> Result<bool> {
         if row.state == "held" && item.as_ref().is_some_and(|(_, item)| item.text("state") == "pending") {
             continue;
         }
-        let changed = pass.open.vault.brain_stamp(&row.path).is_some_and(|stamp| !row.stamp.is_empty() && stamp != row.stamp);
+        let changed = item.as_ref().is_some_and(|(_, e)| file_changed(&pass.open, &row, e.text("title")));
         // One whose file is gone may name a place that another's file has taken.
         let taken = row.state == "gone" && pass.rows.values().any(|o| o.item != row.item && o.state != "gone" && o.path == row.path);
         // What the person typed and Mercury has not read is kept in the trash.
@@ -1002,9 +1061,13 @@ fn outgoing(db: &Connection, config: &Arc<Config>) -> Result<bool> {
         let row = pass.rows.get(id);
         if let Some(row) = row {
             let same = row.words == want.words && row.artifact == want.artifact && row.named == want.named && row.header == workspace_core::format::version_of(want.header.as_bytes());
+            if row.state == "gone" || same && row.state.is_empty() {
+                continue;
+            }
             let current = pass.open.vault.brain_stamp(&row.path);
+            let stamp_matches = current.as_deref() == Some(base_stamp(&row.stamp));
             // A file that is gone stays gone, and one that was changed is read first.
-            if row.state == "gone" || current.as_deref() != Some(row.stamp.as_str()) || same && row.state.is_empty() {
+            if !stamp_matches || (is_racy(&row.stamp) && !disk_matches_row(&pass.open, row, &want.title)) {
                 continue;
             }
         }

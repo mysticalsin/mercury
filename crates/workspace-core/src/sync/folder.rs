@@ -146,8 +146,7 @@ fn look(path: &Path, rel: &str) -> std::io::Result<Seen> {
         found.attached = note.attachments.into_iter().map(|file| file.path).collect();
     }
     // A file written within the last moments could change again without its time changing.
-    let age = fs::metadata(path)?.modified().ok().and_then(|at| at.elapsed().ok());
-    if age.is_some_and(|age| age.as_secs() >= 2) {
+    if stamp.is_settled() {
         seen.insert(path.to_path_buf(), found.clone());
     }
     Ok(found)
