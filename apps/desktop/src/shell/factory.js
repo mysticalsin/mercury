@@ -1,6 +1,6 @@
-import {s,all,agents,runs,get,lead,mainThread,action,path,draw,afterDraw,navigate} from './state.js'
+import {s,all,agents,runs,get,lead,mainThread,action,path,draw,afterDraw,navigate,asleep,needsAction} from './state.js'
 import {api} from './api.js'
-import {frame} from './shell.js'
+import {frame,modeLabel} from './shell.js'
 import {icon,face,mark} from './icons.js'
 import {$,on,h,rev,button,ib,dialog,field,area,select,checkbox,footer,toast,relative,dismiss} from './ui.js'
 
@@ -39,7 +39,9 @@ const ROLE_TEMPLATES=[
   }
 ]
 
-let fetchedKey='', fetching=false, serverSnap=null, fetchError='', replayTimer=null
+// `due` asks the server anew although the work did not change: the page was opened again, the server is back, or a
+// rule was changed.
+let fetchedKey='', due=false, fetching=false, serverSnap=null, fetchError='', replayTimer=null
 
 function ui(){
   return s.filters.factory??={
@@ -60,9 +62,15 @@ function shortCode(prefix,id){
   return `${prefix}-${tail||'0000'}`
 }
 
-function clip(text,max=92){
+// The longest title a task may have, so a task is always shown with its whole title. The request of a run can be
+// longer. crew/factory.rs uses the same length.
+const TITLE=180
+/** One line of at most `max` characters. A longer text ends after a whole word. */
+function clip(text,max=TITLE){
   const clean=String(text||'').replace(/\s+/g,' ').trim()
-  return clean.length>max?clean.slice(0,max)+'…':clean
+  if(clean.length<=max)return clean
+  const space=clean.slice(0,max+1).lastIndexOf(' ')
+  return clean.slice(0,space>max/2?space:max)+'…'
 }
 
 function dayUtc(ms){
@@ -139,10 +147,11 @@ function localSnapshot(){
     else if(j.status==='running'){verifying++;activeState.set(j.agent,'Working');col='inProgress';wStatus='verifying';stage='building';label='Building'}
     else if(j.status==='waiting'){
       verifying++;col='inProgress';wStatus='verifying'
-      if(['approval','question','room'].includes(j.wait)){waitingApprovals++;activeState.set(j.agent,'Needs you');stage='needs-you';label='Needs you'}
-      else {stage='verifying';label='Verifying'}
+      // Asked as the status bar asks it: a run can also wait for somebody else.
+      if(needsAction(j)){waitingApprovals++;activeState.set(j.agent,'Needs you');stage='needs-you';label='Needs you'}
+      else {stage='verifying';label=asleep(j)?'Sleeping':'Waiting'}
     }
-    else if(j.status==='completed'){completed++;col='merged';wStatus='merged';stage='verified';label='Verified'}
+    else if(j.status==='completed'){completed++;col='merged';wStatus='merged';stage='verified';label='Done'}
     else if(j.status==='failed'||j.status==='cancelled'){reverted++;col='merged';wStatus='reverted';stage='failed';label=j.status==='failed'?'Failed':'Canceled'}
     else continue
     bumpDay(at,wStatus)
@@ -221,7 +230,7 @@ function localSnapshot(){
   if(artifacts>0){
     layers.push({id:'proof-artifacts',layer:'Proof',name:'Artifacts & Output Library',job:'Saved pages, documents, code & proofs',signal:`${artifacts} file${artifacts===1?'':'s'}`,status:'Ready',cmd:'go',cmdKey:'artifacts'})
   }
-  layers.push({id:'rules-enterprise-guard',layer:'Rules',name:'Mercury Policy & Privacy Firewall',job:'Approval gates, SSRF guard & tenant isolation',signal:`${Math.max(1,rules)} rule${Math.max(1,rules)===1?'':'s'}`,status:'Active',cmd:'go',cmdKey:'mind/enterprise'})
+  layers.push({id:'rules-enterprise-guard',layer:'Rules',name:'Mercury Policy & Privacy Firewall',job:'Approval gates, SSRF guard & tenant isolation',signal:`${rules} rule${rules===1?'':'s'}`,status:'Active',cmd:'go',cmdKey:'mind/enterprise'})
 
   todoCards.sort((a,b)=>b.at-a.at)
   progressCards.sort((a,b)=>b.at-a.at)
@@ -269,16 +278,17 @@ function localSnapshot(){
       auditTotal:0,revertRatePct
     },
     governance:{
-      deploymentMode:p?.deploymentMode||'local',
+      // Null is not known yet. Only an answer of the server turns it into a yes or a no.
+      deploymentMode:p?.deploymentMode||'',
       tenantId:p?.tenant?.id||'tnt_local',
       tenantSlug:p?.tenant?.slug||'local',
       isolationModel:p?.isolationModel||'pooled',
       activeLegalHolds:p?.activeLegalHoldsCount||0,
-      onDeviceOnly:true,
-      wormAuditValid:p?Boolean(p.auditChain?.valid):true,
+      onDeviceOnly:null,
+      wormAuditValid:p?Boolean(p.auditChain?.valid):null,
       wormAuditEvents:p?.auditChain?.totalEvents||0,
       wormHeadHash:'',
-      actionRecordValid:true,
+      actionRecordValid:null,
       actionRecordKeychainVerified:false,
       actionRecordEntries:0,
       actionRecordProblems:[]
@@ -314,7 +324,7 @@ function buildPipeline(intentCount,queued,building,verifyingStage,shipped,revert
       {id:'intent',label:'Intent & Brain',count:intentCount,conversionPct:pct(totalWork,Math.max(intentCount,totalWork))},
       {id:'queued',label:'Queued',count:queued,conversionPct:pct(activePlusShipped,totalWork)},
       {id:'building',label:'Building',count:building,conversionPct:pct(verifiedPlusShipped,activePlusShipped)},
-      {id:'verifying',label:'Verifying & Proof',count:verifyingStage,conversionPct:pct(shipped,verifiedPlusShipped+reverted)},
+      {id:'verifying',label:'Waiting',count:verifyingStage,conversionPct:pct(shipped,verifiedPlusShipped+reverted)},
       {id:'shipped',label:'Shipped',count:shipped,conversionPct:pct(shipped,shipped+reverted)}
     ],
     medianCycleMins,
@@ -327,7 +337,10 @@ function buildPipeline(intentCount,queued,building,verifyingStage,shipped,revert
 function currentData(){
   const key=s.ws?`${s.ws.id}:${s.ws.revision}`:''
   if(serverSnap&&fetchedKey===key)return serverSnap
-  return localSnapshot()
+  const own=localSnapshot()
+  // Until the next answer comes, the last one about this workspace tells what the window cannot know by itself.
+  if(serverSnap?.workspace.id===own.workspace.id)Object.assign(own,{governance:serverSnap.governance,vault:serverSnap.vault})
+  return own
 }
 
 function applyReplay(data){
@@ -415,21 +428,24 @@ function sparklineSvg(values,color,kind='area'){
   </svg>`
 }
 
+// What a square says when it is pointed at or read aloud.
+const SQUARES={todo:'to do',verifying:'in progress',merged:'done',reverted:'failed or canceled'}
+
 function waffleGrid(items,summary){
   const totalSlots=Math.max(112,Math.ceil(items.length/28)*28)
   const slots=items.slice(-totalSlots)
   const empties=Math.max(0,totalSlots-slots.length)
-  return `<section class="fac-panel fac-waffle-card" aria-label="Work verification matrix">
+  return `<section class="fac-panel fac-waffle-card" aria-label="Work overview">
     <header class="fac-panel-head">
-      <div class="flex"><span class="fac-label">Completed &amp; verified work</span><small class="fac-sub">1 square = 1 real item</small></div>
+      <div class="flex"><span class="fac-label">Work overview</span><small class="fac-sub">1 square = 1 real item</small></div>
       <div class="fac-legend">
-        <span><i class="fac-swatch verifying"></i>Verifying <b>${summary.verifying}</b></span>
+        <span><i class="fac-swatch verifying"></i>In progress <b>${summary.verifying}</b></span>
         <span><i class="fac-swatch merged"></i>Completed <b>${summary.completed}</b></span>
-        <span><i class="fac-swatch reverted"></i>Failed <b>${summary.revertRatePct}%</b></span>
+        <span><i class="fac-swatch reverted"></i>Failed or canceled <b>${summary.revertRatePct}%</b></span>
       </div>
     </header>
     <div class="fac-waffle" role="group" aria-label="Work items matrix">
-      ${slots.map(item=>`<button type="button" class="fac-cell ${h(item.status)}" data-cmd="${h(item.cmd)}" data-key="${h(item.cmdKey)}" title="${h(`${item.shortId} · ${item.title} (${item.agentName} · ${item.status})`)}" aria-label="${h(`${item.shortId} ${item.title}, ${item.status}`)}"></button>`).join('')}
+      ${slots.map(item=>`<button type="button" class="fac-cell ${h(item.status)}" data-cmd="${h(item.cmd)}" data-key="${h(item.cmdKey)}" title="${h(`${item.shortId} · ${item.title} (${item.agentName} · ${SQUARES[item.status]})`)}" aria-label="${h(`${item.shortId} ${item.title}, ${SQUARES[item.status]}`)}"></button>`).join('')}
       ${Array.from({length:empties},()=>'<span class="fac-cell idle" aria-hidden="true"></span>').join('')}
     </div>
   </section>`
@@ -445,7 +461,7 @@ function dailyChart(daily){
   }
   const shown=activeDays.slice(-28)
   const max=Math.max(1,...shown.map(d=>d.completed+d.verifying+d.failed))
-  const peak=Math.max(...shown.map(d=>d.completed+d.verifying+d.failed))
+  const peak=Math.max(...shown.map(d=>d.completed))
   return `<section class="fac-panel fac-daily-card" aria-label="Work completed per day">
     <header class="fac-panel-head"><span class="fac-label">Work completed per day</span><small class="fac-sub">Peak ${peak}/day · ${shown.length} active day${shown.length===1?'':'s'}</small></header>
     <div class="fac-bars" role="img" aria-label="Daily factory throughput across ${shown.length} days">
@@ -455,7 +471,7 @@ function dailyChart(daily){
         const okPct=tot?Math.round((d.completed/tot)*100):0
         const verPct=tot?Math.round((d.verifying/tot)*100):0
         const failPct=tot?Math.max(0,100-okPct-verPct):0
-        return `<div class="fac-bar-col" title="${h(`${shortDay(d.day)}: ${d.completed} completed, ${d.verifying} verifying, ${d.failed} failed`)}">
+        return `<div class="fac-bar-col" title="${h(`${shortDay(d.day)}: ${d.completed} completed, ${d.verifying} in progress, ${d.failed} failed or canceled`)}">
           <div class="fac-bar-track">
             <div class="fac-bar-stack" style="height:${pct}%">
               ${failPct?`<span class="fac-bar-seg reverted" style="height:${failPct}%"></span>`:''}
@@ -747,19 +763,21 @@ function kanbanColumn(title,dotClass,cards,scrollKey,emptyTitle,emptyBody,emptyA
 }
 
 function governanceLine(view){
-  const g=view.governance||{}
-  const mode=g.deploymentMode==='on-prem'?'On-Prem Silo':g.deploymentMode==='saas'?'SaaS Isolated':'Local · Air-Gapped'
-  const auditOk=g.wormAuditValid!==false&&g.actionRecordValid!==false
+  // Nobody knows how things are while the server does not answer.
+  const g=!s.offline&&view.governance||{}
+  const checks=[g.wormAuditValid,g.actionRecordValid]
+  const [proof,tone]=checks.includes(false)?['Audit Alert !','warn']:checks.every(ok=>ok===true)?['WORM Proof ✓','ok']:['Proof','']
   const holds=g.activeLegalHolds||0
   const v=view.vault
-  const vaultBit=v?.available?`<span>·</span><span>${v.unlockedNotes} note${v.unlockedNotes===1?'':'s'}${v.lockedNotes?` (${v.lockedNotes} locked)`:''}</span>`:''
+  const facts=[
+    '@'+(view.workspace.actor.split('@')[0]||'mercury'),
+    modeLabel(g.deploymentMode),
+    {true:'On-device only',false:'Cloud opt-in'}[g.onDeviceOnly],
+    v?.available?`${v.unlockedNotes} note${v.unlockedNotes===1?'':'s'}${v.lockedNotes?` (${v.lockedNotes} locked)`:''}`:''
+  ].filter(Boolean)
   return `<div class="fac-gov-strip">
-    <span>@${h(view.workspace.actor.split('@')[0]||'mercury')}</span><span>·</span>
-    <span>${h(mode)}</span><span>·</span>
-    <span>${g.onDeviceOnly!==false?'On-device only':'Cloud opt-in'}</span>
-    ${vaultBit}
-    <span>·</span>
-    ${button(`${icon('ShieldCheck',12)}<span>${auditOk?'WORM Proof ✓':'Audit Alert !'}</span>`,'factory-proof','','fac-gov-pill '+(auditOk?'ok':'warn'))}
+    ${facts.map(fact=>`<span>${h(fact)}</span><span>·</span>`).join('')}
+    ${button(`${icon('ShieldCheck',12)}<span>${proof}</span>`,'factory-proof','','fac-gov-pill '+tone)}
     ${holds?button(`${icon('Lock',11)}<span>${holds} Legal Hold${holds===1?'':'s'}</span>`,'go','mind/enterprise','fac-gov-pill warn'):''}
   </div>`
 }
@@ -774,6 +792,7 @@ export function factoryPage(){
   const ruleBars=view.daily.length?view.daily.map((_,i)=>Math.max(1,Math.round(sum.rules*((i+1)/view.daily.length)))):[sum.rules]
   const missingRoles=raw.factoryRoles.filter(r=>!r.installed).length
   const roomReady=!!raw.factoryRoom?.exists
+  const [pace,tone]=replaying?['Replay','replay']:s.offline?['Offline','']:['Live','live']
   const heading=/factory/i.test(view.workspace.name)?view.workspace.name:`${view.workspace.name} Software Factory`
   const board=filterBoardByStage(view.board,st.stage)
 
@@ -784,7 +803,7 @@ export function factoryPage(){
         <div class="fac-brand-text">
           <div class="fac-title-row">
             <h1>${h(heading)}</h1>
-            <span class="fac-live-pill ${replaying?'replay':'live'}"><i></i>${replaying?'Replay':'Live'}</span>
+            <span class="fac-live-pill ${tone}"><i></i>${pace}</span>
             ${fetchError?`<span class="fac-sync-warn" title="${h(fetchError)}">Local view</span>`:''}
           </div>
           ${governanceLine(view)}
@@ -818,9 +837,9 @@ export function factoryPage(){
         <section class="fac-kpis" aria-label="Factory key metrics">
           <article class="fac-kpi">
             <div class="fac-kpi-meta">
-              <span class="fac-kpi-label">Verified &amp; done</span>
+              <span class="fac-kpi-label">Done</span>
               <strong class="fac-kpi-num">${sum.completed.toLocaleString()}</strong>
-              <small>${sum.verifying} active · ${sum.revertRatePct}% failed</small>
+              <small>${sum.verifying} active · ${sum.revertRatePct}% failed or canceled</small>
             </div>
             ${sparklineSvg(dailyCompleted,'#60a5fa','area')}
           </article>
@@ -852,17 +871,18 @@ export function factoryPage(){
       <section class="fac-kanban" aria-label="Live factory board">
         ${kanbanColumn('Todo','todo',board.todo,'factory-todo','Queue is clear','Add a scoped task or let your Lead planner split an objective into tickets.',button(icon('Plus',13)+'Dispatch task','factory-dispatch','','btn'))}
         ${kanbanColumn('In Progress','progress',board.inProgress,'factory-progress','No active builds','Running agents, verifications, and approval gates stream here live.')}
-        ${kanbanColumn('Completed','done',board.merged,'factory-done','No verified runs yet','Finished runs, proof receipts, and completed tasks land here.')}
+        ${kanbanColumn('Finished','done',board.merged,'factory-done','Nothing finished yet','Finished runs and completed tasks land here.')}
       </section>
     </div>
   </div>`,'factory')
 }
 
 async function syncFactory(){
-  if(s.page!=='factory'||!s.ws||fetching)return
+  if(s.page!=='factory'||!s.ws||s.offline||fetching)return
   const key=`${s.ws.id}:${s.ws.revision}`
-  if(fetchedKey===key)return
+  if(fetchedKey===key&&!due)return
   fetching=true
+  due=false
   try{
     const data=await api(path()+'/factory')
     if(s.ws&&`${s.ws.id}:${s.ws.revision}`===key){
@@ -874,9 +894,13 @@ async function syncFactory(){
   }catch(err){
     fetchError=err?.message||'Could not load server telemetry'
     fetchedKey=key
+    serverSnap=null
+    draw()
   }finally{
     fetching=false
   }
+  // An answer that the work has overtaken was thrown away. This asks for the new one.
+  syncFactory()
 }
 
 async function runContextQuery(mode){
@@ -910,7 +934,12 @@ afterDraw(()=>{
   const slideOn=s.page==='factory'&&!!ui().slide
   app?.classList.toggle('factory-slide',slideOn)
   if(s.page!=='factory')stopReplay()
+  if(s.page!=='factory'||s.offline)due=true
   else syncFactory()
+})
+window.addEventListener('mercury-privacy-chosen',()=>{
+  due=true
+  syncFactory()
 })
 
 document.addEventListener('input',e=>{
@@ -1123,7 +1152,7 @@ on('factory-dispatch',()=>{
   const list=agents()
   const defaultAgent=list.find(a=>matchesRole(a,'builder'))||lead()||list[0]
   dialog('Dispatch to Software Factory',`
-    <p class="dialog-hint">Create a scoped ticket in the Todo queue or send a direct run to a factory agent. Every action stays inside this workspace.</p>
+    <p class="dialog-hint">Create a scoped ticket in the Todo queue or send a direct run to a factory agent.</p>
     ${select('mode','Action',[['todo','Queue a scoped ticket (Todo)'],['run','Run immediately with an agent']],'todo')}
     ${list.length?select('agent','Assign agent',list.map(a=>[a.id,`${a.name}${a.title?' · '+a.title:''}`]),defaultAgent?.id||''):''}
     ${field('title','Task or goal','','required maxlength="160" autofocus placeholder="e.g. Verify onboarding empty states with proof"')}
@@ -1221,44 +1250,42 @@ on('factory-setup',()=>{
 })
 
 on('factory-proof',async ()=>{
-  const snap=currentData()
-  let actionCheck=null, wormCheck=null
-  try{actionCheck=await api('actions/verify',{})}catch{}
-  try{wormCheck=await api('enterprise/audit/verify')}catch{}
-  const g=snap.governance||{}
-  const wormV=wormCheck?.verification||wormCheck?.chain||wormCheck
-  const wormOk=wormV&&typeof wormV.valid==='boolean'?wormV.valid:(g.wormAuditValid!==false)
-  const wormEvents=wormV?.totalEvents??g.wormAuditEvents??0
-  const wormHead=(wormV?.headHash??g.wormHeadHash??'').slice(0,12)
-  const wormFailure=wormV?.failureReason||''
-  const actProblems=actionCheck?.problems||g.actionRecordProblems||[]
-  const actOk=actProblems.length===0&&!(actionCheck?.confirm?.length)
-  const actEntries=actionCheck?.entries??g.actionRecordEntries??snap.summary.auditTotal??0
-  const receipts=snap.recentReceipts||[]
+  // Checked now. What the page was told before is no proof.
+  let snap=null, why=''
+  try{snap=await api(path()+'/factory')}catch(err){why=err.message}
+  const g=snap?.governance||{}
+  const problems=g.actionRecordProblems||[]
+  const questions=g.actionRecordQuestions||[]
+  const receipts=snap?.recentReceipts||[]
+  const warnings=[why,g.wormFailure,...problems,...questions].filter(Boolean)
+  const count=(n,word)=>n===undefined?'':`${n} ${word}${n===1?'':'s'}`
+  // A tick stands for a check that ran and found nothing.
+  const verdict=(ok,good,bad)=>ok===true?`<strong class="good">${good}</strong>`:ok===false?`<strong class="danger">${bad}</strong>`:'<strong>Not checked</strong>'
   dialog('Cryptographic Proof & Audit Chain',`
     <p class="dialog-hint">Every sensitive agent action, file edit, approval, and tenant event is hash-chained in SQLite. Nothing is fabricated or summarized away.</p>
     <div class="fac-proof-grid">
       <div class="fac-proof-box">
         <small>Enterprise WORM Audit Chain</small>
-        <strong class="${wormOk?'good':'danger'}">${wormOk?'Verified intact ✓':'Chain alert !'}</strong>
-        <small>${wormEvents} event${wormEvents===1?'':'s'}${wormHead?` · head ${h(wormHead)}…`:''}</small>
+        ${verdict(g.wormAuditValid,'Verified intact ✓','Chain alert !')}
+        <small>${count(g.wormAuditEvents,'event')}${g.wormHeadHash?` · head ${h(g.wormHeadHash)}…`:''}</small>
       </div>
       <div class="fac-proof-box">
         <small>Personal Action Record</small>
-        <strong class="${actOk?'good':'danger'}">${actOk?'Hash chain intact ✓':`${actProblems.length} issue${actProblems.length===1?'':'s'}`}</strong>
-        <small>${actEntries} receipt${actEntries===1?'':'s'}${actionCheck?.unchecked?' · local hash verified':''}</small>
+        ${verdict(g.actionRecordValid,'Hash chain intact ✓',problems.length?count(problems.length,'issue'):'Please confirm')}
+        <small>${count(g.actionRecordEntries,'receipt')}</small>
       </div>
     </div>
-    ${wormFailure||actProblems.length?`<div class="fac-proof-warn">${wormFailure?`<div>${h(wormFailure)}</div>`:''}${actProblems.map(p=>`<div>${h(p)}</div>`).join('')}</div>`:''}
+    ${warnings.length?`<div class="fac-proof-warn">${warnings.map(text=>`<div>${h(text)}</div>`).join('')}</div>`:''}
     <div class="fac-receipt-list">
       <small>Recent hash-chained receipts</small>
       ${receipts.length?receipts.map(r=>`<div class="fac-receipt-row">
         <span class="fac-id">#${h(r.seq)}</span>
         <span class="fill clip"><strong>${h(r.kind)}</strong>${r.agent?` · ${h(r.agent)}`:''}${r.destination?` → ${h(r.destination)}`:''}</span>
         <small class="fac-id">${h(r.chainPrefix||'—')}</small>
-      </div>`).join(''):'<small>No receipts recorded yet. Approvals, sends, and file edits appear here automatically.</small>'}
+      </div>`).join(''):snap?'<small>No receipts recorded yet. Approvals, sends, and file edits appear here automatically.</small>':''}
     </div>
     <footer class="form-end">
+      ${questions.length?button('Open the record','action-record','','quiet'):''}
       ${button('Governance Console','go','mind/enterprise','quiet')}
       <a class="btn" href="/api/actions/export" download>Export Compliance JSONL</a>
       ${button('Close','dismiss','','primary')}

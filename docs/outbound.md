@@ -17,6 +17,13 @@ It counts as off only when the notes folder and this Mac both remember that the 
 this version is first opened, or when a folder is opened that says so without a yes on this Mac, Mercury asks once.
 Until there is an answer the setting is on.
 
+**Air-Gapped** (Mercury mind, Enterprise, Policy & Quotas) holds it on too, for every tenant that has it, and without
+an exception: nothing below is asked, it is refused. An owner or admin of the tenant switches it off, on a company
+server only the owner. Mercury names who holds the setting wherever it stops something. Models and servers at
+addresses that the starter of the server named count as on this computer and stay allowed. On a server with several
+tenants, runs of agents follow the rule of the server's own notes folder and not that of a tenant. The status bar says
+Air-Gapped only while both are locked.
+
 | While it is on | |
 |---|---|
 | Stopped | Models that are not on this Mac, including Ollama's cloud models and the command line programs Claude Code, Codex, Gemini CLI and OpenCode; connected apps, tool servers and programs under Settings, Connections; account sign-ins and syncs; websites read by agents, `/browse` and schedules; agent browser windows, which are also closed when it is switched on; on a Mac, the network of commands that start afterwards |

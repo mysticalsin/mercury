@@ -308,6 +308,15 @@ fn one_a_day_is_kept_for_seven_days_and_four_weeks_and_only_its_own_go() {
 }
 
 #[test]
+fn a_backup_that_waited_for_another_one_is_kept() {
+    let mac = Mac::new();
+    keep::switch_on(&mac.store, &mac.disk(), DAY).unwrap();
+    // The daily backup looked at the clock a moment later and was first.
+    keep::make(&mac.store, DAY + 1).unwrap();
+    assert!(keep::make(&mac.store, DAY).unwrap().is_file());
+}
+
+#[test]
 fn a_workspace_other_people_use_is_not_copied_whole() {
     let mac = filled();
     mac.store.write(|db| workspaces::introduce(db, "member@example.invalid")).unwrap();

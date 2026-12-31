@@ -11,7 +11,7 @@ import {appMeta} from './apps.js'
 import {enabledSite} from './websites.js'
 import {companyProfile,readCompany,keepShown,saveTyped,typed,restoreTyped,facts} from './company.js'
 import {$,$$,button,h,on,dialog,dismiss,field,area,checkbox,checked,guard,announce,searchField} from './ui.js'
-import {here,offered,onServer,runsTheCompany} from '../place.ts'
+import {heldBy,here,offered,onServer,runsTheCompany} from '../place.ts'
 
 const stages={
   you:['About you',aboutYou,'I am Mercury. First, who am I working for?'],
@@ -295,7 +295,7 @@ function bind(box,key){
     let offline=''
     if(read)api('privacy').then(privacy=>{
       if(privacy.modelMode!=='on_device_only')return
-      offline=privacy.managed?'Your organization set on-device only, so its pages cannot be read. Only the link will be saved.':
+      offline=privacy.held?heldBy(privacy)+' Until then its pages cannot be read, and only the link will be saved.':
         'On-device only is on, so its pages cannot be read yet. Only the link will be saved. To read it later, switch that off under Settings, Models and keys, then use Add knowledge in Brain.'
       check()
     }).catch(()=>{})
@@ -368,9 +368,9 @@ async function describe(box){
   api('privacy').then(privacy=>{
     if(privacy.modelMode!=='on_device_only')return
     const out=$('[data-offline]',box)
-    out.textContent='On-device only is on, so agents cannot browse or read websites until you allow it. '+
-      (privacy.managed?'Your organization set this, and only your administrator can change it.':
-        'A page you open yourself asks you first. You can switch it off after setup, under Settings, Models and keys.')
+    out.textContent=privacy.held?heldBy(privacy)+' Until then agents cannot browse or read websites.':
+      'On-device only is on, so agents cannot browse or read websites until you allow it. '+
+      'A page you open yourself asks you first. You can switch it off after setup, under Settings, Models and keys.'
     out.hidden=false
   }).catch(()=>{})
   const hover=offered('hover')?await api('hover').catch(()=>null):null

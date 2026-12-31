@@ -409,6 +409,7 @@ export function EnterpriseTenantControlPlane({
               />
               <span>
                 <strong>Air-Gapped Egress Lock</strong> (fail-closed zero outbound network traffic)
+                {posture.deploymentMode === "saas" ? ". Agents’ runs follow the rule of the whole server." : ""}
               </span>
             </label>
             <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, cursor: "pointer" }}>
@@ -632,6 +633,7 @@ export function EnterpriseTenantControlPlane({
                 type="email"
                 className="input"
                 style={{ flex: 1, minWidth: 160 }}
+                aria-label="Email of the member"
                 placeholder="analyst@bank.example"
                 value={memberEmail}
                 onChange={(e) => setMemberEmail(e.target.value)}
@@ -639,6 +641,7 @@ export function EnterpriseTenantControlPlane({
               />
               <select
                 className="select"
+                aria-label="Role"
                 value={memberRole}
                 onChange={(e) => setMemberRole(e.target.value as EnterpriseTenantRole)}
                 data-testid="lb-member-role-select"
@@ -678,6 +681,7 @@ export function EnterpriseTenantControlPlane({
                 type="email"
                 className="input"
                 style={{ minWidth: 0 }}
+                aria-label="Active member email"
                 placeholder="Active member email"
                 value={tokenActor}
                 onChange={(e) => setTokenActor(e.target.value)}
@@ -687,6 +691,7 @@ export function EnterpriseTenantControlPlane({
                 type="text"
                 className="input"
                 style={{ minWidth: 0 }}
+                aria-label="Token label"
                 placeholder="Token label (e.g. Risk CI)"
                 value={tokenLabel}
                 onChange={(e) => setTokenLabel(e.target.value)}

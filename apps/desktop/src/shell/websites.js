@@ -1,7 +1,7 @@
 import {s,get,all,mine,action,refresh,path,afterDraw} from './state.js'
 import {api} from './api.js'
 import {icon} from './icons.js'
-import {here} from '../place.ts'
+import {heldBy,here} from '../place.ts'
 import {$,$$,h,on,fire,button,dialog,dismiss,select,field,footer,date,clock,disabled,confirmAction,rev,toast} from './ui.js'
 
 const choices=['By hand','Daily','Weekly']
@@ -24,8 +24,7 @@ export function enabledSite(address){
 export async function sayOffline(box){
   const privacy=await api('privacy').catch(()=>null)
   if(privacy?.modelMode!=='on_device_only'||!box?.isConnected)return
-  const textContent=privacy.managed?
-    'Your organization set on-device only, so Mercury reads no websites. Only your administrator can change it.':
+  const textContent=privacy.held?heldBy(privacy)+' Until then Mercury reads no websites.':
     'On-device only is on, so agents and schedules cannot read websites. A page you read or refresh yourself asks you first. To change this, switch it off under Settings, Models and keys.'
   const note=Object.assign(document.createElement('p'),{className:'dialog-hint',textContent})
   const title=box.querySelector('.form-error')

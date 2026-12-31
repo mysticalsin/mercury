@@ -151,6 +151,7 @@ export function EnterpriseGatewayView({
     try {
       const res = await client.enterpriseVerifyAudit(posture?.tenant.id);
       setAuditChain(res.verification);
+      notifyPostureChanged();
       say(
         res.verification.valid
           ? `WORM Audit Chain cryptographically verified (${res.verification.totalEvents} event${res.verification.totalEvents === 1 ? "" : "s"}, head #${res.verification.headSeq}).`
@@ -441,7 +442,11 @@ export function EnterpriseGatewayView({
             {posture.tenant.config.enforceFinancialDlp ? "DLP Enforced" : "DLP Off"}
           </strong>
           <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>
-            {posture.tenant.config.airGapped ? "Air-Gapped Egress Lock" : "SSRF + Review Guarded"}
+            {posture.cutOff
+              ? "Air-Gapped Egress Lock"
+              : posture.tenant.config.airGapped
+              ? "Air-Gapped, except agents’ runs"
+              : "SSRF + Review Guarded"}
           </span>
         </div>
         <div className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
@@ -529,12 +534,14 @@ export function EnterpriseGatewayView({
                 type="text"
                 className="input"
                 style={{ flex: 1, minWidth: 160 }}
+                aria-label="Filter by action"
                 placeholder="Filter by action (e.g. legal_hold.place, tenant.onboard)"
                 value={auditActionFilter}
                 onChange={(e) => setAuditActionFilter(e.target.value)}
               />
               <select
                 className="select"
+                aria-label="Filter by decision"
                 value={auditDecisionFilter}
                 onChange={(e) => {
                   const next = e.target.value;
@@ -594,6 +601,7 @@ export function EnterpriseGatewayView({
                 type="text"
                 className="input"
                 style={{ flex: 1, minWidth: 0 }}
+                aria-label="Hold reason"
                 placeholder="Hold reason (e.g. FINMA Audit)"
                 value={holdReason}
                 onChange={(e) => setHoldReason(e.target.value)}

@@ -36,8 +36,89 @@ fn hdrs(token: &str, extra_tenant: Option<&str>) -> HeaderMap {
     h
 }
 
+/// What this whole installation may contact is one rule per process, so the servers here take turns.
+static ONE_SERVER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The protection as the status bar and the factory page are told it.
+async fn posture(http: &reqwest::Client, base: &str, headers: HeaderMap) -> Value {
+    http.get(format!("{base}/api/enterprise/posture")).headers(headers).send().await.unwrap().json().await.unwrap()
+}
+
+#[tokio::test]
+async fn the_air_gap_of_this_computer_stops_every_way_out_and_only_then_is_it_called_so() {
+    let _turn = ONE_SERVER.lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let notes = tmp.path().join("notes");
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+    let mercury = Mercury::open_with_mode_and_db(
+        WorkspaceVault::open_or_init(notes.clone(), "Air gap").unwrap(),
+        tmp.path().join("control.sqlite"),
+        "mercury-air-gap-test".into(),
+        port,
+        None,
+        DeploymentMode::LocalDesktop,
+    )
+    .unwrap();
+    let token = mercury.token().to_string();
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        let _ = mercury
+            .serve(listener, async move {
+                let _ = stop_rx.await;
+            })
+            .await;
+    });
+    let http = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(10)).build().unwrap();
+    let choose = async |mode: &str| {
+        let asked = http.post(format!("{base}/api/privacy")).headers(hdrs(&token, None));
+        let answer = asked.json(&json!({ "modelMode": mode })).send().await.unwrap();
+        (answer.status().as_u16(), answer.text().await.unwrap())
+    };
+    let privacy = async || -> Value {
+        http.get(format!("{base}/api/privacy")).headers(hdrs(&token, None)).send().await.unwrap().json().await.unwrap()
+    };
+    let air_gap = async |closed: bool| {
+        let config = json!({
+            "dataResidency": "local",
+            "airGapped": closed,
+            "requireReviewBeforePush": true,
+            "retentionDays": 365,
+            "enforceFinancialDlp": true
+        });
+        let asked = http.patch(format!("{base}/api/enterprise/tenants/tnt_local/config")).headers(hdrs(&token, None));
+        assert_eq!(asked.json(&config).send().await.unwrap().status().as_u16(), 200);
+    };
+    let out = || guard::policy::outbound(Some(&notes), "https://api.openai.com/v1/models", false);
+
+    assert_eq!(choose("cloud_enabled").await.0, 200);
+    assert!(out().is_ok(), "the person allowed cloud models");
+    assert_eq!(posture(&http, &base, hdrs(&token, None)).await["cutOff"], false);
+
+    air_gap(true).await;
+    assert!(out().unwrap_err().message.contains("Air-Gapped"));
+    assert_eq!(posture(&http, &base, hdrs(&token, None)).await["cutOff"], true);
+    let shown = privacy().await;
+    assert_eq!((&shown["modelMode"], &shown["managed"]), (&json!("on_device_only"), &json!(true)));
+    assert_eq!(shown["held"]["why"], "Air-Gapped is on.");
+    // A window sends back what it was shown. That is no error, and it does not touch the person's own choice.
+    let back = http.post(format!("{base}/api/privacy")).headers(hdrs(&token, None));
+    assert_eq!(back.json(&json!({ "mcpSafeAppendOnly": true, "held": shown["held"] })).send().await.unwrap().status().as_u16(), 200);
+    let (status, why) = choose("cloud_enabled").await;
+    assert!(status == 403 && why.contains("Air-Gapped"), "{status} {why}");
+
+    air_gap(false).await;
+    assert!(out().is_ok());
+    assert_eq!(posture(&http, &base, hdrs(&token, None)).await["cutOff"], false);
+    assert_eq!(privacy().await["modelMode"], "cloud_enabled", "the person's own choice is back");
+    let _ = stop_tx.send(());
+    let _ = server.await;
+}
+
 #[tokio::test]
 async fn saas_live_multi_principal_isolation_quotas_dek_egress_and_worm_audit() {
+    let _turn = ONE_SERVER.lock().await;
     let tmp = tempfile::tempdir().unwrap();
     let vault_root = tmp.path().join("vault");
     let db_path = tmp.path().join("control.sqlite");
@@ -507,6 +588,10 @@ async fn saas_live_multi_principal_isolation_quotas_dek_egress_and_worm_audit() 
         guard::net::validate_outbound_url_for_tenant("https://example.com", "tnt_ubs").await.is_err(),
         "Air-gapped tenant must immediately block outbound network URLs"
     );
+    // The tenant's own notes follow its lock too.
+    let ubs_notes = vault_root.join("tenants").join("tnt_ubs");
+    let refused = guard::policy::outbound(Some(&ubs_notes), "https://example.com", true).unwrap_err();
+    assert!(refused.message.contains("Air-Gapped") && refused.ask.is_none(), "{refused}");
     assert_eq!(
         guard::net::active_egress_policy_for_tenant("tnt_jpm"),
         EgressPolicy::SaasStrict,
@@ -745,6 +830,10 @@ async fn saas_live_multi_principal_isolation_quotas_dek_egress_and_worm_audit() 
         401,
         "Offboarded tenant's merc_pat token must fail immediately with 401"
     );
+
+    // UBS is locked, but agents' runs go by the main folder, which is open. So nobody is told "cut off".
+    let told = posture(&http, &base, hdrs(&alice_token, None)).await;
+    assert_eq!((&told["tenant"]["config"]["airGapped"], &told["cutOff"]), (&json!(true), &json!(false)), "{told}");
 
     // 10. Verify Universal WORM Audit Trail & Cryptographic Hash Chain on UBS (as Alice, UBS Owner)
     let audit: Value = http

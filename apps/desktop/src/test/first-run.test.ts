@@ -35,6 +35,7 @@ const chatCalls: string[] = [];
 const modelMode = "on_device_only";
 let onDevice: string[] = ["Local tools"];
 let privacyMode = modelMode;
+let held: { why: string; who: string } | null = null;
 const sent: [string, any][] = [];
 const actions = () => sent.map(([name]) => name);
 const body = (name: string) => sent.find(([sentName]) => sentName === name)?.[1];
@@ -123,7 +124,7 @@ beforeAll(async () => {
     if (path === "session") return Response.json(session);
     if (path === "models") return Response.json({ status: "ready", models: available, onDevice });
     if (path === "health") return Response.json({ workspacePath: "/Users/someone/Mercury" });
-    if (path === "privacy") return Response.json({ modelMode: privacyMode, managed: false });
+    if (path === "privacy") return Response.json({ modelMode: privacyMode, managed: !!held, held });
     if (path === "hover") return Response.json({ enabled: false });
     if (path.startsWith("coding-chats")) chatCalls.push(path);
     if (path === "coding-chats") return Response.json({ state: "idle" });
@@ -167,6 +168,22 @@ it("asks one thing at a time, in Mercury's words, and keeps who you are", async 
   next();
   await step("Your company");
   expect(body("settings")).toMatchObject({ group: "personal", values: { name: "Ada Byron", nickname: "Ada", title: "Founder" } });
+});
+
+it("says who holds on-device only on, and that nothing is read until then", async () => {
+  held = { why: "Air-Gapped is on.", who: "An owner can switch it off under Mercury mind, Enterprise." };
+  const words = `${held.why} ${held.who} Until then`;
+  press("Back");
+  await step("About you");
+  await waitFor(() => expect(q("[data-offline]")).toHaveTextContent(`${words} agents cannot browse or read websites.`));
+  next();
+  await step("Your company");
+  await waitFor(() => expect(dialog()).toHaveTextContent(`${words} its pages cannot be read, and only the link will be saved.`));
+  held = null;
+  press("Back");
+  await step("About you");
+  next();
+  await step("Your company");
 });
 
 it("offers only models that work and never calls a cloud model local", async () => {

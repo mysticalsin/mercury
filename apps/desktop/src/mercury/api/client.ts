@@ -503,8 +503,10 @@ export interface PrivacySettings {
   storageMode: "this_mac" | "enterprise_connected" | string;
   modelMode: "on_device_only" | "cloud_enabled" | string;
   mcpSafeAppendOnly: boolean;
-  /** The organization holds "on-device only" on. */
+  /** Somebody else holds "on-device only" on, so it cannot be switched off here. */
   managed?: boolean;
+  /** Who holds it on, and who can change that. */
+  held?: { why: string; who: string } | null;
 }
 
 /** What the organization set on this Mac. */
@@ -1846,6 +1848,8 @@ export interface EnterprisePosture {
   ok: boolean;
   deploymentMode: "local" | "on-prem" | "saas" | string;
   isolationModel: "pooled" | "bridged" | "silo" | string;
+  /** Nothing leaves this computer, whoever asks. The tenant's own lock does not reach the runs of agents. */
+  cutOff?: boolean;
   tenant: EnterpriseTenantRecord;
   quotas?: EnterpriseTenantQuotas;
   actor: string;

@@ -1,6 +1,6 @@
 import { Cpu } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { here, offered, runsTheCompany } from "../../place";
+import { heldBy, here, offered, runsTheCompany } from "../../place";
 import { client, type ConnectStatus, type PrivacySettings } from "../api/client";
 
 interface ModelsViewProps {
@@ -11,6 +11,7 @@ interface ModelsViewProps {
 
 /** The model that answers questions about your vault, and the on-device lock. */
 export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
+  const held = heldBy(privacy);
   const [status, setStatus] = useState<ConnectStatus | null>(null);
   const [provider, setProvider] = useState("rust-local");
   const [endpoint, setEndpoint] = useState("http://127.0.0.1:11434");
@@ -92,10 +93,11 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
           <span>
             <strong>On-device only</strong>
             <span style={{ display: "block", color: "var(--ink-muted)" }}>
-              While this is on, no agent, schedule or command sends anything to another computer. Reading a web page,
-              downloading a model or contacting your company server asks you first, each time. Online apps and agent
-              browser windows are off.
-              {privacy.managed ? " Set by your organization." : ""}
+              While this is on, no agent, schedule or command sends anything to another computer.{" "}
+              {held
+                ? ""
+                : "Reading a web page, downloading a model or contacting your company server asks you first, each time. "}
+              Online apps and agent browser windows are off. {held}
             </span>
           </span>
           <input

@@ -9,8 +9,8 @@ use axum::extract::{Path, State};
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::DateTime;
-use crew_core::actions::{self, Filter};
-use crew_core::{Ctx, Entry, Result, tenancy};
+use crew_core::actions::{self, Check, Filter};
+use crew_core::{Ctx, Entry, Result, attention, tenancy};
 use guard::policy::Policy;
 use serde_json::{Value, json};
 use workspace_core::tenant::LOCAL_TENANT_ID;
@@ -44,7 +44,8 @@ async fn show(State(state): State<CrewState>, Path(wid): Path<String>) -> Reply 
                 .map(|holds| holds.into_iter().filter(|h| h.released_at == 0).count())
                 .unwrap_or(0);
 
-            let mut on_device_only = true;
+            // The rule that is in force. Without a folder there is none to read, so nothing is said.
+            let on_device_only = s.store.config.root().map(|root| guard::policy::on_device_only(Some(&root)));
             let mut vault_json = json!({
                 "available": false,
                 "unlockedNotes": 0,
@@ -75,8 +76,6 @@ async fn show(State(state): State<CrewState>, Path(wid): Path<String>) -> Reply 
                 && s.store.config.at_desk(&actor)
                 && let Some(vault) = s.store.config.open_vault()
             {
-                let privacy = workspace_core::privacy::load_privacy_settings(vault.root());
-                on_device_only = privacy.model_mode == "on_device_only";
                 // Security Invariant #5: count locked notes ONLY — never emit locked titles or bodies.
                 let notes = vault.load_notes();
                 let locked_notes = notes.iter().filter(|n| n.locked).count();
@@ -140,12 +139,17 @@ async fn show(State(state): State<CrewState>, Path(wid): Path<String>) -> Reply 
                 "isolationModel": tenant_rec.as_ref().map(|t| t.isolation_mode.as_str()).unwrap_or("pooled"),
                 "activeLegalHolds": active_legal_holds,
                 "onDeviceOnly": on_device_only,
-                "wormAuditValid": worm_chain.as_ref().map(|c| c.valid).unwrap_or(true),
+                // Null when a check could not run. That is no proof.
+                "wormAuditValid": worm_chain.as_ref().map(|c| c.valid),
                 "wormAuditEvents": worm_chain.as_ref().map(|c| c.total_events).unwrap_or(0),
+                "wormFailure": worm_chain.as_ref().and_then(|c| c.failure_reason.as_deref()).unwrap_or_default(),
                 "wormHeadHash": worm_chain.as_ref().map(|c| c.head_hash.chars().take(12).collect::<String>()).unwrap_or_default(),
-                "actionRecordValid": action_check.as_ref().map(|c| c.problems.is_empty() && c.confirm.is_empty()).unwrap_or(true),
+                "actionRecordValid": action_check.as_ref().and_then(proven),
                 "actionRecordKeychainVerified": action_check.as_ref().map(|c| c.ok).unwrap_or(false),
                 "actionRecordEntries": action_check.as_ref().map(|c| c.entries).unwrap_or(0),
+                "actionRecordQuestions": action_check.as_ref()
+                    .map(|c| c.confirm.iter().map(|asked| asked.text.as_str()).collect::<Vec<_>>())
+                    .unwrap_or_default(),
                 "actionRecordProblems": action_check.as_ref().map(|c| c.problems.clone()).unwrap_or_default(),
             });
             Ok((governance, vault_json, context_engine, repos_json))
@@ -205,6 +209,15 @@ async fn show(State(state): State<CrewState>, Path(wid): Path<String>) -> Reply 
     Ok(Json(snap))
 }
 
+/// Whether the record of actions is whole. `None` when it could not be read to its end: nobody would
+/// notice missing entries then, so it is neither a proof nor an alarm.
+fn proven(check: &Check) -> Option<bool> {
+    if check.ok {
+        return Some(true);
+    }
+    (!check.problems.is_empty() || !check.confirm.is_empty()).then_some(false)
+}
+
 fn day_utc(ms: i64) -> String {
     DateTime::from_timestamp_millis(ms)
         .map(|dt| dt.format("%Y-%m-%d").to_string())
@@ -216,13 +229,16 @@ fn short_code(prefix: &str, id: &str) -> String {
     format!("{prefix}-{}", if tail.is_empty() { "0000".to_string() } else { tail.to_uppercase() })
 }
 
+/// The longest title a task may have, so a task is always shown with its whole title. The request of
+/// a run can be longer. `factory.js` uses the same length.
+const TITLE: usize = 180;
+
+/// One line of at most `max` characters. A longer text ends after a whole word.
 fn clip(text: &str, max: usize) -> String {
     let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out: String = clean.chars().take(max).collect();
-    if clean.chars().count() > max {
-        out.push('…');
-    }
-    out
+    let Some((end, next)) = clean.char_indices().nth(max) else { return clean };
+    let space = clean[..end + next.len_utf8()].rfind(' ').filter(|at| *at > end / 2);
+    format!("{}…", &clean[..space.unwrap_or(end)])
 }
 
 fn category_for(kind: &str, title: &str, status: &str) -> &'static str {
@@ -378,7 +394,7 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
                 } else {
                     "Agent run"
                 };
-                let title = clip(raw_title, 92);
+                let title = clip(raw_title, TITLE);
                 let steps = e.data.get("steps").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
                 let at = if e.int("ended") > 0 { e.int("ended") } else { e.updated.max(e.created) };
                 let cat = category_for("job", &title, status);
@@ -398,12 +414,13 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
                     "waiting" => {
                         verifying_count += 1;
                         verifying_stage_count += 1;
-                        if wait == "approval" || wait == "question" || wait == "room" {
+                        // Asked as the status bar asks it: a run can also wait for somebody else.
+                        if attention::label(ctx, e)?.is_some() {
                             waiting_approvals += 1;
                             active_agent_ids.insert(agent_id.to_string(), "Needs you");
                             ("inProgress", "verifying", "needs-you", "Needs you")
                         } else {
-                            ("inProgress", "verifying", "verifying", "Verifying")
+                            ("inProgress", "verifying", "verifying", if wait == "sleep" { "Sleeping" } else { "Waiting" })
                         }
                     }
                     "completed" => {
@@ -412,7 +429,7 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
                         if ended > e.created && e.created > 0 {
                             cycle_mins.push((ended - e.created) as f64 / 60_000.0);
                         }
-                        ("merged", "merged", "verified", "Verified")
+                        ("merged", "merged", "verified", "Done")
                     }
                     "failed" | "cancelled" => {
                         reverted_count += 1;
@@ -467,7 +484,7 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
                 if matches!(state, "dismissed" | "not-promise" | "dropped") {
                     continue;
                 }
-                let title = clip(e.text("title"), 92);
+                let title = clip(e.text("title"), TITLE);
                 let at = e.updated.max(e.created);
                 let cat = category_for(&e.kind, &title, state);
                 let short_id = short_code("TSK", &e.id);
@@ -532,7 +549,7 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
                 verifying_count += 1;
                 verifying_stage_count += 1;
                 waiting_approvals += 1;
-                let title = clip(e.text("name"), 92);
+                let title = clip(e.text("name"), TITLE);
                 let at = e.updated.max(e.created);
                 let short_id = short_code("RUL", &e.id);
                 progress_cards.push((
@@ -723,7 +740,7 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
         "layer": "Rules",
         "name": "Mercury Policy & Privacy Firewall",
         "job": "Approval gates, SSRF guard & tenant isolation",
-        "signal": format!("{} rule{}", rule_count.max(1), if rule_count.max(1) == 1 { "" } else { "s" }),
+        "signal": format!("{rule_count} rule{}", if rule_count == 1 { "" } else { "s" }),
         "status": "Active",
         "cmd": "go",
         "cmdKey": "mind/enterprise",
@@ -844,6 +861,8 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
     ]
     .into_iter()
     .filter(|(_, c)| *c > 0)
+    // The last of equals wins here, and the first of equals on the page.
+    .rev()
     .max_by_key(|(_, c)| *c)
     .map(|(id, _)| id);
 
@@ -916,7 +935,7 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
                 { "id": "intent", "label": "Intent & Brain", "count": intent_count, "conversionPct": pct(total_work, intent_count.max(total_work)) },
                 { "id": "queued", "label": "Queued", "count": todo_count, "conversionPct": pct(active_plus_shipped, total_work) },
                 { "id": "building", "label": "Building", "count": building_count, "conversionPct": pct(verified_plus_shipped, active_plus_shipped) },
-                { "id": "verifying", "label": "Verifying & Proof", "count": verifying_stage_count, "conversionPct": pct(completed_count, verified_plus_shipped + reverted_count) },
+                { "id": "verifying", "label": "Waiting", "count": verifying_stage_count, "conversionPct": pct(completed_count, verified_plus_shipped + reverted_count) },
                 { "id": "shipped", "label": "Shipped", "count": completed_count, "conversionPct": pct(completed_count, completed_count + reverted_count) },
             ],
             "medianCycleMins": median_cycle_mins,
@@ -948,10 +967,11 @@ pub(crate) fn snapshot(ctx: &Ctx) -> Result<Value> {
 mod tests {
     use std::sync::Arc;
 
+    use crew_core::actions::{self, Check};
     use crew_core::{Config, Ctx, Store, workspaces};
     use serde_json::json;
 
-    use super::snapshot;
+    use super::{proven, snapshot};
 
     fn test_store() -> (tempfile::TempDir, Arc<Store>) {
         let dir = tempfile::tempdir().unwrap();
@@ -980,6 +1000,43 @@ mod tests {
         assert_eq!(snap["factoryRoles"][1]["installed"], false);
         assert_eq!(snap["factoryRoom"]["exists"], false);
         assert!(snap["waffle"].as_array().unwrap().is_empty());
+        let guard = snap["layers"].as_array().unwrap().iter().find(|row| row["id"] == "rules-enterprise-guard").unwrap();
+        assert_eq!((&snap["summary"]["rules"], &guard["signal"]), (&json!(0), &json!("0 rules")));
+    }
+
+    #[test]
+    fn tasks_keep_their_whole_title_and_a_long_request_ends_after_a_whole_word() {
+        let (_dir, store) = test_store();
+        let title = ["Compare the offers"; 8].join(" and ");
+        assert!((161..=180).contains(&title.len()), "{}", title.len());
+        let wid = store
+            .write(|db| {
+                let wid = workspaces::create_workspace(db, &store.config, "alice@example.invalid", "Alpha")?;
+                let ctx = Ctx::new(db, &wid, "alice@example.invalid", &store.config)?;
+                ctx.create("todo", json!({"title": title, "state": "open", "type": "todo"}), "private")?;
+                ctx.create("job", json!({"prompt": "Summarise the meeting ".repeat(20), "status": "queued"}), "private")?;
+                Ok(wid)
+            })
+            .unwrap();
+        let snap = store.read(|db| snapshot(&Ctx::new(db, &wid, "alice@example.invalid", &store.config)?)).unwrap();
+        let shown = |kind: &str| {
+            let cards = snap["board"]["todo"].as_array().unwrap();
+            cards.iter().find(|card| card["kind"] == kind).unwrap()["title"].as_str().unwrap().to_string()
+        };
+        assert_eq!(shown("todo"), title);
+        assert!(shown("job").ends_with(" the meeting…") && shown("job").chars().count() > 150, "{}", shown("job"));
+    }
+
+    /// A record that could not be read to its end is no proof. It is no alarm either.
+    #[test]
+    fn a_record_is_proven_only_by_a_whole_check_without_a_question() {
+        let (_dir, store) = test_store();
+        let clean = actions::verify(&store, "alice@example.invalid").unwrap();
+        assert_eq!(proven(&clean), Some(true));
+        assert_eq!(proven(&Check { ok: false, unchecked: true, ..clean }), None);
+        let clean = actions::verify(&store, "alice@example.invalid").unwrap();
+        let changed = vec!["Entry 1 was changed.".to_string()];
+        assert_eq!(proven(&Check { ok: false, unchecked: true, problems: changed, ..clean }), Some(false));
     }
 
     #[test]
@@ -1030,6 +1087,8 @@ mod tests {
         assert_eq!(snap_a["summary"]["waitingApprovals"], 1);
         assert_eq!(snap_a["summary"]["todo"], 1);
         assert_eq!(snap_a["summary"]["skills"], 1);
+        // One is queued and one waits. The page names the first of equals, so the server does too.
+        assert_eq!(snap_a["pipeline"]["bottleneckStage"], "queued");
         assert!(snap_a["summary"]["rules"].as_u64().unwrap() >= 2);
         assert_eq!(snap_a["board"]["todo"].as_array().unwrap().len(), 1);
         assert_eq!(snap_a["board"]["todo"][0]["isMine"], true);

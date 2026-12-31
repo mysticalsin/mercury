@@ -98,15 +98,23 @@ function navigation() {
 export function working() {
   return runs().filter(j=>['running','queued'].includes(j.status))
 }
+/** How this workspace is protected, in words. Air-Gapped is said only while the server holds everything back. */
+export function modeLabel(mode) {
+  const name={local:'Local','on-prem':'On-Prem Silo',saas:'SaaS Isolated'}[mode]||''
+  return name&&s.posture?.cutOff?name+' · Air-Gapped':name
+}
 function postureBadge() {
   const p=s.posture
-  const modeLabel=p?.deploymentMode==='on-prem'?'On-Prem Silo':p?.deploymentMode==='saas'?'SaaS Isolated':'Local · Air-Gapped'
-  const tid=p?.tenant?.slug||p?.tenant?.id||'local'
-  const chainValid=p?Boolean(p.auditChain?.valid):true
-  const holds=p?.activeLegalHoldsCount||0
-  const stateTag=holds>0?`<span class="warn">${holds} Hold${holds===1?'':'s'}</span>`:
-    `<span class="${chainValid?'ok':'warn'}">${chainValid?'Audit ✓':'Audit !'}</span>`
-  return button(`${icon('ShieldCheck',12)}<span>${h(modeLabel)}</span><span>·</span><span>${h(tid)}</span><span>·</span>${stateTag}`,'go','mind/enterprise','posture-pill','data-testid="shell-posture-badge" title="Open Enterprise Governance & WORM Compliance Audit Trail"')
+  if(!p)return ''
+  const tid=p.tenant?.slug||p.tenant?.id||'local'
+  const holds=p.activeLegalHoldsCount||0
+  const [audit,tone]=p.auditChain?.valid?['Audit ✓','ok']:['Audit !','warn']
+  const parts=[
+    ...[modeLabel(p.deploymentMode),tid==='local'?'':tid].filter(Boolean).map(word=>`<span>${h(word)}</span>`),
+    ...(holds?[`<span class="warn">${holds} Hold${holds===1?'':'s'}</span>`]:[]),
+    `<span class="${tone}">${audit}</span>`
+  ]
+  return button(icon('ShieldCheck',12)+parts.join('<span>·</span>'),'go','mind/enterprise','posture-pill','data-testid="shell-posture-badge" title="Open Enterprise Governance & WORM Compliance Audit Trail"')
 }
 function statusBar() {
   // Agents, not tasks: one agent with two tasks is one agent at work.

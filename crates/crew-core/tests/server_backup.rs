@@ -272,6 +272,17 @@ fn old_backups_go_but_the_last_that_passed_its_check_stays() {
 }
 
 #[test]
+fn a_backup_that_waited_for_another_one_is_kept() {
+    let dir = filled();
+    let data = dir.path();
+    // The nightly backup looked at the clock a moment later and was first.
+    server::make(data, FIRST, NOW + 1).unwrap();
+    let mine = server::make(data, FIRST, NOW).unwrap();
+    assert_eq!(server::newest(data).unwrap().map(|made| made.name), Some(mine.name));
+    server::verify(data, FIRST, None, NOW).unwrap();
+}
+
+#[test]
 fn the_nightly_backup_and_the_weekly_check_come_when_owed() {
     let empty_server = tempfile::tempdir().unwrap();
     open(empty_server.path()).release();

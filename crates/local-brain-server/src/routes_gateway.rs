@@ -197,24 +197,27 @@ async fn insights(State(app): App) -> Answer {
     app.work(|v| Ok(Json(json!(crate::overview(v).insights)))).await
 }
 
-/// The settings in force. `managed` says that the organization holds "on-device only" on.
+/// The settings in force. `managed` says that the person cannot switch "on-device only" off, and
+/// `held` what holds it on and who can change that.
 fn privacy_in_force(root: &std::path::Path) -> Value {
     let mut settings = load_privacy_settings(root);
-    let managed = Policy::current(Some(root)).on_device_only;
-    if managed {
+    let held = guard::policy::held(Some(root));
+    if held.is_some() {
         settings.model_mode = PrivacySettings::default().model_mode;
     }
     let mut shown = json!(settings);
-    shown["managed"] = managed.into();
-    shown["askAgain"] = (!managed && asks_again(root)).into();
+    shown["managed"] = held.is_some().into();
+    shown["askAgain"] = (held.is_none() && asks_again(root)).into();
+    shown["held"] = held.map_or(Value::Null, |held| json!({ "why": held.why, "who": held.who_can_change_it }));
     shown
 }
 
-/// Refused before anything is saved, so that nothing changes when the organization's rule ends.
+/// Refused before anything is saved, so that nothing changes when that rule ends.
 fn may_choose(root: &std::path::Path, model_mode: &str) -> Result<(), Fault> {
-    if model_mode == "cloud_enabled" && Policy::current(Some(root)).on_device_only {
-        let why = "Set by your organization: on-device only. It cannot be switched off on this Mac.";
-        return Err(Fault::new(StatusCode::FORBIDDEN, why));
+    if model_mode == "cloud_enabled"
+        && let Some(held) = guard::policy::held(Some(root))
+    {
+        return Err(Fault::new(StatusCode::FORBIDDEN, format!("{} {}", held.why, held.who_can_change_it)));
     }
     Ok(())
 }
@@ -246,6 +249,8 @@ struct AskedPrivacy {
     _managed: Option<bool>,
     #[serde(rename = "askAgain")]
     _ask_again: Option<bool>,
+    #[serde(rename = "held")]
+    _held: Option<Value>,
 }
 
 /// One of the two words a setting has.

@@ -10,7 +10,7 @@
 
     /* Touch. A field with smaller words makes an iPhone enlarge the page when it is tapped. */
     & input, & textarea, & select {font-size:16px!important}
-    & :is(#app,dialog,#popover,#door) :is(button,summary,a.btn,a.primary,select,input:not([type=checkbox],[type=radio],[type=range])):not(.day-dot,.timeline-item,.switch) {min-height:44px;min-width:44px}
+    & :is(#app,dialog,#popover,#door) :is(button,summary,a.btn,a.primary,select,input:not([type=checkbox],[type=radio],[type=range])):not(.day-dot,.timeline-item,.switch,.fac-stage-node,.fac-cell) {min-height:44px;min-width:44px}
     /* A switch keeps its track of 36 by 20, and the finger's target lies unseen around it. */
     & :is(#app,dialog,#popover) .switch::before {content:"";position:absolute;inset:-12px -4px}
     & :is(#app,dialog,#door) :is(.check,.participant,label:has(>input[type=checkbox],>input[type=radio])) {min-height:44px}
@@ -31,7 +31,7 @@
     & #app .workspace>.ico, & #app .omni .ico, & #app .omni kbd {display:none}
     & #app .omni {position:relative;left:auto;transform:none;flex:1 1 0;width:auto;overflow:hidden;white-space:nowrap}
     & .phone-needs small {color:var(--accent);font-weight:600}
-    & #app .work-area {height:calc(100% - 52px);padding:0}
+    & #app:not(.factory-slide) .work-area {height:calc(100% - 52px);padding:0}
     & #app .statusbar, & #app .dock-assembly, & #app .resize-side, & #app .resize-panel {display:none}
     & #app .frame {border-radius:0;border-width:1px 0 0}
 
@@ -89,6 +89,7 @@
     & :is(.page-text,.mind,.dialog-body) table {display:block;max-width:100%;overflow-x:auto}
     & #app .settings-page {width:calc(100% - 20px)}
     & #app .setting-row {flex-wrap:wrap}
+    @media (orientation:portrait) {& #app .fac-pipeline-track {flex-basis:100%}}
     & #app .code-header, & #app .code-diff-bar, & #app .code-file-head, & #app .code-term-input-bar {flex-wrap:wrap;gap:6px}
     & #app .code-workspace-body {padding:10px}
     & #app .code-diff-table .code-ln {width:30px;padding:1px 3px}
