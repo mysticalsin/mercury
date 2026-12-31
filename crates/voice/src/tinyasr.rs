@@ -996,17 +996,15 @@ mod tests {
 mod shutdown_tests {
     use super::*;
 
-    /// Needs the pinned TinyASR files in `MERCURY_TEST_MODELS`, laid out as `tinyasr/<file>`.
+    /// Needs the pinned TinyASR files in `MERCURY_TEST_MODELS`, laid out as `tinyasr/<file>`. Ignored unless CI runs it.
     #[test]
+    #[ignore = "needs the pinned TinyASR files in MERCURY_TEST_MODELS"]
     fn closing_the_engine_stops_tinyasr_listeners_and_refuses_new_ones() {
-        let Some(dir) = std::env::var_os("MERCURY_TEST_MODELS").map(std::path::PathBuf::from) else {
-            eprintln!("skipped: set MERCURY_TEST_MODELS");
-            return;
-        };
-        if !dir.join("tinyasr").join("fr-de.tzf.gz").is_file() {
-            eprintln!("skipped: no TinyASR files in MERCURY_TEST_MODELS");
-            return;
-        }
+        let dir = std::env::var_os("MERCURY_TEST_MODELS")
+            .map(std::path::PathBuf::from)
+            .expect("MERCURY_TEST_MODELS is not set: point it at a folder with tinyasr/fr-de.tzf.gz");
+        let pack = dir.join("tinyasr").join("fr-de.tzf.gz");
+        assert!(pack.is_file(), "{} is missing", pack.display());
         let speech = Speech::new(Models::new(&dir));
         let mut listener = speech.open("tinyasr-fr-de", "fr", CancellationToken::new()).unwrap();
         let silence = vec![0.0; 16_000 * 2];

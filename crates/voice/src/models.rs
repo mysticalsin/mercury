@@ -506,6 +506,15 @@ impl Models {
         if self.installed(model) {
             return Ok(());
         }
+        // A pack whose file is in place is not "installed" while a shared file is missing. If the partial file
+        // opened here was moved into place meanwhile, it is that pack file, so only the shared files are fetched.
+        if !part.exists() && size(&self.file(model)) == model.bytes {
+            if crate::tinyasr::is_pack(model.id) {
+                let _shared = self.lock_shared().await?;
+                self.fetch_shared(job).await?;
+            }
+            return Ok(());
+        }
         let mut failures = 0;
         loop {
             let from = size(&part);

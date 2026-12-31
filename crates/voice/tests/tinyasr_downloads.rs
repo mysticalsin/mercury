@@ -2,7 +2,8 @@
 //!
 //! The files are the pinned ones, fetched with curl and checked by SHA-256 beforehand. Point
 //! `MERCURY_TEST_MODELS` at the folder that holds `en-es-it-pt.tzf.gz`, `fr-de.tzf.gz`,
-//! `silero_vad.onnx.gz` and `tinylid.bin.gz`. Without them the tests say so and stop.
+//! `silero_vad.onnx.gz` and `tinylid.bin.gz`. The tests that need them are `#[ignore]`d; run them with
+//! `--ignored`. Without the files they fail.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,22 +19,16 @@ use voice::{Models, tinyasr};
 
 type Seen = Arc<Mutex<Vec<String>>>;
 
-fn fixtures() -> Option<PathBuf> {
-    let dir = PathBuf::from(std::env::var_os("MERCURY_TEST_MODELS")?);
+/// The pinned TinyASR files. These tests are `#[ignore]`d, and CI runs them with `--ignored` and
+/// `MERCURY_TEST_MODELS` set, so a missing folder or file fails the test instead of passing it.
+fn fixtures() -> PathBuf {
+    let dir = std::env::var_os("MERCURY_TEST_MODELS")
+        .map(PathBuf::from)
+        .expect("MERCURY_TEST_MODELS is not set: point it at a folder with the pinned TinyASR files");
     let needed = ["en-es-it-pt.tzf.gz", "fr-de.tzf.gz", "silero_vad.onnx.gz", "tinylid.bin.gz"];
-    needed.iter().all(|f| dir.join(f).is_file()).then_some(dir)
-}
-
-macro_rules! fixtures_or_skip {
-    () => {
-        match fixtures() {
-            Some(dir) => dir,
-            None => {
-                eprintln!("skipped: set MERCURY_TEST_MODELS to a folder with the pinned TinyASR files");
-                return;
-            }
-        }
-    };
+    let missing: Vec<_> = needed.iter().filter(|f| !dir.join(f).is_file()).collect();
+    assert!(missing.is_empty(), "MERCURY_TEST_MODELS={} lacks {missing:?}", dir.display());
+    dir
 }
 
 async fn serve_file(State((dir, seen)): State<(PathBuf, Seen)>, UrlPath(name): UrlPath<String>) -> (StatusCode, Vec<u8>) {
@@ -95,9 +90,10 @@ fn a_pack_is_listed_with_the_address_it_is_downloaded_from() {
     assert_eq!(CATALOGUE.iter().filter(|m| tinyasr::is_pack(m.id)).count(), 38);
 }
 
+#[ignore = "needs the pinned TinyASR files in MERCURY_TEST_MODELS"]
 #[tokio::test]
 async fn packs_downloaded_together_share_whole_files_and_keep_them_until_the_last_pack_goes() {
-    let from = fixtures_or_skip!();
+    let from = fixtures();
     let dir = tempfile::tempdir().unwrap();
     let (base, seen) = server(&from).await;
     let models = Models::from_source(dir.path(), &CATALOGUE, &base);
@@ -123,9 +119,10 @@ async fn packs_downloaded_together_share_whole_files_and_keep_them_until_the_las
     assert!(tinyasr::SHARED.iter().all(|s| !dir.path().join("tinyasr").join(s.file).exists()));
 }
 
+#[ignore = "needs the pinned TinyASR files in MERCURY_TEST_MODELS"]
 #[tokio::test]
 async fn deleting_one_pack_keeps_the_shared_files_of_a_pack_still_downloading() {
-    let from = fixtures_or_skip!();
+    let from = fixtures();
     let dir = tempfile::tempdir().unwrap();
     let (base, _) = server(&from).await;
     let models = Models::from_source(dir.path(), &CATALOGUE, &base);
@@ -141,9 +138,10 @@ async fn deleting_one_pack_keeps_the_shared_files_of_a_pack_still_downloading() 
     assert!(models.path("tinyasr-fr-de").is_ok());
 }
 
+#[ignore = "needs the pinned TinyASR files in MERCURY_TEST_MODELS"]
 #[tokio::test]
 async fn a_stopped_pack_download_is_not_installed_and_can_be_downloaded_again() {
-    let from = fixtures_or_skip!();
+    let from = fixtures();
     let dir = tempfile::tempdir().unwrap();
     let (base, _) = server(&from).await;
     let models = Models::from_source(dir.path(), &CATALOGUE, &base);
@@ -157,9 +155,10 @@ async fn a_stopped_pack_download_is_not_installed_and_can_be_downloaded_again() 
     assert!(shared_ok(dir.path()));
 }
 
+#[ignore = "needs the pinned TinyASR files in MERCURY_TEST_MODELS"]
 #[tokio::test]
 async fn a_damaged_shared_file_is_downloaded_again_with_the_next_pack() {
-    let from = fixtures_or_skip!();
+    let from = fixtures();
     let dir = tempfile::tempdir().unwrap();
     let (base, _) = server(&from).await;
     let models = Models::from_source(dir.path(), &CATALOGUE, &base);
@@ -247,4 +246,58 @@ async fn a_downloader_that_waited_for_another_keeps_the_model_it_installed() {
     assert_eq!(std::fs::read(&final_path).unwrap(), b"good model bytes");
     assert!(models.path("small").is_ok());
     assert!(seen.lock().unwrap().is_empty(), "the second downloader asked the server again");
+}
+
+/// A pack stays whole when a shared file is missing: the pack is then not "installed", but its file is still in place.
+/// A downloader that waited on the partial file must not write through it once that file was moved into place.
+#[cfg(target_os = "linux")]
+#[ignore = "needs the pinned TinyASR files in MERCURY_TEST_MODELS"]
+#[tokio::test]
+async fn a_waiting_pack_downloader_leaves_the_pack_alone_when_a_shared_file_is_missing() {
+    let from = fixtures();
+    let dir = tempfile::tempdir().unwrap();
+    let (base, seen) = server(&from).await;
+    let models = Models::from_source(dir.path(), &CATALOGUE, &base);
+    models.download("tinyasr-fr-de").unwrap();
+    settle(&models, &["tinyasr-fr-de"]).await;
+    assert_eq!(status(&models, "tinyasr-fr-de"), (Status::Installed, None));
+    let installed = dir.path().join("tinyasr/fr-de.tzf.gz");
+    let before = std::fs::read(&installed).unwrap();
+
+    let vad = dir.path().join("tinyasr").join(tinyasr::VAD.file);
+    std::fs::remove_file(&vad).unwrap();
+    assert!(models.path("tinyasr-fr-de").is_err(), "removing a shared file should make the pack unavailable");
+    seen.lock().unwrap().clear();
+
+    let part = dir.path().join("tinyasr/fr-de.tzf.gz.part");
+    std::fs::copy(&installed, &part).unwrap();
+    let holder = std::fs::OpenOptions::new().create(true).append(true).open(&part).unwrap();
+    holder.try_lock().unwrap();
+    models.download("tinyasr-fr-de").unwrap();
+
+    // Wait until the new downloader has opened the partial file and is waiting for the lock.
+    let started = Instant::now();
+    loop {
+        let open = std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| std::fs::read_link(e.path()).ok())
+            .filter(|p| p == &part)
+            .count();
+        if open >= 2 {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(15), "the waiting downloader did not open the partial file");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // The holder finishes: the partial file becomes the pack in place, then the lock is released.
+    std::fs::rename(&part, &installed).unwrap();
+    drop(holder);
+    settle(&models, &["tinyasr-fr-de"]).await;
+
+    let after = std::fs::read(&installed).unwrap_or_default();
+    assert!(after == before, "the waiting downloader changed the pack in place ({} bytes before, {} after)", before.len(), after.len());
+    assert!(shared_ok(dir.path()), "the missing shared file should be downloaded again");
+    assert_eq!(status(&models, "tinyasr-fr-de"), (Status::Installed, None));
 }

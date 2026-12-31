@@ -91,4 +91,8 @@ MERCURY_TEST_MODELS=<folder> timeout 1500 cargo test -p voice -- --test-threads=
 ```
 
 `tests/tinyasr_downloads.rs` downloads packs from a local server. It reads the packs at the root of
-`MERCURY_TEST_MODELS` and skips when that variable is not set.
+`MERCURY_TEST_MODELS`. Its tests that need those files are `#[ignore]`d, so a normal run does not count them
+as passed. CI fetches the pinned files, checks their SHA-256 (`scripts/tinyasr_test_models.py`), and runs them
+with `--ignored`; a missing folder or file fails them. `scripts/no_fixture_skip.py` fails CI when a test reads
+`MERCURY_TEST_MODELS` and can pass without its files. The vendored `crates/tinyasr` tests run in CI too, with
+its own committed `Cargo.lock`.
