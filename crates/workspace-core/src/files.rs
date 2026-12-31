@@ -7,7 +7,7 @@ use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,11 @@ pub struct Stamp {
 }
 
 impl Stamp {
+    /// Minimum age before a file's mtime can be trusted as an unchanged-file cache key without
+    /// re-reading: a same-size in-place write within this window can land in the same coarse
+    /// filesystem mtime tick.
+    pub const SETTLE: Duration = Duration::from_secs(2);
+
     pub fn of(meta: &fs::Metadata) -> Self {
         let modified = meta
             .modified()
@@ -55,6 +60,23 @@ impl Stamp {
 
     pub fn at(path: &Path) -> Option<Self> {
         fs::metadata(path).ok().map(|m| Self::of(&m))
+    }
+
+    /// Whether this stamp is old enough that a later write cannot share its coarse mtime tick.
+    pub fn settled(&self, window: Duration) -> bool {
+        if window.is_zero() {
+            return true;
+        }
+        let Ok(written) = u128::try_from(self.modified) else { return false };
+        if written == 0 {
+            return false;
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        now.saturating_sub(written) >= window.as_nanos()
+    }
+
+    pub fn is_settled(&self) -> bool {
+        self.settled(Self::SETTLE)
     }
 }
 

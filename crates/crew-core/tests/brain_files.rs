@@ -336,6 +336,44 @@ fn changed_on_both_sides_keeps_both() {
     assert!(desk.read(PLAN).contains("45 euros"));
 }
 
+/// Overwrites `rel` in place with the same byte length and explicitly restores its original mtime
+/// so `(mtime, size, inode)` is guaranteed identical even on fine-grained filesystems.
+fn overwrite_keeping_stamp(desk: &Desk, rel: &str, content: &str) {
+    let path = desk.folder.join(rel);
+    let before = std::fs::metadata(&path).unwrap();
+    let mtime = before.modified().unwrap();
+    assert_eq!(content.len() as u64, before.len(), "test setup requires equal byte length");
+    std::fs::write(&path, content).unwrap();
+    std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(mtime).unwrap();
+    let after = std::fs::metadata(&path).unwrap();
+    assert_eq!(after.modified().unwrap(), mtime);
+    assert_eq!(after.len(), before.len());
+}
+
+#[test]
+fn same_mtime_same_size_edit_on_both_sides_keeps_both() {
+    let desk = on();
+    let item = desk.add("Gold plan", PRICE, json!({}));
+    let edited = desk.read(PLAN).replace("40 euros", "45 euros");
+    overwrite_keeping_stamp(&desk, PLAN, &edited);
+    desk.crew.act("brain.edit", rev(&item, json!({"title": "Gold plan", "text": "The Gold plan costs 50 euros.", "area": "Business"}))).unwrap();
+    desk.sync();
+    assert_eq!(desk.crew.load(&item.id).text("text"), "The Gold plan costs 50 euros.");
+    assert!(desk.read(PLAN).contains("50 euros"));
+    let waiting = desk.knowledge().into_iter().find(|k| k.text("rivalOf") == item.id).expect("a line in To review");
+    assert_eq!((waiting.text("state"), waiting.text("text")), ("pending", "The Gold plan costs 45 euros a month."));
+}
+
+#[test]
+fn same_mtime_same_size_external_edit_is_still_read() {
+    let desk = on();
+    let item = desk.add("Gold plan", PRICE, json!({}));
+    let edited = desk.read(PLAN).replace("40 euros", "45 euros");
+    overwrite_keeping_stamp(&desk, PLAN, &edited);
+    desk.sync();
+    assert_eq!(desk.crew.load(&item.id).text("text"), "The Gold plan costs 45 euros a month.");
+}
+
 #[test]
 fn a_new_file_becomes_an_item_for_you_and_gets_its_header() {
     let desk = on();
