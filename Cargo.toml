@@ -14,6 +14,7 @@ members = [
   "crates/hover/src-rust",
 ]
 exclude = [
+  "crates/tinyasr",
   "apps/desktop/src-tauri",
 ]
 
@@ -101,6 +102,10 @@ opt-level = 2
 
 # Resampling and level detection run on every audio sample.
 [profile.dev.package.voice]
+opt-level = 2
+
+# TinyASR decodes speech on every piece of dictation, and unoptimized it is many times slower.
+[profile.dev.package.tinyasr]
 opt-level = 2
 
 # The strip tool of macOS 27 writes libraries that macOS then refuses to load ("mis-aligned LINKEDIT

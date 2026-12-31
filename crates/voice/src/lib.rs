@@ -11,6 +11,7 @@ pub mod measure;
 pub mod models;
 pub mod recorder;
 pub mod split;
+pub mod tinyasr;
 pub mod words;
 
 use std::path::PathBuf;
@@ -44,7 +45,7 @@ impl Voice {
     pub fn open(dir: impl Into<PathBuf>) -> Arc<Self> {
         let dir = dir.into();
         let models = Models::new(dir.join("models"));
-        let engine = Whisper::new(models.clone());
+        let engine = tinyasr::Speech::new(models.clone());
         Self::with(dir, models, engine)
     }
 

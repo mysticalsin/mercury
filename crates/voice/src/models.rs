@@ -15,7 +15,7 @@ use url::Url;
 
 use crate::error::{Error, Result};
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Model {
     pub id: &'static str,
@@ -36,7 +36,7 @@ pub const SOURCE: &str =
     "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/";
 
 /// Best quality first, then fastest.
-pub static CATALOGUE: &[Model] = &[
+static WHISPER: &[Model] = &[
     Model {
         id: "large-v3",
         name: "Whisper Large v3",
@@ -129,6 +129,12 @@ pub static CATALOGUE: &[Model] = &[
     },
 ];
 
+/// Every speech model a person can download: the Whisper models, then the TinyASR language packs.
+/// Whisper comes first, so "the best one installed" stays a Whisper model whenever one is installed.
+pub static CATALOGUE: std::sync::LazyLock<Vec<Model>> = std::sync::LazyLock::new(|| {
+    WHISPER.iter().chain(crate::tinyasr::PACKS.iter().map(|p| &p.model)).cloned().collect()
+});
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
@@ -174,6 +180,11 @@ pub struct Models {
     checked: Mutex<Checked>,
 }
 
+/// The name of a model's file on its download server. TinyASR packs are kept in a folder of their own.
+fn remote_name(model: &Model) -> &str {
+    model.file.strip_prefix("tinyasr/").unwrap_or(model.file)
+}
+
 /// Bundled files already checked against their checksum, by path, with the size and change time they had.
 type Checked = HashMap<PathBuf, (u64, Option<std::time::SystemTime>, bool)>;
 
@@ -200,7 +211,7 @@ const ATTEMPTS: u32 = 5;
 
 impl Models {
     pub fn new(dir: impl Into<PathBuf>) -> Arc<Self> {
-        Self::from_source(dir, CATALOGUE, SOURCE)
+        Self::from_source(dir, &CATALOGUE, SOURCE)
     }
 
     pub fn from_source(dir: impl Into<PathBuf>, catalogue: &'static [Model], source: &str) -> Arc<Self> {
@@ -229,6 +240,20 @@ impl Models {
         self.catalogue.iter().find(|m| m.id == id).ok_or_else(|| Error::Missing("This speech model does not exist.".into()))
     }
 
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Where a model's files are downloaded from. TinyASR packs come from their own pinned repository,
+    /// unless a test points every download at its own server.
+    fn source(&self, model: &Model) -> &str {
+        if crate::tinyasr::is_pack(model.id) && self.source == SOURCE {
+            crate::tinyasr::SOURCE
+        } else {
+            &self.source
+        }
+    }
+
     fn file(&self, model: &Model) -> PathBuf {
         self.dir.join(model.file)
     }
@@ -245,7 +270,13 @@ impl Models {
 
     /// A model downloaded by the person, whole.
     fn downloaded(&self, model: &Model) -> bool {
-        size(&self.file(model)) == model.bytes
+        size(&self.file(model)) == model.bytes && self.shared_present(model)
+    }
+
+    /// A TinyASR pack also needs the shared voice detection and language identification files.
+    fn shared_present(&self, model: &Model) -> bool {
+        !crate::tinyasr::is_pack(model.id)
+            || crate::tinyasr::SHARED.iter().all(|s| size(&crate::tinyasr::folder(self).join(s.file)) == s.bytes)
     }
 
     /// The bundled file of a model, when the app carries it and it matches its published size and checksum.
@@ -310,7 +341,7 @@ impl Models {
         } else {
             size(&self.part(model))
         };
-        Listing { model, url: format!("{}{}", self.source, model.file), status, downloaded, error, bundled }
+        Listing { model, url: format!("{}{}", self.source(model), remote_name(model)), status, downloaded, error, bundled }
     }
 
     pub fn english_only(&self, id: &str) -> bool {
@@ -416,6 +447,28 @@ impl Models {
         let model = self.model(id)?;
         self.cancel(id).await?;
         self.jobs.lock().expect("jobs").remove(model.id);
+        if crate::tinyasr::is_pack(model.id) {
+            // Held while shared files are written, so a pack being downloaded keeps them.
+            let _shared = self.lock_shared().await?;
+            let busy = |m: &Model| {
+                self.jobs
+                    .lock()
+                    .expect("jobs")
+                    .get(m.id)
+                    .is_some_and(|j| matches!(*j.status.lock().expect("status"), (Status::Downloading | Status::Verifying, _)))
+            };
+            let others = self
+                .catalogue
+                .iter()
+                .any(|m| m.id != model.id && crate::tinyasr::is_pack(m.id) && (size(&self.file(m)) == m.bytes || busy(m)));
+            if !others {
+                for shared in crate::tinyasr::SHARED {
+                    let folder = crate::tinyasr::folder(self);
+                    let _ = fs::remove_file(folder.join(format!("{}.part", shared.file)));
+                    let _ = fs::remove_file(folder.join(shared.file));
+                }
+            }
+        }
         // Deleting a bundled model withdraws the choice to use it. The file in the app stays, unused.
         if self.agreed(model) {
             self.record(model, false)?;
@@ -433,6 +486,9 @@ impl Models {
 
     async fn fetch(&self, model: &'static Model, job: &Arc<Job>) -> Result<()> {
         fs::create_dir_all(&self.dir).map_err(|e| Error::io("The model folder could not be created", e))?;
+        if let Some(parent) = self.file(model).parent() {
+            fs::create_dir_all(parent).map_err(|e| Error::io("The model folder could not be created", e))?;
+        }
         let part = self.part(model);
         let write = |e| Error::io("The model could not be saved", e);
         let file = fs::OpenOptions::new().create(true).append(true).open(&part).map_err(write)?;
@@ -444,6 +500,20 @@ impl Models {
                 return Err(Error::Conflict("Another Mercury window is already downloading this model.".into()));
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        // Another downloader may have finished while this one waited. The file opened here is then the installed
+        // model itself, and downloading again would truncate it.
+        if self.installed(model) {
+            return Ok(());
+        }
+        // A pack whose file is in place is not "installed" while a shared file is missing. If the partial file
+        // opened here was moved into place meanwhile, it is that pack file, so only the shared files are fetched.
+        if !part.exists() && size(&self.file(model)) == model.bytes {
+            if crate::tinyasr::is_pack(model.id) {
+                let _shared = self.lock_shared().await?;
+                self.fetch_shared(job).await?;
+            }
+            return Ok(());
         }
         let mut failures = 0;
         loop {
@@ -479,7 +549,80 @@ impl Models {
                 "The downloaded file did not match its published checksum, so it was deleted. Try again.".into(),
             ));
         }
+        if crate::tinyasr::is_pack(model.id) {
+            // Held until the pack is in place, so deleting another pack cannot take the shared files away meanwhile.
+            let _shared = self.lock_shared().await?;
+            self.fetch_shared(job).await?;
+            return fs::rename(&part, self.file(model)).map_err(write);
+        }
         fs::rename(&part, self.file(model)).map_err(write)
+    }
+
+    /// One writer at a time for the TinyASR files every pack shares, across downloads, deletions and processes.
+    async fn lock_shared(&self) -> Result<fs::File> {
+        let folder = crate::tinyasr::folder(self);
+        fs::create_dir_all(&folder).map_err(|e| Error::io("The model folder could not be created", e))?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(folder.join(".shared.lock"))
+            .map_err(|e| Error::io("The model folder could not be locked", e))?;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(fs::TryLockError::WouldBlock) => tokio::time::sleep(Duration::from_millis(50)).await,
+                Err(fs::TryLockError::Error(e)) => return Err(Error::io("The model folder could not be locked", e)),
+            }
+        }
+    }
+
+    /// Downloads the TinyASR files every pack shares, skipping those already here and checked.
+    async fn fetch_shared(&self, job: &Arc<Job>) -> Result<()> {
+        let folder = crate::tinyasr::folder(self);
+        fs::create_dir_all(&folder).map_err(|e| Error::io("The model folder could not be created", e))?;
+        let source = if self.source == SOURCE { crate::tinyasr::SOURCE } else { &self.source };
+        for shared in crate::tinyasr::SHARED {
+            let path = folder.join(shared.file);
+            let stop = job.stop.clone();
+            let checked = path.clone();
+            let ok = size(&path) == shared.bytes
+                && tokio::task::spawn_blocking(move || checksum(&checked, &stop))
+                    .await
+                    .map_err(|e| Error::io("The model could not be checked", e))?
+                    .is_ok_and(|sum| sum == shared.sha256);
+            if ok {
+                continue;
+            }
+            // Written under its own name, then moved into place, so a reader never sees half a file.
+            let part = folder.join(format!("{}.part", shared.file));
+            let _ = fs::remove_file(&part);
+            let write = |e| Error::io("The model could not be saved", e);
+            let mut response = self.request_file(source, shared.file, 0).await?;
+            if response.status() != StatusCode::OK {
+                return Err(Error::Remote(format!("The download server answered {}.", response.status())));
+            }
+            let mut bytes = vec![];
+            while let Some(chunk) = response.chunk().await.map_err(|_| Error::Remote("The download was interrupted.".into()))? {
+                if job.stop.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                bytes.extend_from_slice(&chunk);
+                if bytes.len() as u64 > shared.bytes {
+                    return Err(Error::Failed("The download server sent more than the published file.".into()));
+                }
+            }
+            fs::write(&part, &bytes).map_err(write)?;
+            let sum: String = ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+            if bytes.len() as u64 != shared.bytes || sum != shared.sha256 {
+                let _ = fs::remove_file(&part);
+                return Err(Error::Failed(
+                    "The downloaded file did not match its published checksum, so it was deleted. Try again.".into(),
+                ));
+            }
+            fs::rename(&part, &path).map_err(write)?;
+        }
+        Ok(())
     }
 
     async fn transfer(&self, model: &Model, from: u64, mut file: &fs::File, job: &Job) -> Result<()> {
@@ -519,9 +662,13 @@ impl Models {
     }
 
     async fn request(&self, model: &Model, from: u64) -> Result<Response> {
+        self.request_file(self.source(model), remote_name(model), from).await
+    }
+
+    async fn request_file(&self, source: &str, name: &str, from: u64) -> Result<Response> {
         let unreachable = || Error::Remote("The download server could not be reached. Check your connection.".into());
-        let local = self.source.starts_with("http://127.0.0.1:");
-        let mut url = Url::parse(&self.source).and_then(|u| u.join(model.file)).map_err(|_| unreachable())?;
+        let local = source.starts_with("http://127.0.0.1:");
+        let mut url = Url::parse(source).and_then(|u| u.join(name)).map_err(|_| unreachable())?;
         for _ in 0..6 {
             guard::net::validate_outbound_url_ssrf(url.as_str(), local).await.map_err(Error::Remote)?;
             let mut request = self.http.get(url.clone());

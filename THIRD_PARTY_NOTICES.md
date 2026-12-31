@@ -31,6 +31,7 @@ Larger speech models are not part of the app. Mercury downloads one only after a
 
 - **Whisper speech models** from `huggingface.co/ggerganov/whisper.cpp` (OpenAI Whisper, published under MIT)
 - **potion-base-8M** search model from `huggingface.co/minishlab/potion-base-8M` (MIT), when the app does not carry it
+- **TinyASR language packs**, with the shared Silero VAD and `tinylid` files, from `huggingface.co/TelegramMessenger/TinyASR` (Telegram, Apache-2.0; Silero VAD is MIT)
 
 ## Noura (`lobbystack/noura`)
 - **Repository:** https://github.com/lobbystack/noura
@@ -116,3 +117,20 @@ SOFTWARE.
 ## Test recording `crates/voice/tests/data/jfk.wav`
 - **Source:** Inaugural address of John F. Kennedy, 20 January 1961, as distributed with whisper.cpp
 - **License:** Public domain, a work of the United States government
+
+## TinyASR runtime (`dkaraush/tinyasr`)
+- **Repository:** https://github.com/dkaraush/tinyasr at `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`
+- **License:** Apache License 2.0. It was GPL-3.0 until 29 December 2026; the Apache-2.0 source is vendored in `crates/tinyasr`, not taken from crates.io, where 0.1.0 is still GPL-3.0-or-later.
+- **Use:** Built into the app to read TinyASR language packs. See `crates/tinyasr/VENDORED.md` and `crates/tinyasr/LICENSE`.
+
+## TinyASR language packs (Telegram)
+- **Source:** https://huggingface.co/TelegramMessenger/TinyASR at `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239`
+- **License:** Apache License 2.0, including the quantized packs and `tinylid`. Silero VAD (`silero_vad.onnx`) is MIT, from https://github.com/snakers4/silero-vad.
+- **Use:** Not included. Mercury downloads a pack, and the shared files, only when a person asks for it.
+
+## Test recordings
+
+- **`crates/voice/tests/data/fleurs-fr.wav`**: FLEURS, `fr_fr` dev split, clip `9932118623900859329.wav`, from Google
+  (https://huggingface.co/datasets/google/fleurs). Licence: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/).
+  Changed: converted from 32-bit float WAV to 16-bit WAV. Used only by tests, not built into the app.
+- **`crates/voice/tests/data/jfk.wav`**: President Kennedy, 1961, a recording by the US government, in the public domain.

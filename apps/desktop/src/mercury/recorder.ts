@@ -16,6 +16,7 @@ import {
   transcribeFile,
 } from "./audio";
 import { keep, keptText, openedFolder } from "./kept";
+import { spokenLanguage } from "./views/SpeechChoice";
 import { recordedPoints } from "./agenda";
 import "./recorder.css";
 
@@ -365,7 +366,7 @@ export const recorder = {
       const [models, vault] = await Promise.all([speech.models(), client.overview().catch(() => null)]);
       if (mine.over) return;
       if (vault) mine.folder = vault.workspace_path;
-      const language = keptText("meeting.language", mine.folder);
+      const language = spokenLanguage(keptText("meeting.language", mine.folder), models);
       const model = keptText("meeting.model", mine.folder);
       const installed = models.filter((one) => one.status === "installed");
       if (!installed.length) {
@@ -514,11 +515,12 @@ async function work() {
     const { key, file, folder, abort } = waiting[0];
     change(key, { status: "working" });
     try {
-      const language = keptText("meeting.language", folder);
+      const stored = keptText("meeting.language", folder);
       const chosen = keptText("meeting.model", folder);
-      // The chosen model may have been deleted since.
-      const models = chosen ? await speech.models().catch(() => []) : [];
-      const model = models.find((one) => one.id === chosen && one.status === "installed")?.id;
+      // The chosen model may have been deleted since, and so may the pack that offered the stored language.
+      const models = chosen || (stored && stored !== "auto") ? await speech.models().catch(() => undefined) : [];
+      const language = spokenLanguage(stored, models);
+      const model = models?.find((one) => one.id === chosen && one.status === "installed")?.id;
       const words = await transcribeFile(file, {
         signal: abort.signal,
         progress: (done) => change(key, { done }),

@@ -48,6 +48,18 @@ jobs:
         run: cargo test --workspace
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: No test passes without its TinyASR files
+        run: python3 scripts/no_fixture_skip.py
+      - name: Vendored TinyASR runtime tests
+        run: cargo test --locked --manifest-path crates/tinyasr/Cargo.toml
+      - name: Fetch and check the pinned TinyASR test files
+        run: python3 scripts/tinyasr_test_models.py "$RUNNER_TEMP/tinyasr-test-models"
+      - name: TinyASR tests that need the pinned files
+        env:
+          MERCURY_TEST_MODELS: ${{ runner.temp }}/tinyasr-test-models
+        run: |
+          cargo test --locked -p voice --test tinyasr_downloads -- --ignored --nocapture --test-threads=1
+          cargo test --locked -p voice --lib -- --ignored closing_the_engine_stops_tinyasr_listeners
       - name: Build release CLI binary
         run: cargo build --release --bin local-brain
 

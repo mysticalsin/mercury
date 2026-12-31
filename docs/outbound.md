@@ -62,7 +62,7 @@ redirected to Hugging Face's file servers.
 
 | What | Host |
 |---|---|
-| Whisper speech models, and the search model | `huggingface.co` |
+| Whisper speech models, TinyASR language packs and their shared files, and the search model | `huggingface.co` |
 
 ## Account sign-ins and syncs (Mercury's mind, Connections)
 
