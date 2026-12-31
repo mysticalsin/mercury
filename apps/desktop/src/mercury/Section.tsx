@@ -8,7 +8,8 @@ import {
   type ProactiveAlertsPayload,
   type VaultOverview,
 } from "./api/client";
-import { runsTheCompany } from "../place";
+import { offered, runsTheCompany } from "../place";
+import { DropOrb } from "./components/DropOrb";
 import { openFolder } from "./kept";
 import { type BrainMotionMode, type Place, places } from "./places";
 import type { OneTask } from "./views/TasksBoard";
@@ -26,6 +27,10 @@ const NotesStudio = lazy(() => import("./views/NotesStudio").then((m) => ({ defa
 const OrbsConsole = lazy(() => import("./views/OrbsConsole").then((m) => ({ default: m.OrbsConsole })));
 const SignInView = lazy(() => import("./views/SignInView").then((m) => ({ default: m.SignInView })));
 const TasksBoard = lazy(() => import("./views/TasksBoard").then((m) => ({ default: m.TasksBoard })));
+const RecallView = lazy(() => import("./views/RecallView").then((m) => ({ default: m.RecallView })));
+const TemporaryShares = lazy(() => import("./views/TemporaryShares").then((m) => ({ default: m.TemporaryShares })));
+const TodayView = lazy(() => import("./views/TodayView").then((m) => ({ default: m.TodayView })));
+const WritingStyleView = lazy(() => import("./views/WritingStyleView").then((m) => ({ default: m.WritingStyleView })));
 const VaultView = lazy(() => import("./views/VaultView").then((m) => ({ default: m.VaultView })));
 
 /** What the shell lends the section. */
@@ -229,6 +234,15 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
     switch (page) {
       case "notes/vault":
         return <VaultView {...shared} />;
+      case "notes/style":
+        return offered("fieldGuide") ? <WritingStyleView {...shared} onOpenNote={openNote} /> : <VaultView {...shared} />;
+      case "tasks/today":
+        return <TodayView {...shared} motionMode={motion} onOpenNote={openNote} onNavigate={go} onAskMind={ask} host={host} />;
+      case "graph/recall":
+        return <RecallView overview={overview} onOpenNote={openNote} onAskMind={ask} go={host.go} />;
+      case "connections/shares":
+        if (offered("fieldGuide")) return <TemporaryShares notes={overview.notes} say={say} />;
+        return <ConnectionsView initialSection="oauth" onOpenSettings={() => go("signIn")} onRefresh={refresh} say={say} />;
       case "meetings":
         return (
           <MeetingsView
@@ -332,6 +346,7 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
       <Suspense fallback={<p role="status" className="mind-note">Loading view…</p>}>
         {body()}
       </Suspense>
+      <DropOrb onRefresh={refresh} onAskMind={ask} onOpenNote={openNote} say={say} />
     </div>
   );
 }

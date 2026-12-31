@@ -164,6 +164,7 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
     // Attached files, web pages and other material may ask for anything.
     if !material.is_empty() || !scope.files.is_empty() || pages.read > 0 {
         computer::outside(ctx, job, None)?;
+        crate::command_safety::mark_tainted(job, "material");
     }
     let mut messages = history::turns(ctx, &scope.thread, job, agent, room)?;
     for message in messages.iter_mut().filter(|m| m.role == Role::Assistant) {
@@ -467,7 +468,7 @@ impl Run {
         if without_tools {
             tools.clear();
         }
-        let mut limits = Limits { answer: max_tokens, result: 12_000, ..Limits::default() };
+        let mut limits = Limits { answer: max_tokens, result: 65_536, ..Limits::default() };
         if !tools.is_empty() {
             limits.answer = max_tokens.max(TOOL_ANSWER);
         }

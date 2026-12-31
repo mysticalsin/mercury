@@ -229,13 +229,13 @@ function responseText(j){
 }
 function progress(j){
   if(replying(j.id))return 'Replying…'
-  if(j.status==='running')return 'Thinking…'
+  if(j.status==='running')return j.ack?h(j.ack)+' · Thinking…':'Thinking…'
   return ({
     chat:'Waiting for the previous reply in this chat.',
     room:'Waiting for the room to finish its current work.',
     capacity:'Waiting for a local task to finish.',
     server:'Waiting for a free place on this server.'
-  })[j.queuedFor]||inLine()+'.'
+  })[j.queuedFor]||(j.ack?h(j.ack)+' · ':'')+inLine()+'.'
 }
 // What a plan or another agent asked for was not typed by the person, and is not drawn as if it were.
 function asked(j){
@@ -257,7 +257,7 @@ function runCard(j,kind) {
   const showSteps=j.steps.length>0 && (expanded.has(j.id) || s.ws.personal.steps || !plan && (!running || j.steps.length>2))
   const thread=get(j.thread)
   const canReply=thread?.type==='main' && !get(thread.target)?.archived
-  const response=j.result?`${j.ready&&!failed?'<small>Mercury’s words. The answer is the list above.</small>':''}<div class="bubble response ${failed?'danger':''}">${responseText(j)}${plan?planLink(j,compact):''}</div>`:''
+  const response=j.result?`${j.ready&&!failed?'<small>Mercury’s words. The answer is the list above.</small>':''}<div class="bubble response ${failed?'danger':''}">${responseText(j)}${failed&&j.failureDetail?`<small class="muted">${h(j.failureDetail)}</small>`:''}${plan?planLink(j,compact):''}</div>`:''
   return `<article class="turn${plan?' file-plan':''}" data-job="${j.id}" data-focus="turn-${kind}-${j.id}" tabindex="-1" aria-label="${h(j.agentName)} · ${j.status}">
     ${j.todo&&get(j.todo)?button(icon('ListChecks',14)+h(get(j.todo).title),'task-chat',j.todo,'link'):''}
     ${j.inboxReport?button('Open Needs you','attention-list','all','link'):''}

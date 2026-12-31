@@ -25,6 +25,29 @@ const LEVELS: &[&str] = &["Everything", "Needs you", "Nothing"];
 const WIDGETS: &[&str] = &[
     "Needs you", "Working now", "Handled", "Site health", "Today", "Schedules", "Brain", "Ask", "Sources", "New files", "Record",
 ];
+pub const LANGUAGES: &[&str] = &[
+    "Automatic",
+    "English",
+    "Spanish",
+    "French",
+    "German",
+    "Portuguese (Brazil)",
+    "Italian",
+    "Dutch",
+    "Japanese",
+    "Korean",
+    "Chinese (Simplified)",
+    "Chinese (Traditional)",
+    "Arabic",
+    "Hebrew",
+    "Hindi",
+    "Turkish",
+    "Russian",
+    "Ukrainian",
+    "Polish",
+    "Indonesian",
+    "Vietnamese",
+];
 
 type Checked = std::result::Result<Value, String>;
 
@@ -64,6 +87,7 @@ const PERSONAL: Fields = &[
     ("icon", One(&["Graphite", "Paper", "Harbor", "Umber", "Dusk", "Sage"]), S("Graphite")),
     ("tinted", Flag, B(false)),
     ("scale", Number(&[90, 100, 110, 125]), N(100)),
+    ("language", One(LANGUAGES), S("English")),
     ("send", One(&["Enter", "Mod+Enter"]), S("Enter")),
     ("steps", Flag, B(false)),
     ("links", One(&["Mercury", "Your browser"]), S("Mercury")),

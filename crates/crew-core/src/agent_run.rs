@@ -489,6 +489,7 @@ impl Host {
                 if shown.outside {
                     computer::outside(ctx, job, pin.as_deref().or(kind.as_deref()))?;
                     job.set("readOutside", true);
+                    crate::command_safety::mark_tainted(job, "tool");
                 }
                 // The line the running reply shows before its first step is done.
                 if !job.has("about") {

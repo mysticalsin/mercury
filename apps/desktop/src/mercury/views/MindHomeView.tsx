@@ -1,3 +1,4 @@
+import { SpokenAnswer } from "./SpokenAnswer";
 import {
   ArrowRight,
   Bot,
@@ -220,11 +221,13 @@ export function MindHomeView({
 
   useEffect(() => {
     if (pendingPrompt && pendingPrompt.trim()) {
+      // Ask is still answering. Keep the handoff until it can be sent, instead of dropping it.
+      if (asking) return;
       const q = pendingPrompt;
       onConsumePendingPrompt?.();
       void submitAsk(q);
     }
-  }, [pendingPrompt]);
+  }, [pendingPrompt, asking]);
 
   const quickCaptureNote = async () => {
     const title = captureTitle.trim();
@@ -673,6 +676,8 @@ export function MindHomeView({
                       )}
                     </div>
                   ) : null}
+
+                  {m.role !== "user" ? <SpokenAnswer text={m.text} say={say} /> : null}
 
                   {m.citations && m.citations.length > 0 ? (
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>

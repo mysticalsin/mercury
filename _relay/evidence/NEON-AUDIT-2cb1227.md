@@ -1,5 +1,31 @@
 # Relay Execution, Agently 0.1.65 Parity & Mercury 0.2.0 Verification Report (`2cb1227` -> `neon/relay-exec`)
 
+> **Correction, 29 Dec 2026.** This report describes the side branch `neon/relay-exec`, not `main`. Merge `a5a6145d` (26 Dec 2026) kept the other side and dropped most of the work below, so nothing here proves what `main` contains. The table that follows says what is true on `main` (`f3caa539`) and what branch `restore/agently-0.1.65` brings back. The original text is kept unchanged underneath as a record.
+
+## What `main` has, and what the restore brings back
+
+| Feature claimed below | On `main` f3caa539 | After `restore/agently-0.1.65` |
+| --- | --- | --- |
+| Websites, monitoring, browsing, imports | `main` has its own implementation | Unchanged |
+| Command safety and `alwaysAllow` rules | Absent. `main` has fingerprinted allowances in `computer/allow.rs`; commands are off in what ships | `command_safety.rs` restored as a library. Rules can be added only where commands are on, run nothing by themselves, and have no settings screen |
+| Taint tracking | Absent. `main` has `readOutside`, `outsideWords` and `computer::outside` | `mark_tainted` and `thread_tainted` restored. The mark lasts for the chat; it is not cleared on the next user turn |
+| One-press Just do it, "On it", `failureDetail` | Absent | Restored. Just do it is limited to plain local saves in an owned private chat |
+| Sticky model | Present, as a member setting | `main`'s version kept, test restored |
+| 64 KiB tool output | Absent (50,000 and 12,000 characters) | Restored at 65,536 characters |
+| Grok Build and Antigravity CLI adapters | Absent | Not restored: the adapters relied on commands such as `auth status` and `--no-tools` that those programs do not offer |
+| `/api/models/providers` | Absent. `main` uses `/api/model-setup` | Not restored: a second write path would bypass `main`'s model setup |
+| Command secrets vault | Absent. `main` has Settings, Secrets | Not restored: nothing outside its tests used a stored value |
+| 20 languages and RTL | Absent | Restored for main navigation and Settings names, English by default, with `main`'s Undo |
+| Liquid Glass and Rain logo | `main` has its own Rain mark and translucent window | `main`'s look kept |
+| Cortex brain and grouped sidebar | `main` keeps its own Living brain and navigation | `main`'s version kept |
+| Today, Recall, Drop Orb, Writing style, temporary shares, spoken answers | Absent | Restored as tabs in the existing places. Shares are desktop only; speech uses local voices only |
+| Transcript import | Present in `transcript.rs` | `main`'s version kept |
+| Tidy folders and vault split | `main` has `tidy.rs` and its own `vault/` layout | `main`'s version kept |
+
+The test counts in section 3 belong to that side branch only.
+
+---
+
 - **Base commit:** `origin/tony/mercury-finish` (`2cb1227`, "Update the handoff after the first push")
 - **Execution branch (isolated local Linux VM):** `neon/relay-exec` (local commits only — no push, no merge, no reset, no rebase, no deploy; `_relay/HANDOFF.md` untouched while Claude Code session holds `status: in-progress`; `claude/vibrant-rubin-t84tr2` `365aab8` untouched)
 - **Environment:** Remote Ubuntu 24.04 Linux devbox, Rust 1.100, Node 22 / pnpm.

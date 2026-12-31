@@ -293,6 +293,18 @@ async fn swarm_3_onprem_refuses_vault_switch_and_gshare_stays_vault_pinned() {
         .await
         .unwrap();
     assert_eq!(ok_read.status(), StatusCode::OK);
+    let created: Value = http
+        .post(format!("{local_base}/api/share/grants"))
+        .json(&json!({"clientName": "Auditor", "noteIds": [note_a.id], "ttlMinutes": 10}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let share_token = created["token"].as_str().unwrap().to_string();
+    let shared = || http.get(format!("{local_base}/api/share/read")).bearer_auth(&share_token).send();
+    assert_eq!(shared().await.unwrap().status(), StatusCode::OK);
 
     // Blocked host directory is refused even in LocalDesktop mode
     let blocked_switch = http
@@ -318,6 +330,7 @@ async fn swarm_3_onprem_refuses_vault_switch_and_gshare_stays_vault_pinned() {
         .await
         .unwrap();
     assert_eq!(blocked_read.status(), StatusCode::NOT_FOUND);
+    assert_eq!(shared().await.unwrap().status(), StatusCode::UNAUTHORIZED);
 }
 
 #[test]

@@ -267,6 +267,7 @@ fn received(ctx: &Ctx, job: &mut Entry, result: Result<Value>) -> Result<Next> {
         "at": now(), "excerpt": excerpt(&page.text, &topic)}));
     // A page may ask for anything, so what was allowed for this chat ends.
     computer::outside(ctx, job, None)?;
+    crate::command_safety::mark_tainted(job, "web");
     let note = format!("Read page {} of {}", count(job, "pages"), count(job, "urls"));
     step(job, &note, "Browser");
     settle(ctx, job)?;

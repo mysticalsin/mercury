@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use workspace_core::{CreateMeetingInput, FormatError, MeetingEdit, NoteEdit, SmartFolder, TaskEdit, TidyMove, delete_smart_folder, load_smart_folders, save_smart_folder};
+use workspace_core::{adapt_draft_locally, analyze_writing_style};
 
 use crate::agent::{hide_locked, hide_now_locked};
 use crate::company_link::step::free_to_move;
@@ -33,6 +34,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/search", get(search))
         .route("/api/search/model", get(model_status).post(model_download).delete(model_remove))
+        .route("/api/style/profile", get(style_profile).post(style_profile_selected))
+        .route("/api/style/adapt", post(style_adapt))
         .route("/api/notes", post(save_note))
         .route("/api/notes/{id}", get(note).delete(delete_note))
         .route("/api/notes/{id}/duplicate", post(duplicate_note))
@@ -651,6 +654,56 @@ async fn import_vault(State(app): App, request: axum::extract::Request) -> Answe
         let mut body = Vec::new();
         file.rewind().and_then(|()| file.read_to_end(&mut body)).map_err(|_| failed())?;
         Ok(Json(json!({ "ok": true, "report": v.import_zip(&body)? })))
+    })
+    .await
+}
+
+// ---- Writing Style Profile (G-Style) ----
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StyleSelection {
+    #[serde(default)]
+    note_ids: Vec<String>,
+}
+
+async fn style_profile(State(app): App) -> Answer {
+    app.work(|v| {
+        let notes = v.for_assistants().load_notes();
+        let profile = analyze_writing_style(&notes, None);
+        Ok(Json(json!({ "ok": true, "profile": profile })))
+    })
+    .await
+}
+
+async fn style_profile_selected(State(app): App, Json(sel): Json<StyleSelection>) -> Answer {
+    app.work(move |v| {
+        let notes = v.for_assistants().load_notes();
+        let ids = if sel.note_ids.is_empty() { None } else { Some(sel.note_ids.as_slice()) };
+        let profile = analyze_writing_style(&notes, ids);
+        Ok(Json(json!({ "ok": true, "profile": profile })))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StyleAdaptReq {
+    draft: String,
+    #[serde(default)]
+    note_ids: Vec<String>,
+}
+
+async fn style_adapt(State(app): App, Json(req): Json<StyleAdaptReq>) -> Answer {
+    if req.draft.trim().is_empty() {
+        return Err(Fault::new(StatusCode::UNPROCESSABLE_ENTITY, "Write or paste a draft to adapt."));
+    }
+    app.work(move |v| {
+        let notes = v.for_assistants().load_notes();
+        let ids = if req.note_ids.is_empty() { None } else { Some(req.note_ids.as_slice()) };
+        let profile = analyze_writing_style(&notes, ids);
+        let adapted = adapt_draft_locally(&req.draft, &profile);
+        Ok(Json(json!({ "ok": true, "profile": profile, "result": adapted })))
     })
     .await
 }

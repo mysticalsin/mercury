@@ -827,6 +827,16 @@ describe("Mercury section", () => {
     });
   });
 
+  it("opens Today and Recall views with quick capture and live weight sliders", async () => {
+    open("tasks/today");
+    expect(await screen.findByTestId("lb-today-view")).toBeInTheDocument();
+    expect(screen.getByLabelText("Quick capture")).toBeInTheDocument();
+
+    open("graph/recall");
+    expect(await screen.findByTestId("lb-recall-view")).toBeInTheDocument();
+    expect(screen.getByText(/Recall weights/i)).toBeInTheDocument();
+  });
+
   it("opens the Living brain, lights what a search finds and remembers the motion setting", async () => {
     open("graph/brain");
     expect(await screen.findByTestId("lb-brain-studio")).toBeInTheDocument();

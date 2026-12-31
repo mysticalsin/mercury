@@ -13,6 +13,7 @@ import {api,download} from './api.js'
 import {s,action,all,runs,waiting,afterDraw,agents,lead,get,mainThread,navigate,switchWorkspace,draw} from './state.js'
 import {$,$$,dialog,dismiss,footer,h,button,ib,field,area,row,menu,guard,on,fire,searchField,selected,empty} from './ui.js'
 import {icon,mark,face} from './icons.js'
+import {applyLanguage,t as tr} from './i18n.js'
 
 export const accents={Default:'#ffffff',Iris:'#b4aaf9',Sky:'#98c1fa',Lagoon:'#88cae5',Orchid:'#d3a6ea',Rose:'#e7a9c1',Steel:'#b1bdd4'}
 export const appIcons={Graphite:'#16232A',Paper:'#f5f5f4',Harbor:'#a4c2ec',Umber:'#c3a483',Dusk:'#c0b7f2',Sage:'#99bea2'}
@@ -20,12 +21,12 @@ const nav=[['Bot','Agents'],['LayoutDashboard','Canvas'],['Brain','Brain'],['Sha
 export const destinations=nav.map(([,name])=>name)
 // The person's own notes, meetings and tasks. Drawn by the React section in ../mercury.
 export const mindViews={
-  notes:{icon:'FileText',label:'Notes',tabs:[['','Notes'],['vault','Vault']]},
+  notes:{icon:'FileText',label:'Notes',tabs:[['','Notes'],['vault','Vault'],['style','Writing style']]},
   meetings:{icon:'AudioLines',label:'Meetings'},
-  tasks:{icon:'ListChecks',label:'Tasks'},
-  graph:{icon:'Network',label:'Mind graph',tabs:[['','Graph'],['brain','Living brain'],['ask','Ask'],['canvas','Canvas']]},
+  tasks:{icon:'ListChecks',label:'Tasks',tabs:[['','Tasks'],['today','Today']]},
+  graph:{icon:'Network',label:'Mind graph',tabs:[['','Graph'],['brain','Living brain'],['ask','Ask'],['canvas','Canvas'],['recall','Recall']]},
   automations:{icon:'Repeat',label:'Automations',tabs:[['','Automations'],['alerts','Alerts']]},
-  connections:{icon:'Plug',label:'Connections',tabs:[['','Apps'],['models','Models'],['sign-in','Sign-in setup']]},
+  connections:{icon:'Plug',label:'Connections',tabs:[['','Apps'],['models','Models'],['sign-in','Sign-in setup'],['shares','Temporary shares']]},
   enterprise:{icon:'Building2',label:'Enterprise'}
 }
 // A server is the company itself, so it has no page for connecting to one.
@@ -47,6 +48,7 @@ export function applyTheme(prefs) {
   const html=document.documentElement
   html.dataset.look=prefs.look
   html.dataset.tint=prefs.tinted
+  applyLanguage(prefs.language||'English')
   const css=html.style
   css.setProperty('--scale',prefs.scale/100)
   css.setProperty('--accent',prefs.accent==='Default'?defaultAccent[prefs.look]:accents[prefs.accent])
@@ -76,22 +78,22 @@ function phoneButtons() {
     ib('Camera','Quick capture','phone-capture','','phone-only',18)
 }
 function top(listed) {
-  return `<header class="top" data-tauri-drag-region="deep">${listButton(listed)}${workspaceButton()}${button(`${icon('Search',14)}<span class="clip">Search or ask Mercury</span><kbd>⌘K</kbd>`,'search','','omni','aria-keyshortcuts="Meta+k Control+k"')}${s.offline?button(icon('WifiOff')+' Offline · Retry','retry','','btn danger'):''}${phoneButtons()}</header>`
+  return `<header class="top" data-tauri-drag-region="deep">${listButton(listed)}${workspaceButton()}${button(`${icon('Search',14)}<span class="clip">${h(tr('Search or ask Mercury'))}</span><kbd>⌘K</kbd>`,'search','','omni','aria-keyshortcuts="Meta+k Control+k"')}${s.offline?button(icon('WifiOff')+' Offline · Retry','retry','','btn danger'):''}${phoneButtons()}</header>`
 }
 function navigation() {
   return `<nav class="nav-rail" aria-label="Main">
     ${nav.map(([glyph,name])=>{
       const key=name.toLowerCase()
       const chosen=s.page===key || (key==='artifacts'&&s.page==='pages') || (key==='agents' && s.page==='rooms')
-      return ib(glyph,name,'go',key,selected(chosen),18,chosen?'aria-current="page"':'')
+      return ib(glyph,tr(name),'go',key,selected(chosen),18,chosen?'aria-current="page"':'')
     }).join('')}
-    ${ib('Waypoints','Mercury mind','go','mind',selected(s.page==='mind'),18,s.page==='mind'?'aria-current="page"':'')}
+    ${ib('Waypoints',tr('Mercury mind'),'go','mind',selected(s.page==='mind'),18,s.page==='mind'?'aria-current="page"':'')}
     ${ib('Sun','Today','go','today',selected(s.page==='today'),18,s.page==='today'?'aria-current="page"':'')}
     ${ib('Factory','Factory','go','factory',selected(s.page==='factory'),18,s.page==='factory'?'aria-current="page"':'')}
     ${ib('GitBranch','Code','go','code',selected(s.page==='code'),18,s.page==='code'?'aria-current="page"':'')}
     <div class="fill"></div>
-    ${ib('Bug','Report a problem','support','','',17)}
-    ${ib('Settings','Settings','go','settings/profile',selected(s.page==='settings'),17)}
+    ${ib('Bug',tr('Report a problem'),'support','','',17)}
+    ${ib('Settings',tr('Settings'),'go','settings/profile',selected(s.page==='settings'),17)}
     ${button(profile(),'profile','','ib','aria-label="Your profile" data-tip="Your profile" aria-haspopup="menu"')}
   </nav>`
 }
@@ -111,7 +113,7 @@ function postureBadge() {
 function statusBar() {
   // Agents, not tasks: one agent with two tasks is one agent at work.
   const work=working(), wait=waiting(), count=new Set(work.map(j=>j.agent)).size+Number(!!reading())+Number(codingReading())
-  return `<footer class="statusbar">${button(`<i class="dot ${count?'busy':''}"></i>${count} working`,'status','','quiet')}${wait.length?button(wait.length+(wait.length===1?' needs you':' need you'),'go','canvas','quiet'):''}<span class="fill"></span>${postureBadge()}${s.detached?button('Return dock','attach-dock','','quiet'):''}</footer>`
+  return `<footer class="statusbar">${button(`<i class="dot ${count?'busy':''}"></i>${count} ${h(tr('working'))}`,'status','','quiet')}${wait.length?button(wait.length+' '+h(tr(wait.length===1?'needs you':'need you')),'go','canvas','quiet'):''}<span class="fill"></span>${postureBadge()}${s.detached?button('Return dock','attach-dock','','quiet'):''}</footer>`
 }
 export const frame=(list,main,cls='')=>`${list?`<aside class="side-list ${cls}-list">${list}</aside>`:''}<main class="frame ${cls}" tabindex="-1" id="page">${main}</main>`
 export function shell(page,dock='') {
@@ -169,7 +171,7 @@ on('status',(_,el)=>{
     (codingReading()?row('Search',codingStatus(),'coding-chats'):'')
   menu(el,jobs+history||'<small>No agents working right now</small>'+row('LayoutDashboard','Open Canvas','go','canvas'),{above:true,width:250})
 })
-on('profile',(_,el)=>menu(el,`<small>${h(s.ws.actor)}</small>${row('UserRound','Profile','go','settings/profile')}${row('Palette','Appearance','go','settings/appearance')}${row('Laptop','Agent dock','go','settings/dock')}${row('CircleHelp','Keyboard shortcuts','shortcuts')}`,{above:true}))
+on('profile',(_,el)=>menu(el,`<small>${h(s.ws.actor)}</small>${row('UserRound',tr('Profile'),'go','settings/profile')}${row('Palette',tr('Appearance'),'go','settings/appearance')}${row('Laptop',tr('Agent dock'),'go','settings/dock')}${row('CircleHelp','Keyboard shortcuts','shortcuts')}`,{above:true}))
 on('diagnostics',async ()=>{
   const {files}=await api('diagnostics')
   dialog('Save diagnostics',`<p class="dialog-hint">These files go into one zip on this computer. Nothing is sent. The logs say when something went wrong and where in Mercury’s code, not what you wrote. Look inside before you share it.</p>
@@ -182,9 +184,9 @@ function searchable(q) {
     ['Software Factory','go','factory','Factory','Factory slide showcase kanban telemetry pipeline'],
     ['Code & Worktrees','go','code','GitBranch','Parallel git worktrees diffs terminal Orca T3'],
     ['Recall context','factory-inspector','open','Sparkles','Hindsight 4-way recall reflect contradictions memory context'],
-    ...destinations.map((v,i)=>[v,'go',v.toLowerCase(),nav[i][0]]),
+    ...destinations.map((v,i)=>[tr(v),'go',v.toLowerCase(),nav[i][0],...(tr(v)===v?[]:[v])]),
     ...mindShown().map(([k,v])=>[v.label,'go','mind/'+k,v.icon,'Mercury mind','Mercury mind']),
-    ...Object.values(shownSettings()).flatMap(group=>Object.entries(group).map(([k,v])=>[v,'go','settings/'+k,'Settings'])),
+    ...Object.values(shownSettings()).flatMap(group=>Object.entries(group).map(([k,v])=>[tr(v),'go','settings/'+k,'Settings',...(tr(v)===v?[]:[v])])),
     ['New room','room-form','','Plus'],['New agent','hire','','Plus','Hire an agent'],
     ['Quick capture','phone-capture','','Camera'],['Report a problem','support','','CircleHelp'],['Run setup again','setup-again','','Sparkles'],
     ...(s.ws.admin?[['Rename workspace','go','settings/workspace','Building2']]:[]),

@@ -140,6 +140,12 @@ pub fn finish(ctx: &Ctx, job: &mut Entry, status: &str, text: &str) -> Result<()
     }
     approval::left_undone(job, status);
     job.set("status", status).set("result", text).set("ended", now()).set("wait", "").set("phase", "done");
+    if status == "failed" {
+        let model = job.text("model").to_string();
+        let mode = job.text("permission").to_string();
+        let loc = job.text("location").to_string();
+        job.set("failureDetail", format!("{model} · {mode} · {loc}"));
+    }
     job.remove("claim");
     job.remove("run");
     let label = status[..1].to_uppercase() + &status[1..];
@@ -395,7 +401,7 @@ pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
         "delegatedBy": if delegated { &sender.id } else { "" },
         "model": model, "location": agent.text("location"), "effort": effort,
         "permission": ceiling, "configVersion": agent.version, "senderVersion": sender.version,
-        "phase": "plan", "status": "queued", "steps": [], "citations": [], "wait": "", "question": "",
+        "phase": "plan", "status": "queued", "ack": "On it", "steps": [], "citations": [], "wait": "", "question": "",
         "started": 0, "ended": 0, "answer": "", "result": "", "output": "", "proposal": null, "decision": "",
         "retryOf": options.retry, "handoff": send.handoff, "schedule": options.schedule,
     });
@@ -543,7 +549,7 @@ fn retry(ctx: &Ctx, data: Value) -> Result<Value> {
 pub struct Respond {
     pub id: String,
     pub version: i64,
-    /// `answer`, `approve`, `chat`, `always`, `deny`, `edit`, `forget` or `delete-room`.
+    /// `answer`, `approve`, `just_do_it`, `chat`, `always`, `deny`, `edit`, `forget` or `delete-room`.
     pub choice: String,
     #[serde(default)]
     pub text: String,
@@ -555,7 +561,7 @@ fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
     let mut p: Respond = input(data)?;
     p.text = p.text.trim().into();
     p.name = p.name.trim().into();
-    let known = ["answer", "approve", "chat", "always", "deny", "edit", "forget", "delete-room"].contains(&p.choice.as_str());
+    let known = ["answer", "approve", "just_do_it", "chat", "always", "deny", "edit", "forget", "delete-room"].contains(&p.choice.as_str());
     valid(known && p.text.chars().count() <= 50_000 && p.name.chars().count() <= 180, "Check your answer.")?;
     let mut job = ctx.at(&p.id, "job", p.version)?;
     if job.text("wait") == "room" {
@@ -647,10 +653,54 @@ pub(crate) fn record(ctx: &Ctx, job: &Entry, kind: &str, choice: &str) -> Result
     actions::add(ctx, &act)
 }
 
+/// Whether this card may switch its agent to Just do it: a plain local save that Just do it would
+/// have made anyway, asked for by the person in their own private chat. Words from elsewhere, work
+/// started by somebody or something else, and every card with rules of its own are refused.
+fn can_just_do_it(ctx: &Ctx, job: &Entry, agent: &Entry) -> bool {
+    let plain = hooks(job)
+        .iter()
+        .all(|h| h.choices.is_empty() && h.decide.is_none() && h.apply.is_none() && h.approved.is_none());
+    let other = ["room", "schedule", "delegatedBy", "handoff", "parentJob", "planJob", "pageTarget", "folderEvent",
+        "beside", "handedBy", "outsideWords", "readOutside", "toolCall", "modelCall", "run", "roomRequest",
+        "noteRequest", "noteTarget", "folderTarget", "revises", "ruled", "written", "boardRun", "outsideMessage",
+        "browser", "batchFrom"];
+    job.text("wait") == "approval"
+        && plain
+        && !other.iter().any(|key| job.has(key))
+        && job.scope == "private"
+        && job.owner == ctx.actor
+        && matches!(proposed(job), "page" | "draft" | "file" | "remember" | "brief")
+        && job.text("permission") == "Ask me first"
+        && agent.text("permission") == "Ask me first"
+        && agent.owner == ctx.actor
+        && agent.scope == "private"
+        && !agent.has("archived")
+        && agent.text(crate::agents::SEAT).is_empty()
+}
+
 /// Apply an approval or save an edited proposal. The worker performs the approved change later.
 pub(crate) fn decide(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
     let hooks = hooks(job);
     let special = hooks.iter().map(|h| h.choices).find(|c| !c.is_empty());
+    if p.choice == "just_do_it" {
+        valid(p.text.is_empty() && p.name.is_empty(), "Save edits before approving.")?;
+        let agent = validate_job(ctx, job)?.agent;
+        valid(
+            can_just_do_it(ctx, job, &agent),
+            "Just do it is only available for your own private agents on standard approvals.",
+        )?;
+        let changes = serde_json::Map::from_iter([("permission".to_string(), Value::from("Just do it"))]);
+        let raised = crate::agents::change(ctx, &agent.id, agent.version, changes)?;
+        // The change kept this card waiting. This run itself goes on no more freely than before.
+        *job = ctx.get(&job.id, "job")?;
+        job.set("configVersion", raised.version).set("senderVersion", raised.version);
+        step(job, &format!("Switched {} to Just do it", raised.text("name")), "Permission");
+        record(ctx, job, "approval", &p.choice)?;
+        decided(job, true);
+        job.set("decision", "approved").set("phase", "apply");
+        step(job, "Approved by the requester", "");
+        return Ok(());
+    }
     valid(
         matches!(job.text("wait"), "approval" | "draft")
             && special.unwrap_or(&["approve", "edit"]).contains(&p.choice.as_str()),

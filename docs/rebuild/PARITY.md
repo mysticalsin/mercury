@@ -137,7 +137,7 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | Accent | #settings/appearance | Default, Iris, Sky, Lagoon, Orchid, Rose, Steel, focus and active tint | done | settings.test.ts: "applies each Look, accent, app icon, agent colour and text size at once" |
 | Icon | #settings/appearance | Six choices, Graphite, Paper, Harbor, Umber, Dusk, Sage | done | settings.test.ts: "applies each Look, accent, app icon, agent colour and text size at once" |
 | Sizing | #settings/appearance | Their own or Tinted, Smaller, Default, Larger, Largest scales 90/100/110/125, sample | done | settings.test.ts: "applies each Look, accent, app icon, agent colour and text size at once" |
-| Language | #settings/appearance | Automatic English, menu and assistant language | done | settings.test.ts: "applies each Look, accent, app icon, agent colour and text size at once" |
+| Language | #settings/appearance | Automatic English, menu and assistant language | partly | i18n.test.ts: 20 languages, Arabic and Hebrew right to left; shell.test.ts: "applies the chosen language to navigation and direction". English until chosen. Missing: only main navigation and Settings names are translated; the assistant's language is not set here. |
 | Notify | #settings/notifications | Pause, notch link, Mac banners, content, quiet hours, count, open OS settings | done | settings.test.ts: "pauses notifications for an hour"; "sets what every agent and one agent may interrupt for"; native-main.test.ts: "opens macOS notification settings from Check access" |
 | Levels | #settings/notifications | Every agent and overrides, Everything, Needs you, Nothing, sound preview, finish and send sounds | done | settings.test.ts: "sets what every agent and one agent may interrupt for" |
 | Devices | #settings/devices | Startup, stay awake, quit warning, permissions status and recheck, updates, storage, phone, signed-in devices | partly | settings.test.ts: "measures storage again"; "lists signed-in copies"; native-main.test.ts: "sets up this computer and asks macOS for access". Missing: updates and phone (no updater, no hosted service). |
@@ -309,7 +309,7 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | PlanCheck | #settings/plans | OpenCode checking → free warning, Ollama, Copilot sign in, Zen, Go, model list, browser and disconnect | partly | Free models note, Ollama check and model list. Missing: Copilot sign in, Zen, Go, browser sign in and disconnect. |
 | PlanKey | #settings/plans | Add key → empty field, Get a key, Cancel and disabled Save for OpenAI. Anthropic, Gemini, OpenRouter, xAI, Groq, DeepSeek and Mistral rows | partly | Plans lists the providers; keys are entered under Mind, Models. Missing: per provider row with Get a key. |
 | PlanAccounts | #settings/plans | Signed-out ChatGPT plan, Default, ellipsis, Add account, Disconnect, Codex host and Remove | missing | The sheet says no account is connected. No accounts can be added. |
-| PlanInstall | #settings/plans | Claude Code, Antigravity CLI and Grok Build, setup and install or use another installation | missing | The sheet says it cannot install or update these programs. |
+| PlanInstall | #settings/plans | Claude Code, Antigravity CLI and Grok Build, setup and install or use another installation | missing | The sheet says it cannot install or update these programs. The Grok Build and Antigravity adapters dropped by a5a6145d used commands those programs do not have, so they were not restored. |
 | Usage | #agents/usage | UTC seven-day chart, zero credits with two runs, Chats, payer and hover highlight | partly | no credits or payer |
 | ModelFilter | #agents/settings | Typing narrows model rows, clear search icon, Save disabled with no selection, Cancel | done | agents.test.ts: "the model sheet searches, shows three then all, and saves only a change" |
 | AgentNext | #agents/settings | Local plan change applies on next run. Chat override wins. Permission explains exceptions | code only |  |
@@ -507,24 +507,38 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 
 ## Mercury 0.2.0 features from the owner’s Field Guide
 
-Their source code is not on `main`, so these are built from the guide.
+Merge a5a6145d dropped the first implementation of these. What `main` had not built since is restored as tabs inside the existing places. Rows still `open` were not assessed in that restore.
 
 | ID | Where | What must work | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| G-Today | #mind/today | Today view with My day, Urgent tasks and Meetings first; suggested actions open their source and become a reviewed task | open | |
-| G-Orb | everywhere | Drop orb: type, photo, camera, voice note, link or file up to 10 MB, with a destination review before saving | missing | No drop orb. |
+| G-Today | #mind/tasks/today | Today view with My day, Urgent tasks and Meetings first; suggested actions open their source and become a reviewed task | partly | field_guide.test.tsx: "G-Today: captures a to-do and opens a recent note". Quick capture, focus to-dos, recent notes, recap. Missing: a meetings list, and turning a suggestion into a reviewed task. |
+| G-Orb | #mind | Drop orb: type, photo, camera, voice note, link or file up to 10 MB, with a destination review before saving | partly | field_guide.test.tsx: "G-Orb: stages capture for destination review, rejects files over 10 MB, and saves only on confirm". Missing: camera and voice note; it shows inside Mercury mind only. |
 | G-Cortex | #mind/graph | 3D map with orbit, pan and focus, plus Network and List; each link says whether it comes from Markdown, a mention, similar text or timing; confirm a suggested link | open | |
 | G-Ask | #mind/ask | Answers with numbered sources, and Draft task or Draft note that needs a confirm | open | |
-| G-Recall | #mind/recall | Recall search with filters and adjustable weights; live briefs save the question and filters, never the answer; exclude a note from recall | open | |
+| G-Recall | #mind/graph/recall | Recall search with filters and adjustable weights; live briefs save the question and filters, never the answer; exclude a note from recall | partly | field_guide.test.tsx: "G-Recall: ranks by the chosen weights and shows nothing for a search without hits". Missing here: filters, live briefs and excluding a note. |
 | G-Hold | system | Hold to talk: quick note, insert into a field, or to-do draft; Escape cancels; failed saves keep the text for retry; shortcuts can be changed | missing | No hold to talk. |
-| G-Listen | #mind/listen | Live dictation with a consent box, transcript import (VTT, SRT, TXT, Markdown), playback of notes, review before saving | open | |
-| G-Style | #mind/voice | Writing style profile from up to 12 of the person’s own notes; Adapt draft | open | |
+| G-Listen | #mind/meetings | Live dictation with a consent box, transcript import (VTT, SRT, TXT, Markdown), playback of notes, review before saving | partly | Covered by main's own code: workspace-core/src/transcript.rs (WebVTT, SRT), meeting-typed.test.tsx: "adds a transcript file below the typed notes and never takes them away", read-aloud.test.tsx. The consent box and the review step were not assessed. |
+| G-Style | #mind/notes/style | Writing style profile from up to 12 of the person’s own notes; Adapt draft | done | local-brain-server/tests/field_guide.rs: g_style_and_g_share_work_end_to_end_and_protect_locked_notes; field_guide.test.tsx: "G-Style: excludes locked notes from profile selection and adapts drafts locally". Edits are rule based. |
 | G-Assistant | system | Mac assistant, off by default: wake name, listen once, preview, confirm or discard, undo, 30-second expiry, action history | missing | No wake name or spoken assistant. |
 | G-Sync | #mind/connections | Background sync for Mail, Calendar, Notes, Reminders, Safari, Things, Messages, watched folders and exports, with an interval, pause and disconnect | open | |
-| G-Share | #settings/connections | Temporary read access to up to eight chosen notes for one named client, expiring within 15 minutes | missing | No temporary, per client access to chosen notes. |
+| G-Share | #mind/connections/shares | Temporary read access to up to eight chosen notes for one named client, expiring within 15 minutes | done | local-brain-server/tests/field_guide.rs: g_style_and_g_share_work_end_to_end_and_protect_locked_notes; crew/launch.rs: the_vault_answers_only_the_signed_in_app; adversarial_swarm.rs: swarm_3_onprem_refuses_vault_switch_and_gshare_stays_vault_pinned; field_guide.test.tsx: "G-Share: ...". Desktop only. |
 | G-CLI | #mind/tools | Run a local program or stdio MCP tool with an approval for every launch and exact inputs shown | open | |
 | G-Enterprise | #mind/enterprise | Inspect locally, cloud privacy preview, submit or discard each department copy, submission history | open | |
 | G-Canvas | #mind/canvas | GenUI Canvas and View together for selected people or projects | open | |
+
+## Agently 0.1.61 to 0.1.65
+
+Restored after merge a5a6145d dropped them.
+
+| ID | Where | What must work | Status | Evidence |
+| --- | --- | --- | --- | --- |
+| A-CommandSafety | engine | Read-only command check, sensitive paths, per-folder always-allow rules for project scripts | code only | decisions.rs: always_allow_folder_scripts_reset_after_chat_taint_and_can_be_removed. Commands are off in what ships, so no rule can be added. Where they are on, only main's fingerprinted allowances (computer/allow.rs) let a command run. |
+| A-Taint | engine | A chat that read outside or Brain content is marked, and always-allow rules stop matching there | code only | decisions.rs: always_allow_folder_scripts_reset_after_chat_taint_and_can_be_removed. main's own reset for chat allowances (computer::outside) is unchanged. |
+| A-JustDoIt | #agents | One press saves a proposal and sets the agent to Just do it | partly | decisions.rs: just_do_it_approval_upgrades_owned_private_agent_and_refuses_rooms_and_destructive_cards; shell.test.ts: "acknowledges a run, details a failure and offers Just do it only on a plain private save". Offered on plain local saves in a private chat only, not on model tool calls. |
+| A-Ack | #agents | "On it" while a run starts, and model, permission and place on a failure | done | decisions.rs: just_do_it_approval_upgrades_owned_private_agent_and_refuses_rooms_and_destructive_cards, sticky_last_model_prefills_new_side_chats_and_failures_record_detail; shell.test.ts |
+| A-StickyModel | #agents | A new chat starts with the model last picked | done | main's own member setting; decisions.rs: sticky_last_model_prefills_new_side_chats_and_failures_record_detail |
+| A-ToolOutput | engine | Tool and MCP output up to 65,536 characters | done | tool_protocol.rs: a_tool_reply_holds_up_to_65536_characters |
+| A-CommandSecrets | #settings/secrets | Secrets for commands that agents never see | partly | main's Settings, Secrets covers keys for calls. The dropped command vault had nothing that used its values, and commands are off. |
 
 ## Hover, voice and look
 
@@ -532,7 +546,7 @@ Their source code is not on `main`, so these are built from the guide.
 | --- | --- | --- | --- | --- |
 | H-Control | system | Control the desktop by voice or text through hover: find the control, check the action, ask before anything risky, show what changed | partly | Typed Hover requests, checked before they act (local-brain-server/tests/crew/hover.rs). Missing: voice. |
 | H-Private | system | Hover never reads password managers, private browser windows or locked notes, and stops at once when told | done | local-brain-server/tests/crew/hover.rs: private_places_and_protected_fields_are_never_read_or_touched, editors_password_settings_and_more_web_vaults_are_not_read, stop_and_off_end_a_waiting_request_at_once |
-| H-Speak | everywhere | Spoken answers: Mercury reads a reply aloud, with stop and voice choice | missing | Replies are not read aloud. |
+| H-Speak | #mind/graph/ask | Spoken answers: Mercury reads a reply aloud, with stop and voice choice | partly | field_guide.test.tsx: "H-Speak: strips Markdown, persists voice choice, and toggles Speak / Stop on assistant replies with a local voice only". Missing: replies in agent chats. |
 | H-Dictate | system | Dictation into any app through the same speech engine as Hold to talk | missing | Dictation works inside Mercury only. |
 | H-All | #settings and system | Every other hover feature works from Mercury: research, image making, workflows, shopping help, connections, phone companion pairing, action trace | partly | Hover page says which features are not there: research, image making, workflows, shopping, phone pairing. |
 | D-Palette | everywhere | Dark background and grays from the current Mercury palette on the reference layout | code only | contrast.test.ts checks readable words; the match to the reference layout needs eyes. |

@@ -202,6 +202,9 @@ fn lookup(ctx: &Ctx, job: &mut Entry, scope: &Scope, query: &str) -> Result<Vec<
         let excerpt = hit.as_object_mut().and_then(|h| h.shift_remove("excerpt")).unwrap_or_default();
         texts.push(format!("{}\n{}", recall::heading(i + 1, hit), excerpt.as_str().unwrap_or("")));
     }
+    if !found.is_empty() {
+        crate::command_safety::mark_tainted(job, "brain");
+    }
     step(job, &format!("{} matching approved sources", found.len()), "Brain");
     readers::seen_items(ctx, job, &found)?;
     job.set("citations", found);
