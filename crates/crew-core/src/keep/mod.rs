@@ -366,7 +366,8 @@ pub fn make(store: &Store, now: i64) -> Result<PathBuf> {
                 // It was written, so a question about this folder was answered with yes. That holds
                 // for the daily backup too.
                 state.cloud_yes |= in_cloud(folder) && guard::policy::on_device_only(store.config.root().as_deref());
-                prune(folder, &state.id, None);
+                // The one just made stays, also when a later one was written while it waited for its turn.
+                prune(folder, &state.id, &[target.file_name().and_then(|name| name.to_str()).unwrap_or_default()]);
             }
         }
         Err(error) => state.problem = error.message.clone(),
@@ -422,8 +423,8 @@ pub fn archives(folder: &Path) -> Vec<Archive> {
 }
 
 /// Removes this computer's backups that are no longer the newest of one of the last seven days or
-/// four weeks with a backup.
-fn prune(folder: &Path, id: &str, spare: Option<&std::ffi::OsStr>) {
+/// four weeks with a backup. Those named in `spare` stay.
+fn prune(folder: &Path, id: &str, spare: &[&str]) {
     let (mut days, mut weeks) = (BTreeSet::new(), BTreeSet::new());
     for archive in archives(folder) {
         let name = archive.file.file_name().and_then(|name| name.to_str()).unwrap_or_default();
@@ -434,7 +435,7 @@ fn prune(folder: &Path, id: &str, spare: Option<&std::ffi::OsStr>) {
         let week = made.iso_week();
         let of_day = days.len() < DAYS && days.insert(made.date());
         let of_week = weeks.len() < WEEKS && weeks.insert((week.year(), week.week()));
-        if of_day || of_week || (spare.is_some() && archive.file.file_name() == spare) {
+        if of_day || of_week || spare.contains(&name) {
             continue;
         }
         let mut start = [0u8; 8];

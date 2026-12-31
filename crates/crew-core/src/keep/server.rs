@@ -515,8 +515,8 @@ pub fn make_with_room(data: &Path, master: &str, now: i64, free: Option<u64>) ->
             state.newest = Some(made.clone());
             state.problem.clear();
             remember(data, &gone(data)?)?;
-            let good = std::ffi::OsString::from(&state.good);
-            prune(&folder(data), &state.id, (!state.good.is_empty()).then_some(good.as_os_str()));
+            // The one just made stays, also when a later one was written while it waited for its turn.
+            prune(&folder(data), &state.id, &[&state.good, &made.name]);
         }
         Err(error) => state.problem = error.message.clone(),
     }
