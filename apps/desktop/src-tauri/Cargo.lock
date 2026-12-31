@@ -6734,6 +6734,8 @@ dependencies = [
  "directories",
  "flate2",
  "pdf-extract",
+ "quick-xml 0.42.0",
+ "regex",
  "ring",
  "rusqlite",
  "rustix",
@@ -6743,6 +6745,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "unicode-normalization",
+ "url",
  "uuid",
  "zip",
 ]
