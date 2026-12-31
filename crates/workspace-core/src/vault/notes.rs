@@ -453,6 +453,20 @@ impl WorkspaceVault {
         self.put_note(&note)
     }
 
+    pub fn exclude_from_recall(&self, id: &str, excluded: bool, version: Option<&str>) -> Result<NoteItem> {
+        self.change_note(id, version, |note| {
+            if note.locked {
+                return invalid("Unlock this note before changing Recall.");
+            }
+            if excluded {
+                note.extra.insert("exclude_from_recall".into(), serde_yaml_ng::Value::Bool(true));
+            } else {
+                note.extra.remove("exclude_from_recall");
+            }
+            Ok(())
+        })
+    }
+
     pub fn pin_note(&self, id: &str, pinned: bool) -> Result<NoteItem> {
         self.change_note(id, None, |note| {
             note.pinned = pinned;

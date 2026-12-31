@@ -837,6 +837,31 @@ describe("Mercury section", () => {
     expect(screen.getByText(/Recall weights/i)).toBeInTheDocument();
   });
 
+  it("narrows Recall before ranking and keeps the selected filters with the question", async () => {
+    answer({ "POST /api/views": () => ({ ok: true }) });
+    open("graph/recall");
+    const root = within(await screen.findByTestId("lb-recall-view"));
+    const select = (label: string, value: string) => fireEvent.change(root.getByLabelText(label), { target: { value } });
+    select("Source", "apple_notes");
+    expect(root.getByText("DORA Margin Guardrail")).toBeInTheDocument();
+    expect(root.queryByText("Frankfurt Bank RFP Strategy")).toBeNull();
+    select("Folder", "Sales & Bids");
+    expect(root.getByText(/No matching unlocked/)).toBeInTheDocument();
+    select("Folder", "Notes");
+    select("Tag", "dora");
+    select("Updated from", "2026-12-13");
+    expect(root.getByText(/No matching unlocked/)).toBeInTheDocument();
+    select("Updated from", "2026-12-12");
+    select("Updated through", "2026-12-12");
+    expect(root.getByText("DORA Margin Guardrail")).toBeInTheDocument();
+    select("Search Recall", "dora");
+    fireEvent.click(root.getByRole("button", { name: "Save live brief" }));
+    await waitFor(() => expect(sent("/api/views")[0]).toEqual({
+      title: "dora", prompt: "dora", lens: "brief",
+      filters: { source: "apple_notes", folder: "Notes", tag: "dora", from: "2026-12-12", to: "2026-12-12" },
+    }));
+  });
+
   it("opens the Living brain, lights what a search finds and remembers the motion setting", async () => {
     open("graph/brain");
     expect(await screen.findByTestId("lb-brain-studio")).toBeInTheDocument();
@@ -1361,6 +1386,30 @@ describe("Mercury section", () => {
     beforeEach(() => {
       stored = note;
       answer({ "GET /api/overview": () => ({ ...MOCK_OVERVIEW, notes: [stored, ...others] }) });
+    });
+
+    it("keeps excluded notes editable while removing them from Recall", async () => {
+      answer({
+        "POST /api/notes/note-dora/recall": (init) => {
+          const { excluded } = JSON.parse(String(init?.body));
+          stored = { ...note, properties: { exclude_from_recall: String(excluded) } };
+          return { ok: true, note: stored };
+        },
+      });
+      const host = open("notes");
+      const toggle = await screen.findByRole("switch", { name: "Exclude from Recall" });
+      fireEvent.click(toggle);
+      await waitFor(() => expect(toggle).toBeChecked());
+      expect(page()).toHaveValue(note.body);
+      act(() => host.go("graph/recall"));
+      const root = within(await screen.findByTestId("lb-recall-view"));
+      expect(root.queryByText(note.title)).toBeNull();
+      act(() => host.go("notes"));
+      const again = await screen.findByRole("switch", { name: "Exclude from Recall" });
+      expect(again).toBeChecked();
+      fireEvent.click(again);
+      await waitFor(() => expect(again).not.toBeChecked());
+      expect(sent("/api/notes/note-dora/recall")).toEqual([{ excluded: true }, { excluded: false }]);
     });
 
     it("keeps its words when the note changes on disk, and while another page is open", async () => {
@@ -2167,8 +2216,12 @@ describe("Mercury section", () => {
     const reply = { id: "m2", role: "assistant", text: "The fee is 40 euros [1].", createdAt: "2026-12-20T09:00:00Z", toolCalls: [], citations: [{ index: 1, kind: "note", id: "note-rfp", title: "Frankfurt Bank RFP Strategy", source: "Notes", excerpt: "" }] };
     const thread = { id: "chat_1", title: "What is the fee?", messages: [{ id: "m1", role: "user", text: "What is the fee?", createdAt: reply.createdAt, citations: [], toolCalls: [] }, reply] };
 
-    it("keeps an answer as a note with its sources, or as a brief that asks again only on Update", async () => {
+    it("keeps an answer as a note with its sources, or as a live question that runs on every open", async () => {
+      let searches = 0;
       answer({
+        "GET /api/search?q=What+is+the+fee%3F&brief=true": () => ({
+          results: [{ kind: "note", id: "note-rfp", title: "Frankfurt Bank RFP Strategy", snippet: String(++searches) }],
+        }),
         "GET /api/agent/threads": () => ({ threads: [thread] }),
         "GET /api/overview": () => ({ ...MOCK_OVERVIEW, saved_views: [{ id: "view-9", slug: "fee", title: "What is the fee?", prompt: "What is the fee?", lens: "brief", created: reply.createdAt, thread: "chat_1" }] }),
         "POST /api/notes": () => ({ ok: true, note: { id: "n9", title: "What is the fee?" } }),
@@ -2183,14 +2236,19 @@ describe("Mercury section", () => {
       expect(sent("/api/notes")[0].body).toContain("The fee is 40 euros");
       fireEvent.click(screen.getByRole("button", { name: "Keep as brief" }));
       await waitFor(() => expect(sent("/api/views")).toHaveLength(1));
-      expect(sent("/api/views")[0]).toMatchObject({ lens: "brief", prompt: "What is the fee?", thread: "chat_1" });
+      expect(sent("/api/views")[0]).toEqual({ title: "What is the fee?", lens: "brief", prompt: "What is the fee?", filters: {} });
       const brief = screen.getByRole("article", { name: "What is the fee?" });
-      expect(brief).toHaveTextContent("Answered December 20, 2026");
+      expect(brief).not.toHaveTextContent(reply.text);
+      expect(searches).toBe(0);
+      for (const count of [1, 2]) {
+        fireEvent.click(within(brief).getByRole("button", { name: "Open brief" }));
+        expect(await within(brief).findByText(String(count))).toBeInTheDocument();
+        fireEvent.click(within(brief).getByRole("button", { name: "Close brief" }));
+      }
+      expect(searches).toBe(2);
       expect(sent("/api/agent/ask")).toHaveLength(0);
-      fireEvent.click(within(brief).getByRole("button", { name: "Update" }));
-      await waitFor(() => expect(sent("/api/views")).toHaveLength(2));
-      expect(sent("/api/agent/ask")).toHaveLength(1);
-      expect(sent("/api/views")[1].thread).toBe("chat_2");
+      expect(sent("/api/views")).toHaveLength(1);
+      expect(sent("/api/agent/threads/chat_1")).toHaveLength(0);
     });
 
     it("writes no note for a file that is refused", async () => {

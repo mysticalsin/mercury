@@ -38,6 +38,28 @@ pub struct GenUiDocument {
     pub blocks: Vec<GenUiBlock>,
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecallFilters {
+    pub source: String,
+    pub folder: String,
+    pub tag: String,
+    pub from: String,
+    pub to: String,
+}
+
+impl RecallFilters {
+    pub fn matches(&self, note: &NoteItem) -> bool {
+        let date = note.updated.get(..10).unwrap_or_default();
+        note.recallable()
+            && (self.source.is_empty() || note.source_app.as_ref() == Some(&self.source))
+            && (self.folder.is_empty() || note.folder == self.folder)
+            && (self.tag.is_empty() || note.tags.contains(&self.tag))
+            && (self.from.is_empty() || date >= self.from.as_str())
+            && (self.to.is_empty() || date <= self.to.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedView {
     pub id: String,
@@ -46,9 +68,9 @@ pub struct SavedView {
     pub prompt: String,
     pub lens: String,
     pub created: String,
-    /// For a brief: the chat that holds its newest answer.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub thread: String,
+    // Legacy thread pointers are ignored on read and disappear on the next save.
+    #[serde(default)]
+    pub filters: RecallFilters,
 }
 
 pub struct VaultSnapshot<'a> {

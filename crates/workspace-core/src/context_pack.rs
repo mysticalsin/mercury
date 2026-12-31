@@ -455,7 +455,7 @@ impl RetrievalGraph {
         let mut people_keys: HashSet<String> = HashSet::new();
 
         // 1. Collect all unlocked visible nodes in O(N).
-        let unlocked_notes: Vec<&NoteItem> = notes.iter().filter(|n| !n.locked).collect();
+        let unlocked_notes: Vec<&NoteItem> = notes.iter().filter(|n| n.recallable()).collect();
         for n in &unlocked_notes {
             let mut given: Vec<(String, &'static str)> = n.department.iter().map(|d| (d.clone(), "Department")).collect();
             let tagged = |words: &[&str]| n.tags.iter().any(|t| words.iter().any(|w| t.eq_ignore_ascii_case(w)));

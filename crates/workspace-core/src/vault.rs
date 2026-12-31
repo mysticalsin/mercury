@@ -1173,7 +1173,7 @@ impl WorkspaceVault {
                 let _ = self.index_file(rel, Some(&item));
                 match item {
                     Item::Note(n) => {
-                        if n.locked
+                        if !n.recallable()
                             || !self.chosen_here(&n)
                             || self.closed_here().is_some_and(|closed| closed.note(&n))
                         {
@@ -1854,11 +1854,11 @@ impl WorkspaceVault {
     // ---- Views and skills ----
 
     pub fn save_view(&self, title: &str, prompt: &str, lens: &str) -> Result<SavedView> {
-        self.keep_view(title, prompt, lens, "")
+        self.keep_view(title, prompt, lens, Default::default())
     }
 
-    /// Saving the same question again renews its view. `thread` is the chat a brief reads.
-    pub fn keep_view(&self, title: &str, prompt: &str, lens: &str, thread: &str) -> Result<SavedView> {
+    /// The same question may be kept separately for different sets of notes.
+    pub fn keep_view(&self, title: &str, prompt: &str, lens: &str, filters: crate::genui::RecallFilters) -> Result<SavedView> {
         let title = title.trim();
         if title.is_empty() {
             return invalid("Give the view a title.");
@@ -1866,12 +1866,12 @@ impl WorkspaceVault {
         let _lock = self.lock()?;
         let base = Some(crate::slugify(title)).filter(|s| !s.is_empty()).unwrap_or_else(|| "view".into());
         let free = |slug: &String| !self.root.join(format!("Views/{slug}.yaml")).exists();
-        let same = self.load_saved_views().into_iter().find(|v| v.prompt == prompt.trim() && (v.lens == "brief") == (lens == "brief"));
+        let same = self.load_saved_views().into_iter().find(|v| v.prompt == prompt.trim() && v.filters == filters && (v.lens == "brief") == (lens == "brief"));
         let next = || std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}"))).find(free).expect("an endless range");
         let slug = same.as_ref().map_or_else(next, |v| v.slug.clone());
         let view = SavedView {
             id: same.map_or_else(|| new_id("view"), |v| v.id),
-            thread: thread.to_string(),
+            filters,
             slug: slug.clone(),
             title: title.to_string(),
             prompt: prompt.trim().to_string(),
@@ -2110,7 +2110,7 @@ impl Files {
 /// What search may know about a file. Nothing at all for a locked note.
 fn doc_of(item: &Item) -> Option<Doc> {
     Some(match item {
-        Item::Note(n) if n.locked => return None,
+        Item::Note(n) if !n.recallable() => return None,
         Item::Note(n) => Doc {
             kind: "note",
             id: n.id.clone(),
@@ -2239,6 +2239,45 @@ pub(crate) mod tests {
 
     fn text(vault: &WorkspaceVault, rel: &str) -> String {
         fs::read_to_string(vault.root().join(rel)).unwrap()
+    }
+
+    #[test]
+    fn recall_exclusion_round_trips_and_never_edits_a_lock() {
+        let (dir, vault) = vault();
+        let note = write(&vault, "Plan", "quinceplum");
+        vault.sync_index().unwrap();
+        let hidden = vault.exclude_from_recall(&note.id, true, Some(&note.version)).unwrap();
+        assert!(!hidden.recallable());
+        assert!(text(&vault, &note.path).contains("exclude_from_recall: true"));
+        assert!(vault.search("quinceplum", 10).is_empty());
+        drop(vault);
+        let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
+        assert!(vault.load_notes().iter().any(|n| n.id == note.id && !n.recallable()));
+        assert!(vault.exclude_from_recall(&note.id, false, Some(&note.version)).is_err());
+        assert!(vault.exclude_from_recall(&note.id, false, Some(&hidden.version)).unwrap().recallable());
+        assert_eq!(vault.search("quinceplum", 10).len(), 1);
+        vault.lock_note(&note.id, "long passphrase").unwrap();
+        let before = text(&vault, &note.path);
+        assert!(vault.exclude_from_recall(&note.id, true, None).is_err());
+        assert_eq!(text(&vault, &note.path), before);
+    }
+
+    #[test]
+    fn live_brief_reads_old_questions_and_keeps_only_the_query() {
+        let (_dir, vault) = vault();
+        let view = vault.save_view("Plan", "What changed?", "brief").unwrap();
+        let path = format!("Views/{}.yaml", view.slug);
+        let legacy = format!("{}thread: chat_1\n", text(&vault, &path));
+        fs::write(vault.root().join(&path), legacy).unwrap();
+        let old = vault.load_saved_views().into_iter().find(|v| v.id == view.id).unwrap();
+        assert_eq!(old.prompt, view.prompt);
+        assert_eq!(vault.save_view(&old.title, &old.prompt, "brief").unwrap().id, old.id);
+        let saved = text(&vault, &path);
+        assert!(!saved.contains("thread:") && !saved.contains("answer:"));
+        let filters = crate::genui::RecallFilters { tag: "review".into(), ..Default::default() };
+        let other = vault.keep_view(&old.title, &old.prompt, "brief", filters.clone()).unwrap();
+        assert_ne!(old.id, other.id);
+        assert!(vault.load_saved_views().iter().any(|v| v.id == other.id && v.filters == filters));
     }
 
     #[test]

@@ -99,7 +99,7 @@ fn stem(path: &str) -> &str {
 
 fn says(raw: &str, path: &str) -> impl PartialEq + use<> {
     let n = parse_note(path, stem(path), raw, Default::default);
-    (n.title, n.folder, n.category, n.tags, n.aliases, n.pinned, (n.department, n.author, n.attachments.len(), n.body.trim().to_string()))
+    (n.recallable(), n.title, n.folder, n.category, n.tags, n.aliases, n.pinned, (n.department, n.author, n.attachments.len(), n.body.trim().to_string()))
 }
 
 /// `raw` with its line about the folder saying `folder`, when it says another one.

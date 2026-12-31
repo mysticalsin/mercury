@@ -552,6 +552,16 @@ export function NotesStudio({
     }
   };
 
+  const changeRecall = async (note: NoteItem, excluded: boolean) => {
+    try {
+      const res = await client.excludeFromRecall(note, excluded);
+      carry(store, note, res.note);
+      onRefresh();
+    } catch (error) {
+      say(error instanceof Error ? error.message : "Could not change Recall.");
+    }
+  };
+
   const togglePin = async () => {
     if (!active || isNew) return;
     try {
@@ -1112,6 +1122,14 @@ export function NotesStudio({
                   >
                     <Pin size={13} />
                   </button>
+                  {!rawActive.locked && (
+                    <label className="btn ghost sm">
+                      <input type="checkbox" role="switch"
+                        checked={rawActive.properties?.exclude_from_recall?.toLowerCase() === "true"}
+                        onChange={(event) => void changeRecall(rawActive, event.target.checked)} />
+                      Exclude from Recall
+                    </label>
+                  )}
                   {rawActive.locked || sealed ? null : <ReadAloud key={rawActive.id} say={say} text={`${title}\n${body}`} />}
                   {rawActive.locked ? null : (
                     <button

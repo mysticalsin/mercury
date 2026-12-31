@@ -1,39 +1,40 @@
-import { useState } from "react";
-import { client, type ChatThread, type SavedView } from "../api/client";
+import { useEffect, useState } from "react";
+import { client, type NoteItem, type SavedView, type SearchHit } from "../api/client";
+import { matchesRecall } from "./RecallFilters";
 
 interface BriefsProps {
   briefs: SavedView[];
-  threads: ChatThread[];
-  /** Notes that are locked now: an answer that quotes one is not shown. */
-  locked: Set<string>;
-  includeEnterprise: boolean;
-  onThreads: (change: (threads: ChatThread[]) => ChatThread[]) => void;
+  notes: NoteItem[];
   onRefresh: () => void;
   say: (msg: string) => void;
 }
 
-/** Questions the person keeps, each with its newest answer. A model is asked again only on Update. */
-export function Briefs({ briefs, threads, locked, includeEnterprise, onThreads, onRefresh, say }: BriefsProps) {
-  const [busy, setBusy] = useState("");
-  if (!briefs.length) return null;
+// Unmount on close. Opening again always retrieves fresh passages without creating a chat.
+function LiveResults({ brief, notes }: { brief: SavedView; notes: NoteItem[] }) {
+  const [hits, setHits] = useState<SearchHit[]>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let current = true;
+    client.search(brief.prompt, brief.filters, true).then(
+      ({ results }) => { if (current) setHits(results); },
+      (reason) => { if (current) setError(reason instanceof Error ? reason.message : "Could not open this brief."); },
+    );
+    return () => { current = false; };
+  }, [brief.prompt, brief.filters]);
+  if (error) return <p role="alert">{error}</p>;
+  if (!hits) return <p role="status">Searching…</p>;
+  const visible = hits.filter((hit) => hit.kind !== "note"
+    ? !Object.values(brief.filters ?? {}).some(Boolean)
+    : notes.some((note) => note.id === hit.id && matchesRecall(note, brief.filters ?? {})));
+  if (!visible.length) return <p>No matching memories found.</p>;
+  return <ul>{visible.map((hit) => (
+    <li key={`${hit.kind}:${hit.id}`}><strong>{hit.title}</strong><p>{hit.snippet}</p></li>
+  ))}</ul>;
+}
 
-  const update = async (brief: SavedView) => {
-    setBusy(brief.id);
-    try {
-      const res = await client.askMind({ prompt: brief.prompt, includeEnterprise });
-      await client.saveView(brief.title, brief.prompt, "brief", res.thread.id);
-      const old = threads.find((t) => t.id === brief.thread);
-      // The chat that held the older answer goes, unless the person went on talking in it.
-      const spent = old && old.messages.length <= 2 ? old.id : null;
-      if (spent) await client.deleteThread(spent);
-      onThreads((now) => [res.thread, ...now.filter((t) => t.id !== res.thread.id && t.id !== spent)]);
-      onRefresh();
-    } catch (ex) {
-      say(ex instanceof Error ? ex.message : "The brief could not be updated. Try again.");
-    } finally {
-      setBusy("");
-    }
-  };
+export function Briefs({ briefs, notes, onRefresh, say }: BriefsProps) {
+  const [open, setOpen] = useState("");
+  if (!briefs.length) return null;
 
   const remove = async (brief: SavedView) => {
     try {
@@ -47,35 +48,18 @@ export function Briefs({ briefs, threads, locked, includeEnterprise, onThreads, 
   return (
     <section className="panel-card" aria-label="Briefs">
       <h2 className="panel-title">Briefs</h2>
-      {briefs.map((brief) => {
-        const reply = threads.find((t) => t.id === brief.thread)?.messages.filter((m) => m.role !== "user").pop();
-        const held = reply?.citations?.some((c) => c.kind === "note" && locked.has(c.id));
-        return (
-          <article key={brief.id} aria-label={brief.prompt} style={{ marginTop: 12 }}>
-            <strong style={{ overflowWrap: "anywhere" }}>{brief.prompt}</strong>
-            {reply ? (
-              <div style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-                Answered {new Date(reply.createdAt).toLocaleDateString("en-US", { day: "numeric", month: "long", year: "numeric" })}
-              </div>
-            ) : null}
-            <p style={{ margin: "4px 0", fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-              {held
-                ? "This answer quotes a note that is locked now. Press Update for a new one."
-                : reply
-                  ? reply.text.replace(/\*\*/g, "")
-                  : "The chat that held this answer is gone. Press Update for a new one."}
-            </p>
-            <div style={{ display: "flex", gap: 6 }}>
-              <button type="button" className="btn sm" disabled={Boolean(busy)} onClick={() => void update(brief)}>
-                {busy === brief.id ? "Updating…" : "Update"}
-              </button>
-              <button type="button" className="btn ghost sm" disabled={Boolean(busy)} onClick={() => void remove(brief)}>
-                Remove
-              </button>
-            </div>
-          </article>
-        );
-      })}
+      {briefs.map((brief) => (
+        <article key={brief.id} aria-label={brief.prompt} style={{ marginTop: 12, overflowWrap: "anywhere" }}>
+          <strong>{brief.prompt}</strong>
+          <p>{Object.entries(brief.filters ?? {}).filter(([, value]) => value).map(([key, value]) => `${key} ${value}`).join(" · ")}</p>
+          <button type="button" className="btn sm" aria-expanded={open === brief.id}
+            onClick={() => setOpen(open === brief.id ? "" : brief.id)}>
+            {open === brief.id ? "Close brief" : "Open brief"}
+          </button>
+          <button type="button" className="btn ghost sm" onClick={() => void remove(brief)}>Remove</button>
+          {open === brief.id && <LiveResults brief={brief} notes={notes} />}
+        </article>
+      ))}
     </section>
   );
 }

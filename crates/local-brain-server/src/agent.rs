@@ -266,10 +266,7 @@ pub fn delete_thread(vault_root: &Path, id: &str) -> Result<bool, String> {
 /// The notes that are there for the person and not for agents, apart from the locked ones.
 fn closed_notes(vault: &WorkspaceVault) -> Vec<NoteItem> {
     let closed = vault.closed();
-    if !closed.any() {
-        return Vec::new();
-    }
-    vault.load_notes().into_iter().filter(|note| !note.locked && closed.note(note)).collect()
+    vault.load_notes().into_iter().filter(|note| !note.locked && (!note.recallable() || closed.note(note))).collect()
 }
 
 /// The words of a text, without the marks around them.
@@ -512,8 +509,10 @@ fn gather(vault: &WorkspaceVault, chosen_in: &Path, req: &AskMindRequest, record
     // vault. An earlier answer that used a note closed to them since is not told again.
     let outside = vault.for_assistants();
     let mut told = thread.clone();
-    for note in &closed_notes(vault) {
-        redact(&mut told, note, &|_| false, false);
+    if existed {
+        for note in &closed_notes(vault) {
+            redact(&mut told, note, &|_| false, false);
+        }
     }
     let prior_history: Vec<(String, String)> = told
         .messages
@@ -589,7 +588,7 @@ fn gather(vault: &WorkspaceVault, chosen_in: &Path, req: &AskMindRequest, record
     let again: String = prompt.chars().take(90).collect();
     sources.retain(|s| s.title != again.trim() || !s.labels.split(' ').any(|label| label == "saved-answer"));
     let hits = retrieval::rank(&sources, model.as_deref(), prompt, weights, false, 8);
-    let all_notes = outside.load_notes();
+    let all_notes: Vec<_> = outside.load_notes().into_iter().filter(NoteItem::recallable).collect();
     tool_calls.push(AgentToolTrace {
         tool: "search_local_mind".into(),
         summary: format!(
@@ -1239,6 +1238,26 @@ mod tests {
             drafts: found.drafts,
         };
         keep(vault, found.thread, found.existed, [found.asked, reply], &found.all_notes).unwrap().0
+    }
+
+    #[test]
+    fn recall_exclusion_also_blocks_ask_graph_hops() {
+        let dir = tempdir().unwrap();
+        let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
+        let note = vault.upsert_note(None, "Harbour", "quinceplum", None, None, vec![]).unwrap();
+        vault.upsert_note(None, "Lighthouse", "Lighthouse [[Harbour]]", None, None, vec![]).unwrap();
+        let cited = |words| {
+            let req = question(words, None);
+            let found = gather(&vault, vault.root(), &req, Vec::new(), Weights::default()).unwrap();
+            found.citations.iter().any(|c| c.id == note.id)
+        };
+        assert!(cited("quinceplum"));
+        vault.exclude_from_recall(&note.id, true, None).unwrap();
+        assert!(!cited("quinceplum"));
+        assert!(!cited("Lighthouse"));
+        assert!(!cited("Harbour"));
+        vault.exclude_from_recall(&note.id, false, None).unwrap();
+        assert!(cited("quinceplum"));
     }
 
     #[tokio::test]
