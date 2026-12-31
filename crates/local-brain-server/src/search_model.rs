@@ -28,6 +28,7 @@ pub fn status(vault: &WorkspaceVault) -> Value {
     json!({
         "engine": vault.search_engine(),
         "installed": embed::installed().is_some(),
+        "bundled": embed::bundled_dir().is_some(),
         "downloading": now.running,
         "receivedBytes": now.received,
         "totalBytes": MODEL.size(),
@@ -43,6 +44,25 @@ pub fn start(vault: WorkspaceVault) {
     {
         let mut now = progress();
         if now.running || embed::installed().is_some() {
+            return;
+        }
+        // The app carries the model: agreeing uses it, and nothing is downloaded.
+        if embed::bundled_dir().is_some() {
+            *now = Progress { running: true, ..Default::default() };
+            drop(now);
+            // Loading the model and embedding what is already saved can take a while on a large vault,
+            // so it runs off the async worker, as the download path does. `status` says when it is done.
+            tokio::spawn(async move {
+                let outcome = tokio::task::spawn_blocking(move || {
+                    embed::agree_to_bundled()?;
+                    vault.sync_index().map(drop).map_err(|e| e.to_string())
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                let mut now = progress();
+                now.running = false;
+                now.problem = outcome.err();
+            });
             return;
         }
         *now = Progress { running: true, ..Default::default() };

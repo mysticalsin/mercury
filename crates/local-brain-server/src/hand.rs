@@ -73,6 +73,8 @@ pub(crate) async fn speech_rules(State(app): State<AppState>, request: Request, 
             .map(|id| percent_decode_str(id).decode_utf8_lossy());
         let allowed = guard::policy::never_on_a_server("Dictation and recording").and_then(|()| match model {
             Some(id) => match app.voice.models.list().into_iter().find(|listed| listed.model.id == id) {
+                // A model the app carries is used, not downloaded, so the download policy does not apply to it.
+                Some(listed) if listed.bundled => Ok(()),
                 Some(listed) => guard::policy::download(Some(vault.root()), &listed.url),
                 None => Ok(()),
             },

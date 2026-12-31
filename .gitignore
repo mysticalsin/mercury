@@ -12,3 +12,5 @@ node_modules/
 /crates/hover/phone-dist/
 /crates/hover/src-rust/gen/
 _relay/tools/scripted-requests.jsonl
+/apps/desktop/src-tauri/models/*
+!/apps/desktop/src-tauri/models/README.md
