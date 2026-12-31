@@ -53,6 +53,75 @@ pub const MODEL: ModelInfo = ModelInfo {
     ],
 };
 
+/// The folder of models that the app carries, told by the desktop app before the server starts.
+static CARRIED: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+
+/// Tells search where the app keeps the models it carries. Nothing is read until the model is looked for.
+pub fn use_bundled_models(dir: PathBuf) {
+    *CARRIED.get_or_init(Default::default).write().expect("bundled models") = Some(dir);
+}
+
+/// Files already checked against their checksum, by path, with the size and change time they had.
+type Checked = HashMap<PathBuf, (u64, Option<std::time::SystemTime>, bool)>;
+
+/// The bundled folder of the search model, when the app carries both files with their published size
+/// and checksum. A file is checked again only when its size or change time differs.
+pub fn bundled_dir() -> Option<PathBuf> {
+    static CHECKED: OnceLock<RwLock<Checked>> = OnceLock::new();
+    let dir = CARRIED.get()?.read().expect("bundled models").clone()?.join(MODEL.name);
+    for file in MODEL.files {
+        let path = dir.join(file.name);
+        let Ok(meta) = fs::metadata(&path) else { return None };
+        if meta.len() != file.size {
+            return None;
+        }
+        let stamp = (meta.len(), meta.modified().ok());
+        let checked = CHECKED.get_or_init(Default::default);
+        if let Some((len, changed, ok)) = checked.read().expect("checked").get(&path)
+            && (*len, *changed) == stamp
+        {
+            if !ok {
+                return None;
+            }
+            continue;
+        }
+        let ok = fs::read(&path).is_ok_and(|content| sha256_hex(&content) == file.sha256);
+        checked.write().expect("checked").insert(path, (stamp.0, stamp.1, ok));
+        if !ok {
+            return None;
+        }
+    }
+    Some(dir)
+}
+
+/// Where the choice to use the bundled search model is kept: "yes" after the person agrees, "no" after
+/// the person removes it. Being carried in the app is not a choice.
+fn choice_file() -> PathBuf {
+    crate::state::base_dir().join("Models").join(format!("{}.use", MODEL.name))
+}
+
+fn chose_bundled() -> bool {
+    fs::read_to_string(choice_file()).is_ok_and(|text| text.trim() == "yes")
+}
+
+fn record_choice(agreed: bool) -> Result<(), String> {
+    let path = choice_file();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    crate::format::atomic_write(&path, if agreed { b"yes" } else { b"no" }).map_err(|e| e.to_string())
+}
+
+/// Uses the bundled search model, because the person agreed. Nothing is downloaded or copied.
+pub fn agree_to_bundled() -> Result<(), String> {
+    if bundled_dir().is_none() {
+        return Err("The app does not carry the search model.".into());
+    }
+    record_choice(true)?;
+    *slot().write().expect("model lock") = None;
+    Ok(())
+}
+
 /// Where the model is kept once a person has agreed to the download.
 pub fn model_dir() -> PathBuf {
     crate::state::base_dir().join("Models").join(MODEL.name)
@@ -206,14 +275,18 @@ fn slot() -> &'static RwLock<Option<Arc<Model>>> {
     MODEL.get_or_init(Default::default)
 }
 
-/// The installed model, loaded on first use. `None` until a person has downloaded it.
+/// The installed model, loaded on first use. `None` until a person has downloaded it, or agreed to use
+/// the one the app carries.
 pub fn installed() -> Option<Arc<Model>> {
     if let Some(model) = slot().read().expect("model lock").clone() {
         return Some(model);
     }
-    let dir = model_dir();
+    let mut dir = model_dir();
     if !MODEL.files.iter().all(|f| fs::metadata(dir.join(f.name)).is_ok_and(|m| m.len() == f.size)) {
-        return None;
+        if !chose_bundled() {
+            return None;
+        }
+        dir = bundled_dir()?;
     }
     let model = Arc::new(Model::open(MODEL.name, &dir).ok()?);
     *slot().write().expect("model lock") = Some(model.clone());
@@ -231,12 +304,17 @@ pub fn install(files: &[(&str, Vec<u8>)]) -> Result<(), String> {
     for file in MODEL.files {
         crate::format::atomic_write(&model_dir().join(file.name), find(file.name)?).map_err(|e| e.to_string())?;
     }
+    record_choice(true)?;
     *slot().write().expect("model lock") = None;
     Ok(())
 }
 
 pub fn remove() -> Result<(), String> {
     *slot().write().expect("model lock") = None;
+    // Removing the model withdraws the choice to use the bundled one. The file in the app stays, unused.
+    if choice_file().exists() || bundled_dir().is_some() {
+        record_choice(false)?;
+    }
     match fs::remove_dir_all(model_dir()) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
         _ => Ok(()),

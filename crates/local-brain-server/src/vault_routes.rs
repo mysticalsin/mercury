@@ -135,8 +135,11 @@ async fn model_download(State(app): App, Json(consent): Json<Consent>) -> Reply 
     if !consent.agreed {
         return Err(Fault::new(StatusCode::UNPROCESSABLE_ENTITY, "The search model is downloaded only after a person agrees to it."));
     }
+    // A model the app carries is used, not downloaded, so the download policy does not apply to it.
     let address = format!("https://{}", workspace_core::embed::MODEL.source);
-    if let Err(refused) = guard::policy::download(Some(app.current_vault().root()), &address) {
+    if workspace_core::embed::bundled_dir().is_none()
+        && let Err(refused) = guard::policy::download(Some(app.current_vault().root()), &address)
+    {
         return Ok(crate::hand::answer(&refused));
     }
     search_model::start(app.current_vault());

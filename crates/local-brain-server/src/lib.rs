@@ -54,6 +54,14 @@ pub use crew_core::retrieval::{self, Source, Weights};
 pub use voice::recorder;
 pub use workspace_core::privacy;
 
+/// Tells the server where the desktop app keeps the models it carries, so speech and meaning search can
+/// use them without a download once the person asks. Call it before the server opens.
+pub fn use_bundled_models(dir: std::path::PathBuf) {
+    #[cfg(feature = "desk")]
+    voice::models::use_bundled_models(dir.clone());
+    workspace_core::embed::use_bundled_models(dir);
+}
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Once, OnceLock, RwLock};
